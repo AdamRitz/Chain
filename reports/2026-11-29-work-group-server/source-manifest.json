@@ -1,0 +1,229 @@
+{
+  "schema": 1,
+  "kind": "independent-vdf-benchmark",
+  "files": [
+    {
+      "path": "CMakeLists.txt",
+      "bytes": 1183,
+      "sha256": "f4daa68ba9727d441d7b590d2bad0b09eb5f3e39ef4215b70f00432f9f4b95d8"
+    },
+    {
+      "path": "Crypto/VDF.cpp",
+      "bytes": 26782,
+      "sha256": "e16e063cafcc2fbef831c0f64914baf223f0a97ddb169e269d1be89c7f9bd337"
+    },
+    {
+      "path": "Crypto/VDF.h",
+      "bytes": 1478,
+      "sha256": "478a82608322369a6f28e93e42a00bd4cb73e0af6fb6fadb29e06a573abf50cf"
+    },
+    {
+      "path": "Crypto/VdfElection.h",
+      "bytes": 10980,
+      "sha256": "4996c5fb50b636c1d2693d8a37aebf8b36f69b6725deafa6686b110e12202384"
+    },
+    {
+      "path": "Crypto/WorkBatchVdf.h",
+      "bytes": 4288,
+      "sha256": "a2ec8af24428a2d2025a3441fc99d5e0861f7eff667add1d601b909cf24e0334"
+    },
+    {
+      "path": "Crypto/WorkElection.h",
+      "bytes": 24954,
+      "sha256": "cfd7f5e871272d096c7b62b5bd949719aa616ffb4e4c2d74089011961dcd8fad"
+    },
+    {
+      "path": "Crypto/WorkProofVerifier.h",
+      "bytes": 4326,
+      "sha256": "88ac336f93b0e74b04d2dbac3d9f65640653ee9bd4654bdfd558ff8e02269a34"
+    },
+    {
+      "path": "Test/WorkBatchVdfBenchmark.cpp",
+      "bytes": 57333,
+      "sha256": "d795beaed0c94345ceb4de8a5b820f3339f677e9096160104c8bbbe9d8553cc1"
+    },
+    {
+      "path": "ThirdParty/chiavdf/LICENSE",
+      "bytes": 11347,
+      "sha256": "7db0cf1060026bf2a544ea29cf9a96fba7d3781f93a1d06d6fee18251f1c207a"
+    },
+    {
+      "path": "ThirdParty/chiavdf/src/ClassGroup.h",
+      "bytes": 1952,
+      "sha256": "d694d9922e3531f3468ba6122e552f1d143119c6117f304367df6f3215404149"
+    },
+    {
+      "path": "ThirdParty/chiavdf/src/Reducer.h",
+      "bytes": 7250,
+      "sha256": "4aa6ae42317046405b7671cee431ad2ba45ab56d36b73d799f62af1f21f682ff"
+    },
+    {
+      "path": "ThirdParty/chiavdf/src/bqfc.c",
+      "bytes": 9149,
+      "sha256": "6ccdb199c81c010f30b407964bdac4e25f29fb7afe9ba3248d11759213ab8c99"
+    },
+    {
+      "path": "ThirdParty/chiavdf/src/bqfc.h",
+      "bytes": 897,
+      "sha256": "5e904ca3f1f766a73365e561c7dc07346ff113257a6153ae9b5301f1f5241a43"
+    },
+    {
+      "path": "ThirdParty/chiavdf/src/checked_cast.h",
+      "bytes": 1418,
+      "sha256": "48d613cccb0344e7f1d7aadd16042662087b923c080e00d62999eab31aaf5ac7"
+    },
+    {
+      "path": "ThirdParty/chiavdf/src/chiavdf_profile.h",
+      "bytes": 1322,
+      "sha256": "b618c1bb2047aac4eb1aa2d1e3e0e9150e64a73a4b2e05cb5d60568c4b7fe16e"
+    },
+    {
+      "path": "ThirdParty/chiavdf/src/create_discriminant.h",
+      "bytes": 1281,
+      "sha256": "d937263167c8192b34a5cd5d527d0fbd950e35f3fcafcf06aa053e3c27fe533c"
+    },
+    {
+      "path": "ThirdParty/chiavdf/src/generic.h",
+      "bytes": 9739,
+      "sha256": "d9ba3affa51ae77f9942c77b51c17e589fffcd4fe567bd88061e3c9e6c46132a"
+    },
+    {
+      "path": "ThirdParty/chiavdf/src/generic_macros.h",
+      "bytes": 1146,
+      "sha256": "f4d1800dabe3bb17eeca112332ae62251cf591c8ab971680977da1b2637aabd5"
+    },
+    {
+      "path": "ThirdParty/chiavdf/src/include.h",
+      "bytes": 1532,
+      "sha256": "3fb8c251c98910fa575770e5fe76ee191f85fd193b1802157f01a52c28de23ca"
+    },
+    {
+      "path": "ThirdParty/chiavdf/src/integer_common.h",
+      "bytes": 10749,
+      "sha256": "c90b9083b3d3d60a66bcd22f02f899ca46bbcb3ecd55ad332242bcd3e52f1f81"
+    },
+    {
+      "path": "ThirdParty/chiavdf/src/nucomp.h",
+      "bytes": 6662,
+      "sha256": "84ff504ee3442cb7e7f19ffe0d669747ee0e0a7699782b183dbd4cd4e33f37c1"
+    },
+    {
+      "path": "ThirdParty/chiavdf/src/nucomp_phases.h",
+      "bytes": 8014,
+      "sha256": "1c7717e9c2b3e50a8bbe3d0751880e6aed0e1f724b8727f27a9d02bf7e6f4012"
+    },
+    {
+      "path": "ThirdParty/chiavdf/src/picosha2.h",
+      "bytes": 13016,
+      "sha256": "45d85bb23355e0ca1962c9d71649e8d3ef6bd7262efc72f0ba7e23425fe870e8"
+    },
+    {
+      "path": "ThirdParty/chiavdf/src/pprods.h",
+      "bytes": 19995,
+      "sha256": "56d729b3d086868854a56c1a5d7051189a610c9c9bed9a01504b58216105a1e0"
+    },
+    {
+      "path": "ThirdParty/chiavdf/src/primetest.h",
+      "bytes": 5162,
+      "sha256": "8841ff3cc1a03dc6f882ad5bd72d71d5c9e06fb8522205cba2fc637eb16398c6"
+    },
+    {
+      "path": "ThirdParty/chiavdf/src/proof_common.h",
+      "bytes": 6514,
+      "sha256": "f0a4a93086df1a9fe179643ae419beccb7db11a4450d652a724ac5ae187ea68c"
+    },
+    {
+      "path": "ThirdParty/chiavdf/src/prover_slow.h",
+      "bytes": 10952,
+      "sha256": "f006fdc6c63b35911a423e01333d5169ee0ea18cb51befbc06e76dd5c75b5fc7"
+    },
+    {
+      "path": "ThirdParty/chiavdf/src/refcode/lzcnt.c",
+      "bytes": 17395,
+      "sha256": "a8e3f08e177b8eae1fcafd600861f83f6b2cf0d536c98c92a05482b303d94517"
+    },
+    {
+      "path": "ThirdParty/chiavdf/src/thread_scratch.h",
+      "bytes": 1076,
+      "sha256": "5eea57eeb9fd6dfa9071baffdd2fbcff272adc0daa9a283ab062e1d766d73b9b"
+    },
+    {
+      "path": "ThirdParty/chiavdf/src/uint128_t/LICENSE",
+      "bytes": 1108,
+      "sha256": "9993ad5136c8f5040764c3bcb26ee21c0aa784f1f2f4006642735749cf75468a"
+    },
+    {
+      "path": "ThirdParty/chiavdf/src/uint128_t/uint128_t.build",
+      "bytes": 203,
+      "sha256": "7495f38a0c32e240f1955c8fe579f4217afaef246f8abb6677ff6635cf131976"
+    },
+    {
+      "path": "ThirdParty/chiavdf/src/uint128_t/uint128_t.cpp",
+      "bytes": 13877,
+      "sha256": "835c58db3c15f00f9f0bd1cbd243332177c8292ccd81fd95d7c43c51eea7e666"
+    },
+    {
+      "path": "ThirdParty/chiavdf/src/uint128_t/uint128_t.h",
+      "bytes": 180,
+      "sha256": "3815db6d73547372def8636dcba664fead38463522745abb3953cb1632c3ef64"
+    },
+    {
+      "path": "ThirdParty/chiavdf/src/uint128_t/uint128_t.include",
+      "bytes": 18846,
+      "sha256": "9214253752ac41bc3731a140289e588108a637fda409844fc618de8cd1e851b6"
+    },
+    {
+      "path": "ThirdParty/chiavdf/src/uint128_t/uint128_t_config.include",
+      "bytes": 644,
+      "sha256": "c3f9adec1cd40c8fd02ec7b786292ea8c678bd8e9e97c88333d3d54dd71a3402"
+    },
+    {
+      "path": "ThirdParty/chiavdf/src/util.h",
+      "bytes": 4307,
+      "sha256": "afbdda96a1bef9b9b1fb81fe6ccb5c2fa1d0a6bd889d436d2ba919aec0955c19"
+    },
+    {
+      "path": "ThirdParty/chiavdf/src/vdf_new.h",
+      "bytes": 12692,
+      "sha256": "8fe58e434ec56f445643fcbc1c86c1c603b5d4fa9ac3397e40351795bc4ff1b1"
+    },
+    {
+      "path": "ThirdParty/chiavdf/src/verifier.h",
+      "bytes": 7645,
+      "sha256": "037ed427cbdae8c4174707fff58a9696541a28162343ebff0ac20f39cca96610"
+    },
+    {
+      "path": "ThirdParty/chiavdf/src/xgcd_lehmer_step.h",
+      "bytes": 1871,
+      "sha256": "03ef8b3658bc2075580d98b4eed17b533ff0e2d23005990d741bad35cc550846"
+    },
+    {
+      "path": "ThirdParty/chiavdf/src/xgcd_partial.c",
+      "bytes": 9010,
+      "sha256": "3ce40161cee51745b67c571db1cbb2f31376642a30528105f197d3a26fe0fc3f"
+    },
+    {
+      "path": "ThirdParty/chiavdf/src/xgcd_partial.h",
+      "bytes": 574,
+      "sha256": "e1d8a5159455fcc18983e16f2bc340a2213562163cce48e87c468a06c1df034c"
+    },
+    {
+      "path": "ansible/scripts/stage_release.py",
+      "bytes": 10166,
+      "sha256": "d65f55e7ad314691fd97b23eed58ab849b769e3c97ff78e67f521e92eec4e599"
+    },
+    {
+      "path": "ansible/scripts/vdf_batch_benchmark.py",
+      "bytes": 19109,
+      "sha256": "e700e39372fab6289e2ebbb7603d593c47507187ec794bdae0a4bbf3f20321ba"
+    },
+    {
+      "path": "ansible/scripts/vdf_build.py",
+      "bytes": 12513,
+      "sha256": "adb7cc4553ffeee85b12c67bb0bde53102fda6c7d3fbffa946662a9241978901"
+    }
+  ],
+  "source_commit": "3278685a45f6d543741f3747fe8d702e07260682",
+  "committed_module_sources": true,
+  "controller_files_from_worktree": true
+}

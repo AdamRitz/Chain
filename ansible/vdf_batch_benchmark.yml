@@ -1,0 +1,79 @@
+- name: Build and compare VDF implementations on one Linux host
+  hosts: vdf_benchmark
+  gather_facts: false
+  vars:
+    vdf_batch_root: /opt/chain-work-batch-benchmark
+    vdf_batch_python: /usr/bin/python3
+    vdf_batch_cc: /usr/bin/gcc
+    vdf_batch_cxx: /usr/bin/g++
+    vdf_batch_iterations: 65536
+    vdf_batch_rounds: 100
+    vdf_batch_repeats: 5
+  tasks:
+    - name: Require a single selected host and immutable source package
+      ansible.builtin.assert:
+        that:
+          - groups['vdf_benchmark'] | length == 1
+          - vdf_batch_run_id is match('^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$')
+          - vdf_batch_sha256 is match('^[0-9a-f]{64}$')
+          - vdf_batch_root is match('^/.+')
+          - vdf_batch_results is defined
+    - name: Create the benchmark directories
+      ansible.builtin.file:
+        path: "{{ vdf_batch_root }}/{{ item }}"
+        state: directory
+        mode: '0755'
+      loop: [tools, packages, artifacts]
+    - name: Copy the module-only source archive
+      ansible.builtin.copy:
+        src: "{{ vdf_batch_archive }}"
+        dest: "{{ vdf_batch_root }}/packages/{{ vdf_batch_sha256 }}.tar.gz"
+        mode: '0644'
+    - name: Copy the runner and existing deployment helpers
+      ansible.builtin.copy:
+        src: "scripts/{{ item }}"
+        dest: "{{ vdf_batch_root }}/tools/{{ item }}"
+        mode: '0644'
+      loop: [vdf_batch_benchmark.py, vdf_build.py, stage_release.py]
+    - name: Build, run correctness checks and compare old and new proofs
+      ansible.builtin.command:
+        argv: "{{ [vdf_batch_python, '-B', vdf_batch_root + '/tools/vdf_batch_benchmark.py', 'run', '--archive', vdf_batch_root + '/packages/' + vdf_batch_sha256 + '.tar.gz', '--archive-sha256', vdf_batch_sha256, '--root', vdf_batch_root + '/runs', '--run-id', vdf_batch_run_id, '--cc', vdf_batch_cc, '--cxx', vdf_batch_cxx, '--iterations', vdf_batch_iterations | string, '--rounds', vdf_batch_rounds | string, '--verify-repeats', vdf_batch_repeats | string] + (['--cpus', vdf_batch_cpus] if vdf_batch_cpus is defined else []) + (['--library-path', vdf_batch_library_path] if vdf_batch_library_path is defined else []) }}"
+      async: 7200
+      poll: 0
+      register: vdf_batch_job
+    - name: Wait for the independent benchmark
+      ansible.builtin.async_status:
+        jid: "{{ vdf_batch_job.ansible_job_id }}"
+      register: vdf_batch_finished
+      until: vdf_batch_finished.finished
+      retries: 720
+      delay: 10
+      failed_when: false
+    - name: Check for a previously collected immutable artifact
+      ansible.builtin.stat:
+        path: "{{ vdf_batch_root }}/artifacts/{{ vdf_batch_run_id }}.tar.gz"
+      register: vdf_batch_artifact
+    - name: Collect completed or failed run evidence
+      ansible.builtin.command:
+        argv:
+          - "{{ vdf_batch_python }}"
+          - -B
+          - "{{ vdf_batch_root }}/tools/vdf_batch_benchmark.py"
+          - collect
+          - --root
+          - "{{ vdf_batch_root }}/runs"
+          - --run-id
+          - "{{ vdf_batch_run_id }}"
+          - --output
+          - "{{ vdf_batch_root }}/artifacts/{{ vdf_batch_run_id }}.tar.gz"
+      when: not vdf_batch_artifact.stat.exists
+    - name: Fetch measurements, source hashes, machine details and logs
+      ansible.builtin.fetch:
+        src: "{{ vdf_batch_root }}/artifacts/{{ vdf_batch_run_id }}.tar.gz"
+        dest: "{{ vdf_batch_results }}/{{ vdf_batch_run_id }}.tar.gz"
+        flat: true
+    - name: Report an unsuccessful comparison after saving evidence
+      ansible.builtin.assert:
+        that:
+          - vdf_batch_finished.rc | default(1) == 0
+        fail_msg: "The benchmark failed; inspect the collected logs and completed.json."

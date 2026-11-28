@@ -386,6 +386,154 @@ void TestParallelTicket(const SecretKey& key) {
     Require(first.get() && second.get(), "Concurrent real proof callers failed");
 }
 
+void TestGroupTicket(const SecretKey& key) {
+    Context context; context.chainId[0] = 83; context.targetEpoch = 34; context.anchor[0] = 21;
+    context.randomSeed[0] = 45; context.matureRounds = 32; context.proofVersion = kGroupVersion;
+    context.iterations = chain::vdf_election::kMinIterations;
+    const auto publicKey = Public(key);
+    for (std::uint64_t rounds = 0; rounds < 100; ++rounds) {
+        auto sampleContext = context; sampleContext.matureRounds = rounds;
+        const auto sampled = SampleGroups(sampleContext, publicKey);
+        Require(sampled.size() == std::min<std::uint64_t>(4, rounds / 8), "Fixed sample count includes unfinished group");
+        std::uint64_t previousEnd = 0;
+        for (const auto& group : sampled) {
+            Require(group.start % 8 == 0 && group.count == 8 && group.start >= previousEnd &&
+                    group.start + group.count <= rounds, "Fixed sample alignment or maturity invalid");
+            previousEnd = group.start + group.count;
+        }
+        Require(sampled == SampleGroups(sampleContext, publicKey), "Fixed sampling changed across calls");
+    }
+    std::vector<OutputRecord> records;
+    std::vector<Group> groups;
+    Output previous{};
+    for (std::uint64_t round = 0; round < context.matureRounds; ++round) {
+        records.push_back(CreateOutput(context.chainId, publicKey, round, Anchor(round), previous, context.iterations));
+        previous = records.back().output;
+        if ((round + 1) % 8 == 0)
+            groups.push_back(CreateGroup(context.chainId, publicKey, round / 8,
+                std::span<const OutputRecord>(records).last(8), context.iterations));
+    }
+    const GroupLookup groupLookup = [&](std::uint64_t index, Group& group) {
+        if (index >= groups.size()) return false;
+        group = groups[index]; return true;
+    };
+    const AnchorLookup anchors = [](std::uint64_t round, Digest& digest) { digest = Anchor(round); return true; };
+    const auto ticket = CreateTicket(context, key, {}, groupLookup);
+    Require(ticket.works.empty() && ticket.groups.size() == 4 && TicketSampleCount(ticket) == 32 &&
+            TicketProofCount(ticket) == 4 && EncodedTicketSize(ticket) == 5290, "Grouped ticket dimensions invalid");
+    Digest anchor{}, serialScore{}, parallelScore{};
+    for (std::uint64_t round = 0; round < 32; ++round)
+        Require(TicketAnchor(ticket, round, anchor) && anchor == Anchor(round), "Grouped anchor lookup failed");
+    Require(!TicketAnchor(ticket, 32, anchor), "Anchor lookup exceeded group history");
+    Require(VerifyTicket(ticket, context, anchors, &serialScore), "Valid fixed-group ticket rejected");
+    ProofVerifier verifier;
+    VerificationCache cache(2);
+    Require(VerifyTicket(ticket, context, anchors, &parallelScore, &cache, &verifier, ProofPriority::Block),
+            "Parallel fixed-group ticket rejected");
+    Require(serialScore == parallelScore && cache.Size() == 1, "Grouped score or cache mismatch");
+    Require(VerifyTicket(ticket, context, anchors, nullptr, &cache, &verifier), "Grouped cache reuse failed");
+    const AnchorLookup forked = [](std::uint64_t round, Digest& digest) {
+        digest = Anchor(round); if (round == 15) digest[0] ^= 1; return true;
+    };
+    Require(!VerifyTicket(ticket, context, forked, nullptr, &cache, &verifier), "Grouped cache ignored historical anchor");
+    auto oldContext = context; oldContext.proofVersion = kVersion;
+    Require(!VerifyTicket(ticket, oldContext, anchors, nullptr, &cache, &verifier), "Version 2 ticket accepted in old context");
+    auto changed = ticket; changed.groups[1] = changed.groups[0]; SignTicket(changed, key);
+    Require(!VerifyTicket(changed, context, anchors), "Duplicate fixed group accepted");
+    changed = ticket; std::swap(changed.groups[0], changed.groups[1]); SignTicket(changed, key);
+    Require(!VerifyTicket(changed, context, anchors), "Reordered fixed groups accepted");
+    changed = ticket; changed.groups.pop_back(); SignTicket(changed, key);
+    Require(!VerifyTicket(changed, context, anchors), "Missing sampled group accepted");
+    changed = ticket; changed.groups[1].previousOutput[0] ^= 1; SignTicket(changed, key);
+    Require(!VerifyTicket(changed, context, anchors), "Disconnected adjacent fixed groups accepted");
+    changed = ticket; changed.groups[0].previousOutput[0] ^= 1; SignTicket(changed, key);
+    Require(!VerifyTicket(changed, context, anchors), "Nonzero genesis Work predecessor accepted");
+    for (std::size_t index = 0; index < groups.size(); ++index) {
+        changed = ticket; changed.groups[index].proof.back() ^= 1; SignTicket(changed, key);
+        Require(!VerifyTicket(changed, context, anchors, nullptr, &cache, &verifier), "Invalid group proof accepted");
+        Require(cache.Size() == 1, "Invalid group proof retained in ticket cache");
+    }
+    changed = ticket; changed.groups[0].outputs[3] = changed.groups[0].outputs[4]; SignTicket(changed, key);
+    Require(!VerifyTicket(changed, context, anchors), "Modified internal grouped output accepted");
+    changed = ticket; changed.context.chainId[0] ^= 1; SignTicket(changed, key);
+    Require(!VerifyTicket(changed, changed.context, anchors), "Grouped proof reused on different chain");
+    changed = ticket; ++changed.context.iterations; SignTicket(changed, key);
+    Require(!VerifyTicket(changed, changed.context, anchors), "Grouped proof reused with different iterations");
+    const auto otherKey = MakeKey(91);
+    changed = ticket; changed.publicKey = Public(otherKey); SignTicket(changed, otherKey);
+    Require(!VerifyTicket(changed, context, anchors), "Grouped proof reused by another identity");
+    changed = ticket; changed.signature[0] ^= 1;
+    Require(!VerifyTicket(changed, context, anchors, nullptr, &cache), "Grouped signature ignored");
+    changed = ticket; changed.works.emplace_back();
+    Require(!VerifyTicket(changed, context, anchors) && !VerifyTicketSignature(changed), "Mixed ticket payload accepted");
+    bool rejected = false;
+    try { (void)EncodeTicket(changed); } catch (const std::invalid_argument&) { rejected = true; }
+    Require(rejected, "Mixed ticket payload encoded");
+    changed = ticket; changed.groups.clear(); SignTicket(changed, key);
+    Require(!VerifyTicket(changed, context, anchors), "Empty grouped ticket accepted");
+
+    Ticket decoded;
+    auto bytes = EncodeTicket(ticket);
+    Require(bytes.size() == 5290 && bytes[4] == 2 && bytes[5] == 0, "Grouped ticket encoding width or version changed");
+    Require(DecodeTicket(bytes, decoded) && decoded == ticket, "Grouped ticket roundtrip failed");
+    Require(VerifyTicket(decoded, context, anchors, nullptr, &cache), "Decoded grouped ticket rejected");
+    const auto saved = decoded;
+    bytes.push_back(0);
+    Require(!DecodeTicket(bytes, decoded) && decoded == saved, "Trailing group ticket bytes accepted");
+    bytes = EncodeTicket(ticket); bytes[4] = 1;
+    Require(!DecodeTicket(bytes, decoded), "Grouped payload decoded as old version");
+    bytes[4] = 3;
+    Require(!DecodeTicket(bytes, decoded), "Unknown ticket version accepted");
+    bytes = EncodeTicket(ticket); bytes[kTicketHeaderBytes - 4] = 0;
+    Require(!DecodeTicket(bytes, decoded), "Zero encoded group count accepted");
+    bytes = EncodeTicket(ticket); bytes.resize(bytes.size() - 1);
+    Require(!DecodeTicket(bytes, decoded), "Truncated grouped ticket accepted");
+    Require(!DecodeTicket(EncodeTicket(changed), decoded), "Empty encoded grouped ticket accepted");
+
+    OutputRecord decodedOutput;
+    auto outputBytes = EncodeOutputRecord(records[7]);
+    Require(outputBytes.size() == 246 && outputBytes[4] == 2 &&
+            DecodeOutputRecord(outputBytes, decodedOutput) && decodedOutput == records[7], "Output record roundtrip failed");
+    outputBytes[4] = 1;
+    Require(!DecodeOutputRecord(outputBytes, decodedOutput), "Wrong output record version accepted");
+    outputBytes = EncodeOutputRecord(records[7]); outputBytes.push_back(0);
+    Require(!DecodeOutputRecord(outputBytes, decodedOutput), "Trailing output bytes accepted");
+    Group decodedGroup;
+    auto groupBytes = EncodeGroup(groups[0]);
+    Require(groupBytes.size() == 1270 && groupBytes[4] == 2 &&
+            DecodeGroup(groupBytes, decodedGroup) && decodedGroup == groups[0], "Group record roundtrip failed");
+    Require(VerifyGroup(decodedGroup, context.chainId, publicKey, context.iterations), "Persisted group rejected");
+    groupBytes[4] = 1;
+    Require(!DecodeGroup(groupBytes, decodedGroup), "Wrong group record version accepted");
+    groupBytes = EncodeGroup(groups[0]); groupBytes.push_back(0);
+    Require(!DecodeGroup(groupBytes, decodedGroup), "Trailing group bytes accepted");
+    groupBytes = EncodeGroup(groups[0]); std::fill(groupBytes.begin() + 6, groupBytes.begin() + 14, 0xff);
+    Require(!DecodeGroup(groupBytes, decodedGroup), "Overflowing group index decoded");
+    auto invalidGroup = groups[0]; ++invalidGroup.index;
+    Require(!VerifyGroup(invalidGroup, context.chainId, publicKey, context.iterations), "Group proof accepted for another index");
+    rejected = false;
+    try { (void)CreateGroup(context.chainId, publicKey, 0, std::span<const OutputRecord>(records).subspan(1, 8), context.iterations); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    Require(rejected, "Nonaligned records produced fixed group");
+    rejected = false;
+    try { (void)CreateGroup(context.chainId, publicKey, 0, std::span<const OutputRecord>(records).first(7), context.iterations); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    Require(rejected, "Incomplete records produced fixed group");
+    for (std::uint64_t rounds : {std::uint64_t(7), std::uint64_t(8), std::uint64_t(31)}) {
+        auto shortContext = context; shortContext.matureRounds = rounds;
+        if (rounds < 8) {
+            rejected = false;
+            try { (void)CreateTicket(shortContext, key, {}, groupLookup); }
+            catch (const std::invalid_argument&) { rejected = true; }
+            Require(rejected, "Unfinished history produced a ticket");
+        } else {
+            const auto partial = CreateTicket(shortContext, key, {}, groupLookup);
+            Require(partial.groups.size() == rounds / 8 && VerifyTicket(partial, shortContext, anchors),
+                    "Complete groups in short history rejected");
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -393,7 +541,7 @@ int main() {
         Require(sodium_init() >= 0, "libsodium initialization failed");
         const auto key = MakeKey(42);
         TestBeacon(key); TestSampling(key); TestTicket(key); TestCacheCoalescing();
-        TestParallelExecutor(); TestBlockPriority(false); TestBlockPriority(true); TestParallelTicket(key);
+        TestParallelExecutor(); TestBlockPriority(false); TestBlockPriority(true); TestParallelTicket(key); TestGroupTicket(key);
         std::cout << "Work election checks passed\n";
         return 0;
     } catch (const std::exception& error) {

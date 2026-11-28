@@ -1,0 +1,265 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="(empty)"
+	tests="40"
+	failures="0"
+	disabled="0"
+	skipped="0"
+	hostname=""
+	time="449"
+	timestamp="2026-11-29T01:03:09"
+	>
+	<testcase name="ChainCorrectness" classname="ChainCorrectness" time="0.265896" status="run">
+		<properties/>
+		<system-out>PASS 2277 assertions. Database: /opt/chain-vdf/releases/vdf/work-group-001/build-attempts/full-003/test-data/test-data/4033094134268
+</system-out>
+	</testcase>
+	<testcase name="AccountCorrectness" classname="AccountCorrectness" time="0.141111" status="run">
+		<properties/>
+		<system-out>PASS 54 account checks. Database: /opt/chain-vdf/releases/vdf/work-group-001/build-attempts/full-003/test-data/user-test-data/4033360198981/chain
+</system-out>
+	</testcase>
+	<testcase name="ForkStateCorrectness" classname="ForkStateCorrectness" time="25.7645" status="run">
+		<properties/>
+		<system-out>[2026-11-29 01:03:10.356] [info] RocksDB Started. Path:/opt/chain-vdf/releases/vdf/work-group-001/build-attempts/full-003/test-data/fork-state-data/4033501100214, Sync:true
+[2026-11-29 01:03:10.366] [info] Genesis Block Generated. Height:1
+[2026-11-29 01:03:10.395] [info] RocksDB Started. Path:/opt/chain-vdf/releases/vdf/work-group-001/build-attempts/full-003/test-data/fork-state-data/4033501100214, Sync:true
+[2026-11-29 01:03:10.419] [info] RocksDB Started. Path:/opt/chain-vdf/releases/vdf/work-group-001/build-attempts/full-003/test-data/fork-state-data/4033501100214, Sync:true
+[2026-11-29 01:03:10.419] [info] Existing chain restored. Height:2
+[2026-11-29 01:03:10.442] [info] RocksDB Started. Path:/opt/chain-vdf/releases/vdf/work-group-001/build-attempts/full-003/test-data/fork-state-data/4033501100214/large-fork, Sync:true
+[2026-11-29 01:03:10.447] [info] Genesis Block Generated. Height:1
+[2026-11-29 01:03:36.038] [info] RocksDB Started. Path:/opt/chain-vdf/releases/vdf/work-group-001/build-attempts/full-00...
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+	<testcase name="ThroughputCorrectness" classname="ThroughputCorrectness" time="0.0355472" status="run">
+		<properties/>
+		<system-out>Overlay, execution bounds and batch checks passed
+</system-out>
+	</testcase>
+	<testcase name="FlowCorrectness" classname="FlowCorrectness" time="0.138938" status="run">
+		<properties/>
+		<system-out>[2026-11-29 01:03:36.160] [info] RocksDB Started. Path:/opt/chain-vdf/releases/vdf/work-group-001/build-attempts/full-003/test-data/flow-test-data/4059301330634, Sync:true
+[2026-11-29 01:03:36.163] [info] Genesis Block Generated. Height:1
+[2026-11-29 01:03:36.202] [info] RocksDB Started. Path:/opt/chain-vdf/releases/vdf/work-group-001/build-attempts/full-003/test-data/flow-test-data/4059301330634, Sync:true
+[2026-11-29 01:03:36.202] [info] Existing chain restored. Height:2
+[2026-11-29 01:03:36.221] [info] RocksDB Started. Path:/opt/chain-vdf/releases/vdf/work-group-001/build-attempts/full-003/test-data/flow-test-data/4059301330634/deterministic, Sync:true
+[2026-11-29 01:03:36.228] [info] Genesis Block Generated. Height:1
+[2026-11-29 01:03:36.251] [info] RocksDB Started. Path:/opt/chain-vdf/releases/vdf/work-group-001/build-attempts/full-003/test-data/flow-test-data/4059301330634/ranked, Sync:true
+[2026-11-29 01:03:36.254] [info] Genesis Block Generated. Height:1
+Admission, compact indexes and changed-state fo...
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+	<testcase name="SendBudgetCorrectness" classname="SendBudgetCorrectness" time="0.0107566" status="run">
+		<properties/>
+		<system-out>Send budget limits, cancellation and concurrent ownership checks passed
+</system-out>
+	</testcase>
+	<testcase name="CompactRelayCorrectness" classname="CompactRelayCorrectness" time="0.0526079" status="run">
+		<properties/>
+		<system-out>[2026-11-29 01:03:36.312] [info] RocksDB Started. Path:/opt/chain-vdf/releases/vdf/work-group-001/build-attempts/full-003/test-data/compact-relay-data/4059451364609, Sync:true
+[2026-11-29 01:03:36.316] [info] Genesis Block Generated. Height:1
+Short IDs, collisions, malformed frames, legacy repair, alternate sources and full fallback passed
+</system-out>
+	</testcase>
+	<testcase name="TransactionRelayCorrectness" classname="TransactionRelayCorrectness" time="0.0844731" status="run">
+		<properties/>
+		<system-out>[2026-11-29 01:03:36.356] [info] RocksDB Started. Path:/opt/chain-vdf/releases/vdf/work-group-001/build-attempts/full-003/test-data/transaction-relay-data/4059504180610, Sync:true
+[2026-11-29 01:03:36.362] [info] Genesis Block Generated. Height:1
+Transaction inventory codec, retries, malformed signatures, EVM bodies, legacy relay, cache and request limits passed
+</system-out>
+	</testcase>
+	<testcase name="ExecutionReuseCorrectness" classname="ExecutionReuseCorrectness" time="0.229858" status="run">
+		<properties/>
+		<system-out>{"checks":112,"parallel_blocks":1,"parallel_transactions":1024,"prefix_hits":16,"prefix_transactions":2464}
+</system-out>
+	</testcase>
+	<testcase name="RelayTransportCorrectness" classname="RelayTransportCorrectness" time="0.0278263" status="run">
+		<properties/>
+		<system-out>Relay transport, bounds, scheduling and retry tests passed
+</system-out>
+	</testcase>
+	<testcase name="BlockPackingCorrectness" classname="BlockPackingCorrectness" time="1.03356" status="run">
+		<properties/>
+		<system-out>PASS 127 block packing checks. Database: /opt/chain-vdf/releases/vdf/work-group-001/build-attempts/full-003/test-data/block-packing-data/4059846845091
+</system-out>
+	</testcase>
+	<testcase name="VdfCorrectness" classname="VdfCorrectness" time="1.61574" status="run">
+		<properties/>
+		<system-out>VDF correctness passed; iterations=4096 prove_ms=47.8862 verify_ms=15.8286
+</system-out>
+	</testcase>
+	<testcase name="VdfElectionCorrectness" classname="VdfElectionCorrectness" time="2.8149" status="run">
+		<properties/>
+		<system-out>VdfElectionTest passed
+</system-out>
+	</testcase>
+	<testcase name="WorkElectionCorrectness" classname="WorkElectionCorrectness" time="12.0262" status="run">
+		<properties/>
+		<system-out>Work election checks passed
+</system-out>
+	</testcase>
+	<testcase name="WorkRulesCorrectness" classname="WorkRulesCorrectness" time="0.589938" status="run">
+		<properties/>
+		<system-out>Work rules tests passed
+</system-out>
+	</testcase>
+	<testcase name="WorkTicketQueueCorrectness" classname="WorkTicketQueueCorrectness" time="0.00309889" status="run">
+		<properties/>
+		<system-out>Work ticket queue checks passed
+</system-out>
+	</testcase>
+	<testcase name="WorkBatchVdfCorrectness" classname="WorkBatchVdfCorrectness" time="11.8345" status="run">
+		<properties/>
+		<system-out>{"assertions":206,"iterations":4096,"replay_parsing":{"malformed_corpora_rejected":23,"valid_schema":true},"rounds":32,"self_test":"passed","witness_bytes":100}
+</system-out>
+	</testcase>
+	<testcase name="VdfPeerProtocolCorrectness" classname="VdfPeerProtocolCorrectness" time="0.00206997" status="run">
+		<properties/>
+		<system-out>VDF peer protocol correctness passed
+</system-out>
+	</testcase>
+	<testcase name="VdfRulesCorrectness" classname="VdfRulesCorrectness" time="1.35558" status="run">
+		<properties/>
+		<system-out>VdfRulesTest passed
+</system-out>
+	</testcase>
+	<testcase name="VdfBlockCorrectness" classname="VdfBlockCorrectness" time="1.06915" status="run">
+		<properties/>
+		<system-out>PASS 197 VDF block checks. Database: /opt/chain-vdf/releases/vdf/work-group-001/build-attempts/full-003/test-data/vdf-block-data/4091569786761
+</system-out>
+	</testcase>
+	<testcase name="VdfStateCorrectness" classname="VdfStateCorrectness" time="1.35454" status="run">
+		<properties/>
+		<system-out>PASS 125 VDF state checks. Database: /opt/chain-vdf/releases/vdf/work-group-001/build-attempts/full-003/test-data/vdf-state-data/4092193002987
+</system-out>
+	</testcase>
+	<testcase name="WorkStateCorrectness" classname="WorkStateCorrectness" time="1.62673" status="run">
+		<properties/>
+		<system-out>Work state checks passed. Database: /opt/chain-vdf/releases/vdf/work-group-001/build-attempts/full-003/test-data/work-state-data/4093547677749
+</system-out>
+	</testcase>
+	<testcase name="WorkPreparation" classname="WorkPreparation" time="2.51815" status="run">
+		<properties/>
+		<system-out>{"status": "passed", "checks": ["six real sequential Work records generated with node-compatible encoding", "resume verifies and reuses every existing proof", "missing middle record regenerated and following records reused", "invalid existing mathematical proof rejected without replacement", "nonconsecutive history, duplicate public keys and invalid thread count rejected", "embedded public identities and a single worker supported", "fixed eight-round group is verified on resume; one unproved tail round is recomputed", "missing output restored from a verified group without evaluating that round", "corrupted group proof and unproved tail output are rejected and preserved", "changed tail anchor selects a separate output file; unsupported proof versions rejected"], "initial": {"chain_id": "ea61ea7eb3d9f9b88ce6b61338299525e06a983e1712b6d0775230e31454615e", "elapsed_seconds": 0.244419292, "files": 6, "generated": 6, "identities": 2, "iterations": 4096, "proof_version": 1, "record_bytes": 346, "reused": 0, "rounds_p...
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+	<testcase name="RelayOptimizationNetwork" classname="RelayOptimizationNetwork" time="5.99188" status="run">
+		<properties/>
+		<system-out>{"fragments": {"transactions": 800, "bytes": 140800, "fragments": 3, "control_message_between_fragments": true, "legacy_body_equal": true, "replay_unnegotiated_bad_offset_closed": true}, "inventory": {"accepted": 1, "invalid": 1, "requests": 2, "retries": 1}, "prefill": {"head": "0ab03c819c73444e073f5198ed74861d3030fd6374d3ddfe0c83eecbfde8a4bd", "prefilled": 16, "missing_transactions": 0}, "backup": {"started_nodes": 4, "remaining_nodes": 3, "transactions": 16, "recovery_seconds": 4.9825064810002, "backup_attempts": 1, "head": "cb9762c3a03f291da07e7bf4addb8a536eacc641c0fc6badefce3a937694fcb8"}}
+</system-out>
+	</testcase>
+	<testcase name="PropagationNetwork" classname="PropagationNetwork" time="1.85058" status="run">
+		<properties/>
+		<system-out>{"filtered_batch": {"relayed": 2, "duplicates_or_invalid_skipped": 2}, "early_relay": {"relay_seconds": 0.0007189349998952821, "height_when_relayed": 1}, "short_ids": {"short_ids": 1, "head": "7914ca3b469687f01bbefe9c9295ac38c00451273c663166d8702a79f866435d", "missing_transactions": 16}, "legacy": {"short_ids": 0, "head": "d6af49117af4fbf021d359893bbb8320f6d25602479c415b72f6dcd4d7aca722", "missing_transactions": 16}, "alternate_repair": {"repair_response_type": 40, "head": "2131adbaa02d98f84f45d2e43c4fc94e0de3d3ea2592213a99800e1107627491"}}
+</system-out>
+	</testcase>
+	<testcase name="PropagationTopology" classname="PropagationTopology" time="1.88238" status="run">
+		<properties/>
+		<system-out>{"status": "passed", "nodes": 8, "degree": 4, "transactions": 240, "head": "14315e83ea0ffed3a8f14e62d5734375a06a86b5862559b39d7d135134ce714b", "checks": ["fixed degree and one TCP connection per edge", "transactions reach one producer through multiple entry nodes", "short IDs and legacy compact blocks coexist", "compact blocks cross at least two connections", "all chain heads and account states match", "confirmed duplicate transactions are not forwarded"]}
+</system-out>
+	</testcase>
+	<testcase name="VdfNetwork" classname="VdfNetwork" time="40.3944" status="run">
+		<properties/>
+		<system-out>{"case": "election", "status": "passed"}
+{"case": "rejection", "status": "passed"}
+{"case": "restart", "status": "passed"}
+{"case": "partition", "status": "passed"}
+{"case": "fallback", "status": "passed"}
+</system-out>
+	</testcase>
+	<testcase name="VdfRotationNetwork" classname="VdfRotationNetwork" time="21.7183" status="run">
+		<properties/>
+		<system-out>{"status":"passed","scope":"seven-process producer rotation"}
+</system-out>
+	</testcase>
+	<testcase name="VdfProducerPeersNetwork" classname="VdfProducerPeersNetwork" time="13.936" status="run">
+		<properties/>
+		<system-out>{"status":"passed","scope":"seven-process VDF producer connections"}
+</system-out>
+	</testcase>
+	<testcase name="VdfContinuousNetwork" classname="VdfContinuousNetwork" time="41.8313" status="run">
+		<properties/>
+		<system-out>{"case":"full-turns","status":"passed"}
+{"case":"timeouts","status":"passed"}
+</system-out>
+	</testcase>
+	<testcase name="WorkNetwork" classname="WorkNetwork" time="39.5345" status="run">
+		<properties/>
+		<system-out>{"status": "passed", "result": "/opt/chain-vdf/releases/vdf/work-group-001/build-attempts/full-003/test-data/work-network/result.json", "elapsed_seconds": 39.29879499100025, "audit": {"tickets": 12, "four_group_tickets": 3, "elections_with_tickets": 4, "adopted_committees": 6, "blocks": 182, "first_nonbootstrap_ticket": {"height": 82, "hash": "f5dd7fdc646f30f73a6ef0ee67f4c5b2eee1d0fbf74ee60c5a3e5f7b470c5221", "epoch": 2, "target_epoch": 3, "producer": "787f62484456f6ac5cb7adcaed5bb15476b30daa62685a12bdd4519e7110db88", "public_key": "39847ea9d8e2643a0601898841e71312abb2578edbef8f79858383b0e7235fc2", "committee": ["5c14365d4746dd31619fe6274583ab60f38ebec16f2bf439264c6746856cf5a8", "787f62484456f6ac5cb7adcaed5bb15476b30daa62685a12bdd4519e7110db88"]}}}
+</system-out>
+	</testcase>
+	<testcase name="WorkGroupNetwork" classname="WorkGroupNetwork" time="177.779" status="run">
+		<properties/>
+		<system-out>{"status": "passed", "result": "/opt/chain-vdf/releases/vdf/work-group-001/build-attempts/full-003/test-data/work-group-network/result.json", "elapsed_seconds": 177.54095666800004, "audit": {"tickets": 70, "four_group_tickets": 2, "elections_with_tickets": 25, "adopted_committees": 34, "blocks": 858, "first_nonbootstrap_ticket": {"height": 245, "hash": "bbf37b529786c72d7b75904741a88ebe4788328910581b3a0cd814ca6736d8b6", "epoch": 9, "target_epoch": 10, "producer": "787f62484456f6ac5cb7adcaed5bb15476b30daa62685a12bdd4519e7110db88", "public_key": "39847ea9d8e2643a0601898841e71312abb2578edbef8f79858383b0e7235fc2", "committee": ["5c14365d4746dd31619fe6274583ab60f38ebec16f2bf439264c6746856cf5a8", "787f62484456f6ac5cb7adcaed5bb15476b30daa62685a12bdd4519e7110db88"]}}}
+</system-out>
+	</testcase>
+	<testcase name="BlockPackingNetwork" classname="BlockPackingNetwork" time="24.981" status="run">
+		<properties/>
+		<system-out>{"cases": [{"full_block_trigger_round_ms": 0, "max_block_txs": 6, "block_counts": [6], "elapsed_seconds": 0.19430800400004955}, {"full_block_trigger_round_ms": 0, "max_block_txs": 7, "block_counts": [7], "elapsed_seconds": 0.1943360870000106}, {"full_block_trigger_round_ms": 3000, "max_block_txs": 6, "block_counts": [6], "elapsed_seconds": 0.2360348680003881}, {"full_block_trigger_round_ms": 3000, "max_block_txs": 7, "block_counts": [7], "elapsed_seconds": 0.23599940799977048}, {"round_ms": 0, "block_counts": [3, 4500], "low_load_seconds": 1.0148088139994798, "head": "81f2289a974e1d04dbc06c2f08b92284e76c9736edd722075ba5ee8b99de1bc0"}, {"round_ms": 1000, "block_counts": [3, 4500], "low_load_seconds": 0.9938803670002017, "head": "c77ecd6ecfc599764b5356e9048278e0f3f8f489b96f6ec0ebdd788c82472690"}, {"shutdown_round_ms": 0, "received_candidate": false, "committed": 3, "head": "423bfd496d3f1c059631b9ac0b9fe4a2d2cb23e52413595283ec2c3cd6243bdc"}, {"shutdown_round_ms": 300, "received_candidate": false, "committed": 3,...
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+	<testcase name="ChainNetwork" classname="ChainNetwork" time="3.37435" status="run">
+		<properties/>
+		<system-out>{
+  "passed": 10,
+  "checks": [
+    "slow handshake does not block accept loop",
+    "bad type, oversized and malformed length rejected before payload allocation",
+    "invalid signatures rejected in transaction and sync block paths",
+    "fragmented frame and complete batch handled; replay does not commit twice",
+    "4096 unique network transactions committed without loss",
+    "late follower verifies history and reaches same height/head",
+    "live block broadcast and bidirectional peer connection remain active",
+    "producer and follower balances and nonces match independent execution",
+    "process termination/restart restores committed head and rejects replay",
+    "timed graceful shutdown with an active peer exits cleanly and writes metrics"
+  ],
+  "work": "/opt/chain-vdf/releases/vdf/work-group-001/build-attempts/full-003/test-data/network-test-data/1795885824447627223"
+}
+</system-out>
+	</testcase>
+	<testcase name="AccountNetwork" classname="AccountNetwork" time="0.30541" status="run">
+		<properties/>
+		<system-out>{
+  "passed": 7,
+  "checks": [
+    "explicit genesis funding and zero balance for a new public key",
+    "out-of-order transfers execute in nonce order with exact balances and fees",
+    "account query CLI returns committed state",
+    "self transfer charges one nonrecoverable base fee",
+    "insufficient balance transaction is rejected over the network",
+    "historical synchronization replays balances, nonces and burned fees",
+    "restart restores genesis policy and account state without the external genesis file argument"
+  ]
+}
+</system-out>
+	</testcase>
+	<testcase name="ForkNetwork" classname="ForkNetwork" time="0.410977" status="run">
+		<properties/>
+		<system-out>{"checks": ["equal height chooses branch with more valid transactions; native state rolled back", "multi-block branch replay and parent-by-hash retrieval", "restart preserves selected head and rollback state", "invalid larger future candidate preserves valid alternative"]}
+</system-out>
+	</testcase>
+	<testcase name="EvmNetwork" classname="EvmNetwork" time="0.743972" status="run">
+		<properties/>
+		<system-out>{"checks": ["deploy and execute persistent storage with return value", "REVERT restores storage and consumes nonce and actual gas", "out of gas restores contract state", "SHA256 precompile returns the expected digest", "signature binds full contract input", "Solidity 0.8.28 Shanghai bytecode events nested CALL and revert", "modular exponentiation precompile", "follower independently replays code storage fees and receipts", "compact announcement fetches missing EVM transactions and replays consecutive calls", "restart recovers contract state and supply", "same height tie converges by hash; EVM storage receipts native balances and fees follow selected branch"]}
+</system-out>
+	</testcase>
+	<testcase name="ExperimentNetwork" classname="ExperimentNetwork" time="4.41704" status="run">
+		<properties/>
+		<system-out>{"checks": ["parallel directories", "network impairment scope/cleanup retry", "dynamic inventory", "canonical transaction index rollback/restart", "synchronized round execution"]}
+</system-out>
+	</testcase>
+	<testcase name="AdmissionNetwork" classname="AdmissionNetwork" time="5.1918" status="run">
+		<properties/>
+		<system-out>{"checks": ["gap capacity", "known/busy/invalid feedback", "malformed batch releases the connection", "four full blocks across bounded synchronization frames", "reliable sender", "complete balances and nonces"]}
+</system-out>
+	</testcase>
+	<testcase name="IPv6Network" classname="IPv6Network" time="0.600987" status="run">
+		<properties/>
+		<system-out>{"checks": ["experiment inventory accepts IPv6 endpoints and SSH destinations", "IPv6-only sender propagates one signed transaction through dual-stack and legacy IPv4 peers", "sender CLI resolves and queries IPv6", "version-2 discovery contains IPv4 and IPv6; legacy discovery keeps six-byte records", "invalid teaching query returns an error without stopping the node"]}
+</system-out>
+	</testcase>
+</testsuite>

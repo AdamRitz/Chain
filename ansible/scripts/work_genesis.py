@@ -54,7 +54,7 @@ def ReadJson(path, maximum_bytes):
 
 
 def MakeGenesis(accounts_genesis, identities, start_time_ms, *, work_iterations=65536,
-                work_groups=4, work_group_size=8):
+                work_groups=4, work_group_size=8, work_proof_version=1):
     """Return public genesis fields with the same account keys, balances and fee."""
     Integer(start_time_ms, 'start_time_ms', 1, UINT64_MAX)
     if start_time_ms % 200:
@@ -62,6 +62,9 @@ def MakeGenesis(accounts_genesis, identities, start_time_ms, *, work_iterations=
     Integer(work_iterations, 'work_iterations', MIN_ITERATIONS, MAX_ITERATIONS)
     Integer(work_groups, 'work_groups', 1, MAX_GROUPS)
     Integer(work_group_size, 'work_group_size', 1, MAX_GROUP_SIZE)
+    Integer(work_proof_version, 'work_proof_version', 1, 2)
+    if work_proof_version == 2 and work_group_size != 8:
+        raise ValueError('Work proof version 2 requires fixed groups of eight rounds')
     if work_groups * work_group_size > MAX_WORKS:
         raise ValueError('work_groups * work_group_size must not exceed 256')
     if not isinstance(accounts_genesis, dict) or 'vdf' in accounts_genesis:
@@ -126,6 +129,8 @@ def MakeGenesis(accounts_genesis, identities, start_time_ms, *, work_iterations=
         'proof_end_slot': 140,
         'bootstrap_producers': bootstrap,
     }
+    if work_proof_version != 1:
+        genesis['vdf']['work_proof_version'] = work_proof_version
     return genesis
 
 
@@ -139,6 +144,7 @@ def Main(argv=None):
                         help='VDF iteration count; default is temporary and has not been calibrated')
     parser.add_argument('--work-groups', type=int, default=4)
     parser.add_argument('--work-group-size', type=int, default=8)
+    parser.add_argument('--work-proof-version', type=int, choices=(1, 2), default=1)
     parser.add_argument('--out', type=Path, required=True, help='New genesis file; an existing path is never replaced')
     args = parser.parse_args(argv)
     try:
@@ -147,7 +153,8 @@ def Main(argv=None):
         genesis = MakeGenesis(accounts, identities, args.start_time_ms,
                               work_iterations=args.work_iterations,
                               work_groups=args.work_groups,
-                              work_group_size=args.work_group_size)
+                              work_group_size=args.work_group_size,
+                              work_proof_version=args.work_proof_version)
         # Exclusive creation also handles two controllers choosing the same output.
         content = json.dumps(genesis, ensure_ascii=False, indent=2) + '\n'
         with args.out.open('x', encoding='utf-8', newline='\n') as output:

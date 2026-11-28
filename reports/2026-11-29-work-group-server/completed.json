@@ -1,0 +1,29 @@
+{
+  "ok": true,
+  "run_id": "fixed-001",
+  "pid": 1735,
+  "process_start": "68743",
+  "started_unix": 1795882044.3189626,
+  "status": "completed",
+  "binary_sha256": "e0bad3472dc060c513b361e88989462e1efa72d05e751521c4c61e130b049f13",
+  "benchmark_sha256": "1f52c7197ad22fab0c60cddaee1d07d7194118f58ac1bfb9faba48c5aa269fe4",
+  "config": {
+    "chain_id": "6a4d666c2953581cc0eb2c32a13966c6c013293cebf5a5953d66ff14bc262a7a",
+    "class_group_discriminant_bits": 1024,
+    "completed_groups": 12,
+    "element_bytes": 100,
+    "grouping": "fixed",
+    "iterations": 65536,
+    "period_seconds": 32,
+    "public_key": "fa546f8524707bf5f15b172bbc091275828a67aaf7068c2a1702e6c5ccca724c",
+    "public_test_fixture": true,
+    "rounds": 100,
+    "ticket_windows": 4,
+    "trailing_rounds": 4,
+    "verify_repeats": 5,
+    "window_rounds": 8,
+    "windows": 12
+  },
+  "finished_unix": 1795882378.470403,
+  "elapsed_seconds": 334.1514403820038
+}

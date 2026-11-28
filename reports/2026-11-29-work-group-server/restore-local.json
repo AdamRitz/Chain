@@ -1,0 +1,173 @@
+{
+  "accounts_checked_per_node": 1024,
+  "common": {
+    "hash": "5794c6259f930eba41793b550d750a200a2dc0e556b5f450d63a0db5330485c7",
+    "height": 5601,
+    "transactions": 0
+  },
+  "elapsed_seconds": 70.98044543600008,
+  "election": {
+    "committee": [
+      "b6d851e25b104c9e9c3bd979966bd182cdd6d7adf24d8a06a9b26d14cacea121",
+      "daa64548bc31f070f7e1026d4a0e3e493f0dfc59d1952e36f5dbc54461741a7d",
+      "3cee430e75696b2bec635841df74f92e75e3a32d193bb519bc27b98cfce8e33e",
+      "9ab58fbafd80db21b0bc8c180cc0856c605df8878c46624209bd419ede21c9de",
+      "ce680f1e29425a24131f9a00e89b0f0788f1b012162d2c73db942fcff8036ed7"
+    ],
+    "epoch": 34
+  },
+  "loaded": [
+    {
+      "height": 5287,
+      "node": "node001",
+      "proof_checks": 4,
+      "work_completed": 32,
+      "work_computed": 1,
+      "work_disk_hits": 32
+    },
+    {
+      "height": 5287,
+      "node": "node002",
+      "proof_checks": 4,
+      "work_completed": 32,
+      "work_computed": 1,
+      "work_disk_hits": 32
+    },
+    {
+      "height": 5287,
+      "node": "node003",
+      "proof_checks": 4,
+      "work_completed": 32,
+      "work_computed": 1,
+      "work_disk_hits": 32
+    },
+    {
+      "height": 5287,
+      "node": "node004",
+      "proof_checks": 4,
+      "work_completed": 32,
+      "work_computed": 1,
+      "work_disk_hits": 32
+    },
+    {
+      "height": 5287,
+      "node": "node005",
+      "proof_checks": 4,
+      "work_completed": 32,
+      "work_computed": 0,
+      "work_disk_hits": 32
+    }
+  ],
+  "minimum_election": 34,
+  "nodes": [
+    "node001",
+    "node002",
+    "node003",
+    "node004",
+    "node005"
+  ],
+  "proof_version": 2,
+  "rounds": 33,
+  "snapshot_head": "a9f9a8fb83db44a294dd693475b9086d4b9128777e1bed6106ed105ce8ef542d",
+  "snapshot_height": 5282,
+  "starts": [
+    {
+      "directory": "/var/tmp/chain-work-group-prewarm-20261129/attempt-001/restore/cases/snapshot_restore/node001",
+      "node": "node001",
+      "pid": 23551
+    },
+    {
+      "directory": "/var/tmp/chain-work-group-prewarm-20261129/attempt-001/restore/cases/snapshot_restore/node002",
+      "node": "node002",
+      "pid": 23583
+    },
+    {
+      "directory": "/var/tmp/chain-work-group-prewarm-20261129/attempt-001/restore/cases/snapshot_restore/node003",
+      "node": "node003",
+      "pid": 23614
+    },
+    {
+      "directory": "/var/tmp/chain-work-group-prewarm-20261129/attempt-001/restore/cases/snapshot_restore/node004",
+      "node": "node004",
+      "pid": 23645
+    },
+    {
+      "directory": "/var/tmp/chain-work-group-prewarm-20261129/attempt-001/restore/cases/snapshot_restore/node005",
+      "node": "node005",
+      "pid": 23676
+    }
+  ],
+  "status": "passed",
+  "stops": [
+    {
+      "exit_code": 0,
+      "failed": false,
+      "head": "2ce2d115ba51884bda9b5482ebc0fc1837db3261621ff5bd13b0e1e7a08b6954",
+      "height": 5633,
+      "node": "node001",
+      "pending": {
+        "pending_beacons": 0,
+        "pending_bytes": 0,
+        "pending_proofs": 0,
+        "work_priority_pending": 0
+      },
+      "transactions": 0
+    },
+    {
+      "exit_code": 0,
+      "failed": false,
+      "head": "2ce2d115ba51884bda9b5482ebc0fc1837db3261621ff5bd13b0e1e7a08b6954",
+      "height": 5633,
+      "node": "node002",
+      "pending": {
+        "pending_beacons": 0,
+        "pending_bytes": 0,
+        "pending_proofs": 0,
+        "work_priority_pending": 0
+      },
+      "transactions": 0
+    },
+    {
+      "exit_code": 0,
+      "failed": false,
+      "head": "2ce2d115ba51884bda9b5482ebc0fc1837db3261621ff5bd13b0e1e7a08b6954",
+      "height": 5633,
+      "node": "node003",
+      "pending": {
+        "pending_beacons": 0,
+        "pending_bytes": 0,
+        "pending_proofs": 0,
+        "work_priority_pending": 0
+      },
+      "transactions": 0
+    },
+    {
+      "exit_code": 0,
+      "failed": false,
+      "head": "2ce2d115ba51884bda9b5482ebc0fc1837db3261621ff5bd13b0e1e7a08b6954",
+      "height": 5633,
+      "node": "node004",
+      "pending": {
+        "pending_beacons": 0,
+        "pending_bytes": 0,
+        "pending_proofs": 0,
+        "work_priority_pending": 0
+      },
+      "transactions": 0
+    },
+    {
+      "exit_code": null,
+      "failed": false,
+      "head": "2ce2d115ba51884bda9b5482ebc0fc1837db3261621ff5bd13b0e1e7a08b6954",
+      "height": 5633,
+      "node": "node005",
+      "pending": {
+        "pending_beacons": 0,
+        "pending_bytes": 0,
+        "pending_proofs": 0,
+        "work_priority_pending": 0
+      },
+      "transactions": 0
+    }
+  ]
+}

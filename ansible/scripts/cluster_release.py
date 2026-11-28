@@ -98,6 +98,8 @@ def Pack(release, output, libraries=(), runtime_dir=None):
     binaries = ['boost', 'sender']
     if SafePath(release / 'build/evm_sender').exists():
         binaries.append('evm_sender')
+    if SafePath(release / 'build/work_prepare').exists():
+        binaries.append('work_prepare')
     if proof.get('settings', {}).get('classroom'):
         binaries.append('chain_classroom')
     runtime = None

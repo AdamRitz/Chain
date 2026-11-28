@@ -19,7 +19,7 @@ from work_genesis import MakeGenesis
 
 
 class WorkHistoryTests(unittest.TestCase):
-    def Prepare(self, root):
+    def Prepare(self, root, proof_version=1, work_iterations=65536):
         prepared = root / 'prepared'
         prepared.mkdir()
         private = prepared / 'identities'
@@ -34,7 +34,8 @@ class WorkHistoryTests(unittest.TestCase):
                 output.write(bytes(key).hex())
             identities.append({'id': name, 'public_key': bytes(key.verify_key).hex()})
             files[name] = str(path)
-        genesis = MakeGenesis({'accounts': [], 'base_fee': 1}, identities, 200)
+        genesis = MakeGenesis({'accounts': [], 'base_fee': 1}, identities, 200,
+                              work_proof_version=proof_version, work_iterations=work_iterations)
         history.Save(prepared / 'genesis.json', genesis)
         history.Save(prepared / 'identities.json', identities)
         history.Save(prepared / 'variables.json', {'chain_cluster_identity_files': files,
@@ -56,10 +57,44 @@ class WorkHistoryTests(unittest.TestCase):
             self.assertFalse(list((root / 'out').rglob('*.seed')))
             self.assertEqual(run.nodes, {})
 
+    def test_three_million_iterations_are_preserved_in_exported_anchors(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            prepared, _, _ = self.Prepare(root, proof_version=2, work_iterations=3_000_000)
+            binary = root / 'boost'
+            binary.write_bytes(b'offline fixture')
+            run = history.History(binary, prepared, root / 'out', 2400)
+            self.assertEqual(run.genesis['vdf']['work_iterations'], 3_000_000)
+            hashes = [hashlib.sha256(struct.pack('<Q', n)).digest() for n in range(5281)]
+            state = {'height': 5281, 'head': hashes[-1].hex()}
+            client = mock.Mock()
+            client.Query.side_effect = lambda kind, *args, **kwargs: bytes(32) + bytes([3]) * 32 if kind == 6 else {'transactions': 0}
+            context = mock.MagicMock()
+            context.__enter__.return_value = client
+            with mock.patch.object(run, 'Start'), mock.patch.object(run, 'Stop'), \
+                 mock.patch.object(run, 'Stats', return_value=[state]), \
+                 mock.patch.object(history, 'Rpc', return_value=context), \
+                 mock.patch.object(history, 'BlockHeader', side_effect=hashes):
+                run.Collect(0)
+            anchors = json.loads((run.output / 'anchors.json').read_text())
+            self.assertEqual(anchors['iterations'], 3_000_000)
+            self.assertEqual(len(anchors['anchors']), 33)
+
+    def test_invalid_work_iterations_rejected_before_process_start(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            prepared, _, _ = self.Prepare(Path(temporary), proof_version=2, work_iterations=3_000_000)
+            path = prepared / 'genesis.json'
+            genesis = json.loads(path.read_text())
+            for invalid in (None, True, 0, 4095, 100_000_001, '3000000'):
+                genesis['vdf']['work_iterations'] = invalid
+                path.write_text(json.dumps(genesis))
+                with self.subTest(value=invalid), self.assertRaisesRegex(ValueError, 'work_iterations'):
+                    history.Prepared(prepared)
+
     def test_changed_consensus_or_mismatched_seed_rejected_before_process_start(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            prepared, _, files = self.Prepare(root)
+            prepared, _, files = self.Prepare(root, proof_version=2)
             path = prepared / 'genesis.json'
             original = path.read_text()
             changed = json.loads(original)
@@ -75,7 +110,7 @@ class WorkHistoryTests(unittest.TestCase):
     def test_history_manifest_does_not_mark_uncomputed_work_snapshot_ready(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            prepared, _, files = self.Prepare(root)
+            prepared, _, files = self.Prepare(root, proof_version=2)
             binary = root / 'boost'
             binary.write_bytes(b'offline fixture')
             run = history.History(binary, prepared, root / 'out', 2400)
@@ -93,6 +128,7 @@ class WorkHistoryTests(unittest.TestCase):
             self.assertFalse((run.output / 'snapshot.json').exists())
             self.assertFalse(Path(result['work_directory']).exists())
             self.assertEqual(result['transactions'], 0)
+            self.assertEqual(result['proof_version'], 2)
             self.assertEqual(result['ledger_sha256'], history.Digest(result['ledger_archive']))
             self.assertEqual(json.loads((run.output / 'history-result.json').read_text())['status'], 'history_completed')
             public = ''.join(path.read_text() for path in run.output.glob('*.json'))

@@ -9,7 +9,7 @@
 
 namespace chain::work_batch_vdf {
 
-// Independent benchmark prototype. Production Work VDF keeps its existing API.
+// Fixed-group Work VDF. Legacy Work uses its existing challenge-specific group.
 inline constexpr std::uint32_t kVersion = 1;
 inline constexpr std::size_t kElementBytes = 100;
 inline constexpr std::size_t kWindowSize = 8;
@@ -68,8 +68,8 @@ class Engine {
     struct Impl;
     std::shared_ptr<const Impl> impl_;
 public:
-    // Group generation is performed here, once per engine. The group depends
-    // on chainId and scheme version, not on the node key or individual round.
+    // Common parameters are reused by chainId (at most eight chains retained).
+    // Each engine owns its copy; the group is independent of key and round.
     explicit Engine(const Context& context);
     [[nodiscard]] const Context& Parameters() const noexcept;
     [[nodiscard]] Element HashToGroup(const Input& input, Timings* timings = nullptr) const;

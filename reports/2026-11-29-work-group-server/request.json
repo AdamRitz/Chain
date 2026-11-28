@@ -1,0 +1,17 @@
+{
+  "archive_sha256": "240e060194beb881440a386c4a82cad18fac70c900eeb5d58e30484e14968989",
+  "cc": "/opt/rh/gcc-toolset-13/root/usr/bin/gcc",
+  "cxx": "/opt/rh/gcc-toolset-13/root/usr/bin/g++",
+  "cpus": [
+    0,
+    2
+  ],
+  "iterations": 65536,
+  "rounds": 100,
+  "verify_repeats": 5,
+  "include_dirs": [],
+  "library_dirs": [],
+  "library_path": "",
+  "jobs": 2,
+  "timeout_seconds": 1800
+}

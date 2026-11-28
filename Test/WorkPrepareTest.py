@@ -104,7 +104,81 @@ def Main():
     Require(direct.returncode == 0 and json.loads(direct.stdout)['reused'] == 6, 'Embedded public identities unsupported')
     Require('must-not-be-' not in direct.stdout + direct.stderr, 'Private fields leaked from embedded identities')
     results.append('embedded public identities and a single worker supported')
-    report = {'status': 'passed', 'checks': results, 'initial': first, 'resume': second}
+
+    # One complete fixed group and one unproved tail output. Every complete
+    # group must be verified before any of its output records can be reused.
+    batch = dict(anchors, proof_version=2,
+                 anchors=[{'round': i, 'anchor': digest(f'WorkPrepare v2 round {i}')} for i in range(9)])
+    Json(manifest, batch)
+    Json(keys, identities[:1])
+    batch_first = Run()
+    Require(batch_first['proof_version'] == 2 and batch_first['files'] == 10 and
+            batch_first['output_records'] == 9 and batch_first['group_proofs'] == 1 and
+            batch_first['generated_outputs'] == 9 and batch_first['generated_groups'] == 1,
+            'Fixed-group generation counts')
+    base = proof_output / 'work-vdf' / batch['chain_id'] / identities[0]['public_key'] / '4096'
+    outputs, previous = [], bytes(100)
+    for entry in batch['anchors']:
+        path = base / 'outputs-v2' / f"{entry['round']}-{entry['anchor']}.output"
+        raw = path.read_bytes()
+        Require(len(raw) == 246 and raw[:6] == b'WOUT\x02\x00', 'V2 output header and length')
+        Require(struct.unpack_from('<Q', raw, 6)[0] == entry['round'] and
+                raw[14:46].hex() == entry['anchor'] and raw[46:146] == previous,
+                'V2 output binds round, anchor and previous output')
+        previous = raw[146:246]
+        outputs.append((path, raw))
+    group_path = base / 'groups-v2' / f"0-{batch['anchors'][7]['anchor']}.group"
+    group_bytes = group_path.read_bytes()
+    Require(len(group_bytes) == 1270 and group_bytes[:6] == b'WGRP\x02\x00' and
+            struct.unpack_from('<Q', group_bytes, 6)[0] == 0, 'Fixed group header and index')
+    Require(group_bytes[14:270] == b''.join(bytes.fromhex(row['anchor']) for row in batch['anchors'][:8]) and
+            group_bytes[270:370] == bytes(100) and group_bytes[370:1170] == b''.join(raw[146:246] for _, raw in outputs[:8]),
+            'Group contains eight canonical inputs and outputs')
+    batch_resume = Run()
+    Require(batch_resume['generated'] == 0 and batch_resume['reused'] == 10 and
+            batch_resume['reused_outputs'] == 8 and batch_resume['generated_outputs'] == 1 and
+            batch_resume['reused_groups'] == 1 and batch_resume['generated_groups'] == 0 and
+            batch_resume['tail_rounds'] == 1, 'Resume verifies a group and recomputes only its tail')
+    Require(group_path.read_bytes() == group_bytes and all(path.read_bytes() == raw for path, raw in outputs),
+            'V2 resume changed deterministic proof or output bytes')
+    results.append('fixed eight-round group is verified on resume; one unproved tail round is recomputed')
+
+    missing_output, original_output = outputs[3]
+    missing_output.unlink()
+    repaired = Run()
+    Require(repaired['generated'] == 1 and repaired['reused_outputs'] == 8 and
+            repaired['generated_outputs'] == 1 and missing_output.read_bytes() == original_output,
+            'Output missing from a verified group was unnecessarily recomputed')
+    results.append('missing output restored from a verified group without evaluating that round')
+    altered_group = bytearray(group_bytes)
+    altered_group[-1] ^= 1
+    group_path.write_bytes(altered_group)
+    failed = Run(success=False)
+    Require('verification' in failed.stderr and group_path.read_bytes() == altered_group,
+            'Corrupt group accepted or overwritten')
+    group_path.write_bytes(group_bytes)
+    tail_path, tail_bytes = outputs[-1]
+    altered_tail = bytearray(tail_bytes)
+    altered_tail[-1] ^= 1
+    tail_path.write_bytes(altered_tail)
+    failed = Run(success=False)
+    Require('output differs' in failed.stderr and tail_path.read_bytes() == altered_tail,
+            'Unproved tail trusted or overwritten without detecting its changed output')
+    tail_path.write_bytes(tail_bytes)
+    results.append('corrupted group proof and unproved tail output are rejected and preserved')
+
+    changed = dict(batch, anchors=batch['anchors'][:8] + [{'round': 8, 'anchor': digest('WorkPrepare v2 changed tail')}])
+    Json(manifest, changed)
+    fork = Run()
+    Require(fork['reused_groups'] == 1 and fork['generated_outputs'] == 1 and fork['generated'] == 1,
+            'Changed historical tail did not retain the previous complete group')
+    Require(tail_path.read_bytes() == tail_bytes, 'Branch change discarded previous branch output')
+    Json(manifest, dict(batch, proof_version=3))
+    Run(success=False)
+    Json(manifest, batch)
+    results.append('changed tail anchor selects a separate output file; unsupported proof versions rejected')
+    report = {'status': 'passed', 'checks': results, 'initial': first, 'resume': second,
+              'v2_initial': batch_first, 'v2_resume': batch_resume}
     Json(directory / 'result.json', report)
     print(json.dumps(report))
 

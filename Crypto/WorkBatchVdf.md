@@ -1,6 +1,6 @@
 # 公共类群与八轮 Work 聚合证明
 
-实现入口为 `Crypto/WorkBatchVdf.h`，命名空间为 `chain::work_batch_vdf`，算法版本为 1。`Engine` 提供输出计算、单份证明和八轮聚合证明；实现位于 `Crypto/VDF.cpp`。当前用于独立测试，节点仍使用原有 Work 算法、创世参数和票编码。运行方法及计时字段见 [WorkBatchVdfBenchmark.md](../Test/WorkBatchVdfBenchmark.md)。
+实现入口为 `Crypto/WorkBatchVdf.h`，命名空间为 `chain::work_batch_vdf`，数学算法版本为 1。`Engine` 提供输出计算、单份证明和八轮聚合证明；实现位于 `Crypto/VDF.cpp`。节点通过 `Crypto/WorkElection.h` 的版本 2 票使用固定八轮聚合证明，版本 1 票保留原有算法和编码。独立基准的运行方法及计时字段见 [WorkBatchVdfBenchmark.md](../Test/WorkBatchVdfBenchmark.md)。
 
 公共判别式由链标识和算法版本确定：
 
@@ -10,7 +10,7 @@ D=\operatorname{CreateDiscriminant}
   \parallel\text{chainID}),1024\bigr),\qquad G=\mathrm{Cl}(D).
 \]
 
-`CreateDiscriminant` 生成负素数判别式，满足 \(D\equiv1\pmod8\)。同一条链上的身份和轮次共用 \(G\)，无需秘密参数。每个 `Engine` 构造时生成一次 \(D\)；`Context` 保存链标识、公钥和迭代次数 \(T\)。
+`CreateDiscriminant` 生成负素数判别式，满足 \(D\equiv1\pmod8\)。同一条链上的身份和轮次共用 \(G\)，无需秘密参数。进程按链标识保留最多八条链的公共判别式；并发首次构造由互斥锁合并为一次计算，之后的 `Engine` 复制参数。每次数学运算使用独立临时对象。这里保存的只有公共参数；`Context` 保存链标识、公钥和迭代次数 \(T\)。
 
 每轮输入和输出为：
 
@@ -56,7 +56,7 @@ X=\prod_{j=0}^{7}x_{s+j}^{r_j},\qquad
 Y=\prod_{j=0}^{7}y_{s+j}^{r_j}.
 \]
 
-系数为 128 位无符号整数。原型采用 Random Exponents 聚合方法，参见 [Practical Batch Proofs of Exponentiation，Figure 3b](https://cic.iacr.org/p/2/3/9/pdf)。随后对 \(Y=X^{2^T}\) 生成一份新的 Wesolowski 证明：
+系数为 128 位无符号整数。实现采用 Random Exponents 聚合方法，参见 [Practical Batch Proofs of Exponentiation，Figure 3b](https://cic.iacr.org/p/2/3/9/pdf)。随后对 \(Y=X^{2^T}\) 生成一份新的 Wesolowski 证明：
 
 \[
 \ell=\operatorname{HashPrime}
@@ -89,4 +89,8 @@ q=\left\lfloor\frac{2^T}{\ell}\right\rfloor,\qquad
 
 当前 1024 位判别式和 100 字节元素沿用旧实现的参数，供同参数性能比较。整套方案的安全位数取决于类群参数和上述假设，128 位聚合系数本身不确定整套方案的安全位数。
 
-接入节点时需要确定新的共识版本和类群参数，定义含固定组号、输出和聚合证明的票编码，更新 Work 文件格式、历史输入检查和同步恢复，并将每八轮生成证明的调度与已有验证线程接通。公共判别式应按链复用，让不同身份共享同一个 \(D\)，避免每次收到新候选就临时构造 `Engine` 并重新生成判别式；当前原型的构造时间在基准中单独记录。随后用相同节点数和交易负载比较验票耗时、TPS、确认时间与重组次数。
+节点创世参数 `work_proof_version` 决定 Work 算法和票格式，缺省为 1。版本 2 要求组大小为 8，`SampleGroups` 只返回完整且对齐的组。`CreateTicket` 的 `GroupLookup` 提供抽中的组；`VerifyTicket` 先检查上下文、抽样组号、全部历史摘要和签名，再调用现有两个工作线程并行验证各组。抽中的相邻两组还检查前驱输出相接。整票验证结果沿用原有缓存和并发合并，同一张票的网络与区块验证复用结果。
+
+版本 2 的持久化记录均使用 4 字节魔数和 2 字节小端版本号。输出记录为 `WOUT`、版本 2、轮次、摘要、前驱输出和输出，共 246 字节；组记录为 `WGRP`、版本 2、组号、八个摘要、首轮前驱输出、八个输出和证明，共 1270 字节。票沿用 `WTKT` 魔数，头部版本号设为 2，每组正文为 1264 字节；含四组的签名票共 5290 字节。版本 1 票的正文和签名字节保持原样。
+
+本地文件分别位于 `work-vdf/<chain>/<pk>/<T>/outputs-v2/<round>-<anchor>.output` 和 `groups-v2/<group>-<lastAnchor>.group`。恢复时逐组检查账本摘要、前驱输出和数学证明。尾部未满八轮的输出没有组证明，最多重算七轮。不同版本使用不同创世配置和链标识，原版本 Work 文件继续按原路径读取。

@@ -1,0 +1,11 @@
+{
+  "assertions": 206,
+  "iterations": 4096,
+  "replay_parsing": {
+    "malformed_corpora_rejected": 23,
+    "valid_schema": true
+  },
+  "rounds": 32,
+  "self_test": "passed",
+  "witness_bytes": 100
+}

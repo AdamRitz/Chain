@@ -45,6 +45,15 @@ void TestConfigurationAndCodec(const Fixture& f) {
     old.workIterations += 17; old.workGroups = 1; old.bootstrapProducers.clear();
     Require(legacy::EncodeConfig(old) == bytes, "Disabled Work fields changed legacy genesis bytes");
     Require(legacy::detail::Read64(legacy::EncodeConfig(f.config).data()) == 4, "Work genesis version missing");
+    auto grouped = f.config; grouped.workProofVersion = 2;
+    const auto groupedBytes = legacy::EncodeConfig(grouped);
+    Require(groupedBytes.size() == legacy::EncodeConfig(f.config).size() &&
+        legacy::detail::Read64(groupedBytes.data() + 96) == 2 &&
+        groupedBytes != legacy::EncodeConfig(f.config), "Aggregate proof version is not bound to genesis");
+    grouped.workGroupSize = 7;
+    Reject([&] { legacy::ValidateConfig(grouped); }, "Aggregate proof accepted a non-eight group size");
+    grouped = f.config; grouped.workProofVersion = 3;
+    Reject([&] { legacy::ValidateConfig(grouped); }, "Unknown Work proof version accepted");
     auto changed = f.config; changed.bootstrapProducers[0][0] ^= 1;
     Require(legacy::EncodeConfig(changed) != legacy::EncodeConfig(f.config), "Bootstrap identity not committed by genesis");
     changed = f.config; changed.workGroups = 32; changed.workGroupSize = 64;
@@ -122,6 +131,58 @@ void TestBeaconAndFinalization(const Fixture& f) {
     Reject([&] { (void)rules::ValidateDelta(bootstrap, emptyWorkTicket, 1100, noHistory, f.config); }, "Identity without historical Work entered bootstrap election");
 }
 
+void TestAggregateTicket(const Fixture& f) {
+    auto config = f.config;
+    config.workProofVersion = 2;
+    config.workIterations = 4096;
+    auto state = rules::ForSlot(f.Initial(9), 1100, config);
+    auto context = rules::TicketContextFor(state, config);
+    Require(context.proofVersion == 2 && context.matureRounds == 8,
+        "Consensus lost aggregate proof configuration");
+    chain::work_batch_vdf::Engine engine({context.chainId, config.bootstrapProducers[0], context.iterations});
+    std::array<chain::work_batch_vdf::Record, 8> records{};
+    election::Group group;
+    for (std::uint64_t round = 0; round < 8; ++round) {
+        auto& record = records[round];
+        record.input.round = round;
+        record.input.anchor[0] = static_cast<std::uint8_t>(round + 1);
+        if (round) record.input.previousOutput = records[round - 1].output;
+        record = engine.Eval(record.input);
+        group.anchors[round] = record.input.anchor;
+        group.outputs[round] = record.output;
+    }
+    group.proof = engine.ProveGroup(0, records);
+    const election::GroupLookup groups = [&](std::uint64_t index, election::Group& result) {
+        if (index) return false;
+        result = group; return true;
+    };
+    const election::AnchorLookup history = [&](std::uint64_t round, election::Digest& result) {
+        if (round >= 8) return false;
+        result = group.anchors[round]; return true;
+    };
+    rules::Delta delta;
+    delta.tickets.push_back(election::CreateTicket(context, f.keys[0], {}, groups));
+    Require(rules::VerifyDeltaProofs(delta, config), "Aggregate block proof verification failed");
+    const auto accepted = rules::ValidateDelta(state, delta, 1100, history, config);
+    Require(accepted.pool.size() == 1, "Aggregate ticket did not enter the election");
+    Require(rules::ExpectedFinalization(accepted, 1140, config).nextCommittee ==
+        std::vector<election::PublicKey>{config.bootstrapProducers[0]}, "Aggregate ticket did not elect its producer");
+    rules::Delta decoded;
+    Require(rules::DecodeDelta(rules::EncodeDelta(delta), decoded) && decoded == delta,
+        "Aggregate block ticket encoding changed");
+    const election::AnchorLookup changedHistory = [&](std::uint64_t round, election::Digest& result) {
+        if (!history(round, result)) return false;
+        result[0] ^= 1; return true;
+    };
+    Reject([&] { (void)rules::ValidateDelta(state, delta, 1100, changedHistory, config); },
+        "Cached aggregate proof bypassed historical branch checks");
+    auto bad = delta;
+    bad.tickets[0].groups[0].proof[0] ^= 1;
+    election::SignTicket(bad.tickets[0], f.keys[0]);
+    Require(!rules::VerifyDeltaProofs(bad, config), "Forged aggregate proof entered block preparation");
+    Require(!rules::VerifyDeltaProofs(delta, f.config), "Aggregate proof entered a legacy Work chain");
+}
+
 void TestScheduling(const Fixture& f) {
     auto state = f.Initial();
     auto schedule = rules::Preview(state, 4000, f.config);
@@ -170,6 +231,7 @@ int main() {
         const Fixture fixture;
         TestConfigurationAndCodec(fixture);
         TestBeaconAndFinalization(fixture);
+        TestAggregateTicket(fixture);
         TestScheduling(fixture);
         std::cout << "Work rules tests passed\n";
         return 0;

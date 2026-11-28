@@ -129,6 +129,42 @@ void TestGenesis() {
             "Loading legacy genesis retained VDF mode or rotation");
 }
 
+void TestWorkGenesisVersion() {
+    auto key = MakeKey(71);
+    election::PublicKey publicKey{};
+    crypto_sign_ed25519_sk_to_pk(publicKey.data(), key.data());
+    nlohmann::json configured{{"base_fee", 0}, {"accounts", nlohmann::json::array()}};
+    configured["vdf"] = {{"enabled", true}, {"producer_rotation", true}, {"epoch_blocks", 160},
+        {"consecutive_blocks", 32}, {"slot_ms", 200}, {"start_time_ms", 200000},
+        {"future_slots", 1}, {"producer_timeout_slots", 2}, {"work_election", true},
+        {"bootstrap_producers", nlohmann::json::array({U32ToHex(publicKey)})}};
+    SetGenesisUsers(configured);
+    const auto oldRoot = genesisRoot;
+    const auto oldExport = GetGenesisConfig();
+    const auto oldBytes = rules::EncodeConfig(rules::config);
+    Require(!oldExport["vdf"].contains("work_proof_version"), "Legacy genesis export gained a field");
+    configured["vdf"]["work_proof_version"] = 1;
+    SetGenesisUsers(configured);
+    Require(genesisRoot == oldRoot && GetGenesisConfig() == oldExport &&
+        rules::EncodeConfig(rules::config) == oldBytes, "Explicit legacy version changed genesis");
+    configured["vdf"]["work_proof_version"] = 2;
+    SetGenesisUsers(configured);
+    const auto newRoot = genesisRoot;
+    Require(newRoot != oldRoot && rules::config.workProofVersion == 2,
+        "Aggregate proof version did not change chain identity");
+    auto exported = GetGenesisConfig();
+    Require(exported["vdf"]["work_proof_version"] == 2, "Aggregate version omitted from genesis export");
+    SetGenesisUsers(exported);
+    Require(genesisRoot == newRoot, "Aggregate genesis roundtrip changed chain identity");
+    for (const auto& invalid : std::vector<nlohmann::json>{0, 3, 65538, -1, 2.5, "2"}) {
+        auto bad = configured; bad["vdf"]["work_proof_version"] = invalid;
+        try { SetGenesisUsers(bad); throw std::runtime_error("Invalid Work proof version accepted"); }
+        catch (const std::invalid_argument&) {}
+        Require(genesisRoot == newRoot, "Rejected proof version changed active genesis");
+    }
+    SetGenesisUsers({{"base_fee", 0}, {"accounts", nlohmann::json::array()}});
+}
+
 void TestRotation(rules::Config configured, const std::vector<election::Candidate>& active,
     const std::vector<election::Candidate>& next, const election::Candidate& outsider,
     const election::Candidate& bootstrap, const election::Context& context0,
@@ -597,6 +633,7 @@ int main() {
     try {
         Require(sodium_init() >= 0, "libsodium initialization failed");
         TestGenesis();
+        TestWorkGenesisVersion();
         TestRules();
         std::cout << "VdfRulesTest passed\n";
         return 0;

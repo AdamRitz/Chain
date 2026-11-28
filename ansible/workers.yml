@@ -66,6 +66,7 @@
           public_key: "{{ chain_worker_snapshot.work_archives[chain_node_id].public_key }}"
           rounds: "{{ chain_worker_snapshot.rounds | int }}"
           iterations: "{{ chain_worker_snapshot.iterations | int }}"
+          proof_version: "{{ chain_worker_snapshot.proof_version | default(1) | int }}"
           ledger_sha256: "{{ chain_worker_snapshot.ledger_sha256 }}"
           work_sha256: "{{ chain_worker_snapshot.work_archives[chain_node_id].sha256 }}"
       when: chain_worker_action == 'start' and chain_worker_snapshot | default({}) | length > 0

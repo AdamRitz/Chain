@@ -111,6 +111,7 @@ work::Digest Digest(const Json& value) {
 struct Inputs {
     work::Digest chain{};
     std::uint64_t iterations = 65536;
+    std::uint16_t proofVersion = work::kVersion;
     std::vector<work::Digest> anchors;
     std::vector<work::PublicKey> identities;
 };
@@ -124,6 +125,12 @@ Inputs Load(const Options& options) {
     if (!manifest.at("iterations").is_number_unsigned()) throw std::invalid_argument("iterations must be an unsigned integer");
     result.iterations = manifest.at("iterations").get<std::uint64_t>();
     if (!work::detail::ValidIterations(result.iterations)) throw std::invalid_argument("iterations must be in 4096..100000000");
+    if (manifest.contains("proof_version")) {
+        const auto& version = manifest.at("proof_version");
+        if (!version.is_number_unsigned() || (version != work::kVersion && version != work::kGroupVersion))
+            throw std::invalid_argument("proof_version must be 1 or 2");
+        result.proofVersion = version.get<std::uint16_t>();
+    }
     const auto& anchors = manifest.at("anchors");
     if (!anchors.is_array() || anchors.empty() || anchors.size() > 100000)
         throw std::invalid_argument("anchors must contain 1..100000 consecutive rounds");
@@ -163,7 +170,7 @@ work::Work ReadWork(const fs::path& path, const Inputs& input, const work::Publi
     return result;
 }
 
-void WriteWork(const fs::path& path, const work::Work& record) {
+void WriteRecord(const fs::path& path, std::span<const std::uint8_t> bytes) {
     std::array<std::uint8_t, 8> random{};
     randombytes_buf(random.data(), random.size());
     auto temporary = path;
@@ -173,7 +180,6 @@ void WriteWork(const fs::path& path, const work::Work& record) {
         ~Cleanup() { std::error_code ignored; fs::remove(path, ignored); }
     } cleanup{temporary};
     if (fs::exists(temporary) || fs::is_symlink(temporary)) throw std::runtime_error("Work temporary filename already exists");
-    const auto bytes = work::EncodeWork(record);
     std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
     if (!output) throw std::runtime_error("Cannot create temporary Work file");
     output.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
@@ -186,13 +192,81 @@ void WriteWork(const fs::path& path, const work::Work& record) {
     if (error) throw std::runtime_error("Cannot publish Work file without replacing an existing destination");
 }
 
+std::vector<std::uint8_t> ReadRecord(const fs::path& path, std::size_t size) {
+    if (fs::is_symlink(path) || !fs::is_regular_file(path) || fs::file_size(path) != size)
+        throw std::runtime_error("Existing Work data has an invalid file type or length; file preserved");
+    std::ifstream stream(path, std::ios::binary);
+    std::vector<std::uint8_t> bytes(size);
+    stream.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    if (!stream || stream.peek() != std::char_traits<char>::eof()) throw std::runtime_error("Cannot read complete Work data");
+    return bytes;
+}
+
+// Existing outputs are compared with a verified group or a freshly computed
+// output. An output without its complete group never skips VDF evaluation.
+bool StoreOutput(const fs::path& directory, const work::OutputRecord& record) {
+    const auto path = directory / (std::to_string(record.input.round) + "-" + Hex(record.input.anchor) + ".output");
+    const auto bytes = work::EncodeOutputRecord(record);
+    if (fs::exists(path) || fs::is_symlink(path)) {
+        if (ReadRecord(path, work::kEncodedOutputRecordBytes) != bytes)
+            throw std::runtime_error("Existing Work output differs from verified or computed output; file preserved");
+        return false;
+    }
+    WriteRecord(path, bytes);
+    return true;
+}
+
+struct Counts {
+    std::atomic<std::uint64_t> generated{0}, reused{0}, generatedOutputs{0}, reusedOutputs{0}, generatedGroups{0}, reusedGroups{0};
+};
+
+void PrepareGroups(const fs::path& base, const Inputs& input, const work::PublicKey& key,
+                   std::size_t& round, Counts& counts, const std::atomic<bool>& stop) {
+    const auto outputs = base / "outputs-v2", groups = base / "groups-v2";
+    fs::create_directories(outputs);fs::create_directories(groups);
+    work::Output previous{};
+    while (round < input.anchors.size() && !stop.load()) {
+        const auto index = round / 8, count = std::min<std::size_t>(8, input.anchors.size() - round);
+        const auto path = groups / (std::to_string(index) + "-" + Hex(input.anchors[round + count - 1]) + ".group");
+        if (count == 8 && (fs::exists(path) || fs::is_symlink(path))) {
+            work::Group group;
+            const auto bytes = ReadRecord(path, work::kEncodedGroupBytes);
+            if (!work::DecodeGroup(bytes, group) || group.index != index || group.previousOutput != previous ||
+                !std::equal(group.anchors.begin(), group.anchors.end(), input.anchors.begin() + round) ||
+                !work::VerifyGroup(group, input.chain, key, input.iterations))
+                throw std::runtime_error("Existing Work group failed context, previous output or VDF verification; file preserved");
+            ++counts.reused;++counts.reusedGroups;
+            for (std::size_t i = 0; i < 8; ++i, ++round) {
+                work::OutputRecord record{{round, group.anchors[i], previous}, group.outputs[i]};
+                if (StoreOutput(outputs, record)) ++counts.generated;else ++counts.reused;
+                ++counts.reusedOutputs;previous = record.output;
+            }
+            continue;
+        }
+        std::vector<work::OutputRecord> records;records.reserve(count);
+        for (std::size_t i = 0; i < count; ++i, ++round) {
+            if (stop.load()) return;
+            auto record = work::CreateOutput(input.chain, key, round, input.anchors[round], previous, input.iterations);
+            if (StoreOutput(outputs, record)) ++counts.generated;else ++counts.reused;
+            ++counts.generatedOutputs;previous = record.output;records.push_back(std::move(record));
+        }
+        if (count == 8) {
+            auto group = work::CreateGroup(input.chain, key, index, records, input.iterations);
+            if (!work::VerifyGroup(group, input.chain, key, input.iterations))
+                throw std::runtime_error("Generated Work group failed VDF verification");
+            WriteRecord(path, work::EncodeGroup(group));++counts.generated;++counts.generatedGroups;
+        }
+    }
+}
+
 Json Prepare(const Options& options, const Inputs& input) {
     const auto started = std::chrono::steady_clock::now();
     const auto root = NativePath(options.output) / "work-vdf" / Hex(input.chain);
     fs::create_directories(root);
     const auto count = std::min<std::size_t>(options.threads, input.identities.size());
     std::atomic<std::size_t> next{0};
-    std::atomic<std::uint64_t> generated{0}, reused{0}, completed{0};
+    Counts counts;
+    std::atomic<std::uint64_t> completed{0};
     std::atomic<bool> stop{false};
     std::mutex errorMutex;
     std::string firstError;
@@ -208,7 +282,13 @@ Json Prepare(const Options& options, const Inputs& input) {
             std::size_t round = 0;
             try {
                 const auto& key = input.identities[index];
-                const auto directory = root / Hex(key) / std::to_string(input.iterations) / "proofs";
+                const auto base = root / Hex(key) / std::to_string(input.iterations);
+                if (input.proofVersion == work::kGroupVersion) {
+                    PrepareGroups(base, input, key, round, counts, stop);
+                    if (stop.load()) return;
+                    ++completed;continue;
+                }
+                const auto directory = base / "proofs";
                 fs::create_directories(directory);
                 work::Output previous{};
                 for (; round < input.anchors.size(); ++round) {
@@ -217,13 +297,13 @@ Json Prepare(const Options& options, const Inputs& input) {
                     work::Work record;
                     if (fs::exists(path) || fs::is_symlink(path)) {
                         record = ReadWork(path, input, key, round, previous);
-                        ++reused;
+                        ++counts.reused;
                     } else {
                         record = work::CreateWork(input.chain, key, round, input.anchors[round], previous, input.iterations);
                         if (!work::VerifyWork(record, input.chain, key, input.anchors[round], input.iterations))
                             throw std::runtime_error("Generated Work failed VDF verification");
-                        WriteWork(path, record);
-                        ++generated;
+                        WriteRecord(path, work::EncodeWork(record));
+                        ++counts.generated;
                     }
                     previous = work::WorkOutput(record);
                 }
@@ -245,10 +325,20 @@ Json Prepare(const Options& options, const Inputs& input) {
     for (auto& worker : workers) worker.join();
     if (!firstError.empty()) throw std::runtime_error(firstError);
     const auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-    return { {"status", "prepared"}, {"chain_id", Hex(input.chain)}, {"iterations", input.iterations},
+    Json result = { {"status", "prepared"}, {"chain_id", Hex(input.chain)}, {"iterations", input.iterations},
+             {"proof_version", input.proofVersion},
              {"identities", completed.load()}, {"rounds_per_identity", input.anchors.size()},
-             {"files", generated.load() + reused.load()}, {"generated", generated.load()}, {"reused", reused.load()},
-             {"record_bytes", work::kEncodedWorkBytes}, {"threads", count}, {"elapsed_seconds", elapsed} };
+             {"files", counts.generated.load() + counts.reused.load()}, {"generated", counts.generated.load()}, {"reused", counts.reused.load()},
+             {"record_bytes", input.proofVersion == work::kGroupVersion ? work::kEncodedOutputRecordBytes : work::kEncodedWorkBytes},
+             {"threads", count}, {"elapsed_seconds", elapsed} };
+    if (input.proofVersion == work::kGroupVersion) {
+        result.update({{"output_records", completed.load() * input.anchors.size()},
+            {"group_proofs", completed.load() * (input.anchors.size() / 8)}, {"group_record_bytes", work::kEncodedGroupBytes},
+            {"generated_outputs", counts.generatedOutputs.load()}, {"reused_outputs", counts.reusedOutputs.load()},
+            {"generated_groups", counts.generatedGroups.load()}, {"reused_groups", counts.reusedGroups.load()},
+            {"tail_rounds", input.anchors.size() % 8}});
+    }
+    return result;
 }
 } // namespace
 

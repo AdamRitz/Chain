@@ -44,6 +44,7 @@ nlohmann::json GetGenesisConfig() {
     if (vdf.workElection) {
         auto& settings=result["vdf"];
         settings["work_election"]=true;
+        if (vdf.workProofVersion!=1) settings["work_proof_version"]=vdf.workProofVersion;
         settings["work_iterations"]=vdf.workIterations;
         settings["work_groups"]=vdf.workGroups;
         settings["work_group_size"]=vdf.workGroupSize;
@@ -71,7 +72,7 @@ void SetGenesisUsers(const nlohmann::json& config) {
             if (name!="enabled"&&name!="epoch_blocks"&&name!="iterations"&&name!="slot_ms"&&name!="start_time_ms"&&
                 name!="fallback_slots"&&name!="future_slots"&&name!="producers"&&name!="producer_rotation"&&
                 name!="consecutive_blocks"&&name!="producer_timeout_slots"&&name!="work_election"&&
-                name!="work_iterations"&&name!="work_groups"&&name!="work_group_size"&&
+                name!="work_proof_version"&&name!="work_iterations"&&name!="work_groups"&&name!="work_group_size"&&
                 name!="commit_start_slot"&&name!="commit_end_slot"&&name!="reveal_end_slot"&&
                 name!="ticket_end_slot"&&name!="proof_end_slot"&&name!="bootstrap_producers")
                 throw invalid_argument("Unknown genesis vdf parameter: "+name);
@@ -94,6 +95,7 @@ void SetGenesisUsers(const nlohmann::json& config) {
             if (!settings.at("work_election").is_boolean()) throw invalid_argument("work_election must be a boolean");
             vdf.workElection=settings.at("work_election").get<bool>();
         }
+        if (settings.contains("work_proof_version")) vdf.workProofVersion=ReadUserNumber(settings.at("work_proof_version"));
         if (settings.contains("work_iterations")) vdf.workIterations=ReadUserNumber(settings.at("work_iterations"));
         if (settings.contains("work_groups")) vdf.workGroups=ReadUserNumber(settings.at("work_groups"));
         if (settings.contains("work_group_size")) vdf.workGroupSize=ReadUserNumber(settings.at("work_group_size"));

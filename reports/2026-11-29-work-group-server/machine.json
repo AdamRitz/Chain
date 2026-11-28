@@ -1,0 +1,19 @@
+{
+  "platform": "Linux-5.14.0-202.el9.x86_64-x86_64-with-glibc2.34",
+  "machine": "x86_64",
+  "python": "3.9.14 (main, Sep 21 2022, 00:00:00) \n[GCC 11.3.1 20220421 (Red Hat 11.3.1-2)]",
+  "logical_cpus": 4,
+  "allowed_cpus": [
+    0,
+    1,
+    2,
+    3
+  ],
+  "selected_cpus": [
+    0,
+    2
+  ],
+  "disk_free_bytes": 3072155648,
+  "compiler_sha256": "2ab24dc3e91c4f40b87bca0329a9f7102f32afc3b73021a77533c6c32db1b4a0",
+  "c_compiler_sha256": "dae9eb95a8092a7194be266fe07fc7299da43a8a2ce4f8e5b2792196131999a0"
+}

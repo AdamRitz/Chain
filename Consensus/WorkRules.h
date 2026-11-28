@@ -151,6 +151,7 @@ struct Schedule {
     context.iterations = config.workIterations;
     context.groups = static_cast<std::uint32_t>(config.workGroups);
     context.groupSize = static_cast<std::uint32_t>(config.workGroupSize);
+    context.proofVersion = static_cast<std::uint16_t>(config.workProofVersion);
     return context;
 }
 
@@ -310,20 +311,15 @@ struct Schedule {
         for (std::size_t i = 0; i < delta.tickets.size(); ++i) {
             const auto& ticket = delta.tickets[i];
             if (ticket.context.iterations != config.workIterations || ticket.context.groups != config.workGroups ||
-                ticket.context.groupSize != config.workGroupSize || ticket.works.empty() ||
-                ticket.works.size() > work_election::kMaxWorks ||
+                ticket.context.groupSize != config.workGroupSize ||
+                ticket.context.proofVersion != config.workProofVersion ||
+                !work_election::TicketSampleCount(ticket) ||
+                work_election::TicketSampleCount(ticket) > work_election::kMaxWorks ||
                 std::any_of(delta.tickets.begin(), delta.tickets.begin() + i,
                     [&](const Ticket& other) { return other.publicKey == ticket.publicKey; })) return false;
-            // Valid samples are in ascending order with no overlapping groups.
-            // Enforce this before constructing the O(log k) lookup.
-            for (std::size_t j = 1; j < ticket.works.size(); ++j)
-                if (ticket.works[j - 1].round >= ticket.works[j].round) return false;
+            // VerifyTicket checks the exact sampled rounds, order and uniqueness.
             const AnchorLookup lookup = [&](std::uint64_t round, Digest& anchor) {
-                const auto found = std::lower_bound(ticket.works.begin(), ticket.works.end(), round,
-                    [](const work_election::Work& work, std::uint64_t number) { return work.round < number; });
-                if (found == ticket.works.end() || found->round != round) return false;
-                anchor = found->anchor;
-                return true;
+                return work_election::TicketAnchor(ticket, round, anchor);
             };
             if (!work_election::VerifyTicket(ticket, ticket.context, lookup, nullptr,
                     &proofCache, &GetProofVerifier(), work_election::ProofPriority::Block)) return false;

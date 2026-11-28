@@ -216,6 +216,8 @@ def Parser():
     parser.add_argument('--work-iterations', type=int, default=65536)
     parser.add_argument('--work-groups', type=int, default=4)
     parser.add_argument('--work-group-size', type=int, default=8)
+    parser.add_argument('--work-proof-version', type=int, choices=(1, 2), default=1,
+                        help='New Work chain: 1 independent proofs, 2 fixed groups of eight rounds')
     parser.add_argument('--consensus-timeout', type=float, help='Wait for Work history once; default 1800 seconds for Work')
     parser.add_argument('--duration', type=float, default=300, help='Formal measurement seconds, excludes warmup and drain')
     parser.add_argument('--warmup', type=float, default=2)
@@ -327,7 +329,8 @@ def Execute(args, invoke=subprocess.run):
             from work_genesis import MakeGenesis
             identities, identity_files = WorkIdentities(plan, output)
             genesis = MakeGenesis(accounts, identities, int(time.time()*1000)//200*200,
-                work_iterations=args.work_iterations, work_groups=args.work_groups, work_group_size=args.work_group_size)
+                work_iterations=args.work_iterations, work_groups=args.work_groups, work_group_size=args.work_group_size,
+                work_proof_version=args.work_proof_version)
         else:
             genesis = RotationGenesis(accounts, consecutive_blocks=args.consecutive_blocks,
                 producer_timeout_slots=args.producer_timeout_slots, epoch_blocks=args.epoch_blocks)
@@ -364,6 +367,7 @@ def Execute(args, invoke=subprocess.run):
             'warmup_seconds_per_rate': args.warmup, 'drain_seconds_per_rate': args.drain_seconds,
             'required_transactions': count, 'signed_dataset_bytes': count*176,
             'work_sample_count': samples,
+            'work_proof_version': genesis['vdf'].get('work_proof_version', 1) if args.work_election else None,
             'minimum_work_startup_seconds': startup, 'restored_height': snapshot.get('height'),
             'minimum_free_bytes_per_node': 1024**3+count*1024 if args.work_election else None,
             'estimated_database_bytes_per_node': count*1024,

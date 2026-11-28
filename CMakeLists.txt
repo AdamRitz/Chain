@@ -187,8 +187,11 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME WorkNetwork COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/Test/WorkNetworkTest.py"
         --bin "$<TARGET_FILE_DIR:boost>" --work "${CHAIN_TEST_DATA_ROOT}/work-network")
     set_tests_properties(WorkNetwork PROPERTIES TIMEOUT 150)
+    add_test(NAME WorkGroupNetwork COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/Test/WorkNetworkTest.py"
+        --bin "$<TARGET_FILE_DIR:boost>" --work "${CHAIN_TEST_DATA_ROOT}/work-group-network" --proof-version 2 --timeout 220 --budget 240)
+    set_tests_properties(WorkGroupNetwork PROPERTIES TIMEOUT 260)
     if(WIN32)
-        set_tests_properties(VdfNetwork VdfRotationNetwork VdfProducerPeersNetwork VdfContinuousNetwork WorkNetwork PROPERTIES ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${CHAIN_COMPILER_BIN}")
+        set_tests_properties(VdfNetwork VdfRotationNetwork VdfProducerPeersNetwork VdfContinuousNetwork WorkNetwork WorkGroupNetwork PROPERTIES ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${CHAIN_COMPILER_BIN}")
     endif()
     add_test(NAME BlockPackingNetwork COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/Test/BlockPackingNetworkTest.py"
         --bin "$<TARGET_FILE_DIR:boost>" --work "${CHAIN_TEST_DATA_ROOT}/block-packing-network")

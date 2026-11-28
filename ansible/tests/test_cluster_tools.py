@@ -217,6 +217,11 @@ class DistributionTests(unittest.TestCase):
         for name in ('boost', 'sender', 'evm_sender', 'chain_classroom'):
             self.assertEqual((staged / 'bin' / name).read_bytes(), b'\x7fELF' + name.encode())
 
+    def test_work_preparation_tool_is_packaged_with_the_tested_node(self):
+        (self.source_release / 'build' / 'work_prepare').write_bytes(b'\x7fELFwork_prepare')
+        staged = self.Package()
+        self.assertEqual((staged / 'bin' / 'work_prepare').read_bytes(), b'\x7fELFwork_prepare')
+
     def test_classroom_proof_requires_gateway_before_package_creation(self):
         self.proof['settings']['classroom'] = True
         (self.source_release / 'build-proof.json').write_text(json.dumps(self.proof))

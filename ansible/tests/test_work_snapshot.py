@@ -41,7 +41,7 @@ def Archive(path, files):
 
 
 class WorkSnapshotTests(unittest.TestCase):
-    def Fixture(self, root, height=5281):
+    def Fixture(self, root, height=5281, proof_version=1):
         keys, files, identities = [], {}, []
         for n in range(5):
             key = SigningKey(bytes([n+1])*32)
@@ -53,7 +53,7 @@ class WorkSnapshotTests(unittest.TestCase):
             files[name] = str(path)
             identities.append({'id': name, 'public_key': public})
         accounts = {'base_fee': 0, 'accounts': [{'public_key': keys[0], 'balance': 1000}]}
-        genesis = MakeGenesis(accounts, identities, 200)
+        genesis = MakeGenesis(accounts, identities, 200, work_proof_version=proof_version)
         genesis['vdf']['start_time_ms'] = 1234000
         genesis_path = root/'genesis.json'
         genesis_path.write_text(json.dumps(genesis))
@@ -62,20 +62,35 @@ class WorkSnapshotTests(unittest.TestCase):
         chain = 'ab'*32
         work_root = root/'cache'
         for public in keys:
-            directory = snapshot.Native(work_root/'work-vdf'/chain/public/'65536'/'proofs')
+            base = work_root/'work-vdf'/chain/public/'65536'
+            directory = snapshot.Native(base/('proofs' if proof_version == 1 else 'outputs-v2'))
             directory.mkdir(parents=True)
             previous = bytes(100)
+            records = []
             for n in range((height-1)//160):
                 anchor, output = bytes([n])*32, bytes([n+1])*100
-                data = b'WORK\x01\0'+struct.pack('<Q', n)+anchor+previous+output+bytes(100)
-                (directory/(str(n)+'-'+anchor.hex()+'.work')).write_bytes(data)
+                data = ((b'WORK\x01\0' if proof_version == 1 else b'WOUT\x02\0')+
+                        struct.pack('<Q', n)+anchor+previous+output)
+                data += bytes(100) if proof_version == 1 else b''
+                extension = '.work' if proof_version == 1 else '.output'
+                (directory/(str(n)+'-'+anchor.hex()+extension)).write_bytes(data)
+                records.append(data)
                 previous = output
+            if proof_version == 2:
+                groups = snapshot.Native(base/'groups-v2')
+                groups.mkdir()
+                for g in range(len(records)//8):
+                    rows = records[g*8:g*8+8]
+                    data = (b'WGRP\x02\0'+struct.pack('<Q', g)+b''.join(row[14:46] for row in rows)+
+                            rows[0][46:146]+b''.join(row[146:246] for row in rows)+bytes(100))
+                    (groups/(str(g)+'-'+rows[-1][14:46].hex()+'.group')).write_bytes(data)
         record = {'schema': 1, 'genesis': str(genesis_path), 'genesis_sha256': snapshot.Digest(genesis_path),
-                  'chain_id': chain, 'head': 'cd'*32, 'height': height, 'transactions': 0,
+                  'chain_id': chain, 'head': 'cd'*32, 'height': height, 'transactions': 0, 'proof_version': proof_version,
                   'ledger_archive': str(ledger), 'ledger_sha256': snapshot.Digest(ledger),
                   'work_directory': str(work_root), 'identity_files': files}
         anchors = root/'anchors.json'
         anchors.write_text(json.dumps({'chain_id': chain, 'height': height, 'head': record['head'], 'iterations': 65536,
+            'proof_version': proof_version,
             'anchors': [{'round': n, 'anchor': (bytes([n])*32).hex()} for n in range((height-1)//160)]}))
         record.update(anchors_file=str(anchors), anchors_sha256=snapshot.Digest(anchors))
         path = root/'snapshot.json'
@@ -84,6 +99,66 @@ class WorkSnapshotTests(unittest.TestCase):
         output = root/'prepared'
         output.mkdir()
         return path, plan, accounts, output, record, keys
+
+    def test_v2_prepare_restore_keeps_fixed_groups_and_unfinished_outputs(self):
+        with Temporary() as temporary:
+            root = Path(temporary).resolve()
+            path, plan, accounts, output, source, keys = self.Fixture(root, proof_version=2)
+            genesis, identities, ready = snapshot.Prepare(path, plan, accounts, output)
+            self.assertEqual(genesis['vdf']['work_proof_version'], 2)
+            self.assertEqual(genesis['vdf']['start_time_ms'], 1234000)
+            self.assertEqual(identities, source['identity_files'])
+            self.assertEqual(ready['proof_version'], 2)
+            own = ready['work_archives']['node0']
+            with tarfile.open(own['archive']) as archive:
+                names = archive.getnames()
+                self.assertEqual(sum(name.endswith('.output') for name in names), 33)
+                self.assertEqual(sum(name.endswith('.group') for name in names), 4)
+                self.assertFalse(any('.work' in name or '.seed' in name for name in names))
+            staging = root/'test'/'.work-snapshots'/'run2'
+            staging.mkdir(parents=True)
+            shutil.copyfile(ready['ledger_archive'], staging/'ledger.tar.gz')
+            shutil.copyfile(own['archive'], staging/'node0.tar.gz')
+            metadata = {'chain_id': ready['chain_id'], 'public_key': keys[0], 'rounds': 33, 'proof_version': 2,
+                        'iterations': 65536, 'ledger_sha256': ready['ledger_sha256'], 'work_sha256': own['sha256']}
+            restored = snapshot.Restore(root/'test', 'run2', 'node0', metadata)
+            base = snapshot.Native(restored/'work-vdf'/source['chain_id']/keys[0]/'65536')
+            self.assertEqual(len(list((base/'outputs-v2').iterdir())), 33)
+            self.assertEqual(len(list((base/'groups-v2').iterdir())), 4)
+            self.assertTrue((staging/'node0.tar.gz').is_file())
+
+    def test_v2_missing_group_changed_group_or_output_rejected(self):
+        for mode in ('missing', 'anchor', 'previous', 'output', 'index', 'tail', 'version'):
+            with self.subTest(mode=mode), Temporary() as temporary:
+                path, plan, accounts, output, record, keys = self.Fixture(Path(temporary).resolve(), proof_version=2)
+                base = snapshot.Native(Path(record['work_directory'])/'work-vdf'/record['chain_id']/keys[0]/'65536')
+                file = base/'groups-v2'/('0-'+'07'*32+'.group')
+                if mode == 'tail':
+                    file = base/'outputs-v2'/('32-'+'20'*32+'.output')
+                if mode == 'missing':
+                    file.unlink()
+                elif mode == 'version':
+                    record['proof_version'] = 1
+                    path.write_text(json.dumps(record))
+                else:
+                    changed = bytearray(file.read_bytes())
+                    offset = {'anchor': 14, 'previous': 270, 'output': 370, 'index': 6, 'tail': 46}[mode]
+                    changed[offset] ^= 1
+                    file.write_bytes(changed)
+                with self.assertRaises(ValueError):
+                    snapshot.Prepare(path, plan, accounts, output)
+
+    def test_v2_anchors_require_matching_proof_version(self):
+        with Temporary() as temporary:
+            path, plan, accounts, output, record, keys = self.Fixture(Path(temporary).resolve(), proof_version=2)
+            anchors = Path(record['anchors_file'])
+            value = json.loads(anchors.read_text())
+            value['proof_version'] = 1
+            anchors.write_text(json.dumps(value))
+            record['anchors_sha256'] = snapshot.Digest(anchors)
+            path.write_text(json.dumps(record))
+            with self.assertRaisesRegex(ValueError, 'anchors'):
+                snapshot.Prepare(path, plan, accounts, output)
 
     def test_prepare_reuses_original_time_keys_and_packages_all_completed_rounds(self):
         with Temporary() as temporary:

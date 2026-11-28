@@ -38,13 +38,14 @@ class WorkBenchmarkTests(unittest.TestCase):
             out = root/'prepare'
             args = quick.Parser().parse_args(['prepare', '--nodes', str(nodes), '--dataset', str(dataset),
                 '--wallets', '2', '--rates', '1', '3', '--warmup', '0', '--duration', '2',
-                '--work-election', '--output', str(out)])
+                '--work-election', '--work-proof-version', '2', '--output', str(out)])
             invoke = mock.Mock(side_effect=AssertionError('Offline preparation used Ansible'))
             self.assertEqual(quick.Execute(args, invoke), 0)
             invoke.assert_not_called()
             genesis = json.loads((out/'genesis.json').read_text())
             self.assertEqual(genesis['accounts'], accounts['accounts'])
             self.assertEqual(genesis['vdf']['producer_timeout_slots'], 2)
+            self.assertEqual(genesis['vdf']['work_proof_version'], 2)
             identities = json.loads((out/'identities.json').read_text())
             variables = json.loads((out/'variables.json').read_text())
             self.assertEqual(genesis['vdf']['bootstrap_producers'], [row['public_key'] for row in identities])
@@ -55,6 +56,21 @@ class WorkBenchmarkTests(unittest.TestCase):
                 self.assertEqual(bytes(SigningKey(bytes.fromhex(seed)).verify_key).hex(), row['public_key'])
             self.assertEqual(json.loads((out/'test-plan.json').read_text())['minimum_work_startup_seconds'], 1088)
             self.assertEqual(json.loads((out/'dataset.json').read_text())['required_count'], 8)
+
+    def test_v2_requires_eight_rounds_and_matching_running_version(self):
+        from work_genesis import MakeGenesis
+        identities = [{'id': 'node', 'public_key': 'ab'*32}]
+        with self.assertRaisesRegex(ValueError, 'eight'):
+            MakeGenesis({'accounts': []}, identities, 200, work_proof_version=2, work_group_size=1)
+        self.assertNotIn('work_proof_version', MakeGenesis({'accounts': []}, identities, 200)['vdf'])
+        config = {'vdf': {'enabled': True, 'work_election': True, 'work_proof_version': 2}}
+        rows = self.Rows()
+        self.assertFalse(benchmark.ConsensusReady(rows, config))
+        for row in rows:
+            row['vdf']['work_proof_version'] = 2
+        self.assertTrue(benchmark.ConsensusReady(rows, config))
+        rows[0]['vdf']['work_completed'] = 31
+        self.assertFalse(benchmark.ConsensusReady(rows, config))
 
     def Rows(self):
         keys = [str(n)*64 for n in range(1, 6)]

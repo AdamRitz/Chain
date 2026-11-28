@@ -1,0 +1,79 @@
+# 固定八轮 Work 证明部署与测试
+
+新链参数使用 `vdf.work_proof_version=2`，每八轮生成一份证明，选举时抽查四个完整组。每轮 160 块、每块 200 ms、五人各连续出 32 块。没有 `work_proof_version` 的旧链继续使用版本 1。
+
+用户已确认正式 Work VDF 迭代次数为 **3000000**。入口读取同目录 `work-parameters.json`，要求 `confirmed_by_user=true`、`work_iterations=3000000`，同时检查已有创世配置和快照。此前速度对比和预计算使用 65536，两套数据分开保留；原小 T 入口已停用。
+
+## 一键入口
+
+脚本为 `ansible/run_work_100_v2.sh`，部署在控制机的 `/opt/chain-work-group-3000000-20261129/run-tps.sh`。节点源码保存在 `/opt/chain-vdf/releases/vdf/work-group-001/source`，部署和历史准备脚本保存在新目录的 `controller-tools`。部署包为 `/opt/chain-work-group-3000000-20261129/work-group-001.tar.gz`。完整编译、回归和打包成功后，脚本要求同目录的 `build-completed.json` 中 `ok=true`，读取 `package.json` 的 SHA256，再校验并解包。
+
+```bash
+# 离线生成新创世配置和 100 个身份。
+bash /opt/chain-work-group-3000000-20261129/run-tps.sh prepare work100-v2-001
+
+# 只使用当前控制机：五个节点生成真实历史，再生成全部身份的 Work。
+bash /opt/chain-work-group-3000000-20261129/run-tps.sh prepare-history work100-v2-001
+
+# 离线检查重复恢复和每个身份的归档。
+bash /opt/chain-work-group-3000000-20261129/run-tps.sh prepare-snapshot check-v2-001
+
+# 100 台开启后分发一次，依次测试 8000、9000、10000、11000 TPS。
+bash /opt/chain-work-group-3000000-20261129/run-tps.sh test
+```
+
+`test` 是唯一连接测试服务器的模式。每档预热 2 秒、测量 30 秒、等待排空 5 秒；四档使用同一链和连续交易序号。持续处理不足或账户状态检查失败时停止后续档位。退出时停止测试进程、保存统计和日志、清理本次测试数据库。历史、Work、公钥对应的原始私钥和创世配置保留。
+
+`prepare-history` 在本机生成至少 33 轮区块，保存到独立的 `history-v2-001`。随后使用部署包内的 `work_prepare` 验证已有组并生成缺失记录，校验每个身份的历史摘要、输出链接和组记录，最后写入 `snapshot.json`。中途完成历史但 Work 尚未生成完时，可用相同命令继续。已经完成的快照直接用于后续测试。
+
+旧版 `history-001` 的账本和证明继续保留。版本 2 的创世参数改变链标识，因此本轮生成独立历史。数据库恢复保留原创世时间和身份；启动后等待新的五人名单生效，再开始发送交易，超时为 180 秒。
+
+## 单机发布包准备
+
+全量 Linux 编译和 CTest 完成后，控制机打包一次：
+
+```bash
+python -B "$SOURCE/ansible/scripts/cluster_release.py" \
+  --release-dir /opt/chain-vdf/releases/vdf/work-group-001 \
+  --runtime-dir "$RUNTIME" \
+  --output /opt/chain-work-group-3000000-20261129/work-group-001.tar.gz
+```
+
+包内包含节点 `boost`、发送程序 `sender`、预生成工具 `work_prepare`、运行库、源码和回归记录。控制机可先检查并解包；这一步不启动节点：
+
+```bash
+python -B "$SOURCE/ansible/scripts/stage_release.py" \
+  --archive /opt/chain-work-group-3000000-20261129/work-group-001.tar.gz \
+  --release-root /opt/chain-work-group-3000000-20261129/controller \
+  --release-id work-group-001 --sha256 "$PACKAGE_SHA256"
+```
+
+集群分发沿用 `stage.yml`，每台接收同一个已验证的包，不在各节点编译。单机只分发时，库存仅写入当前这一台，并指定 `--limit`：
+
+```bash
+ansible-playbook -i single-host.json "$SOURCE/ansible/stage.yml" \
+  --limit controller --extra-vars @release.json
+```
+
+其中 `release.json` 含 `chain_release_id`、`chain_package`、`chain_package_sha256`，连接信息使用既有外部配置。速度对比使用 [独立 VDF 测试入口](RUN_VDF_BATCH_BENCHMARK.md)。
+
+## Work 数据与恢复检查
+
+`anchors.json` 增加 `proof_version: 2`；工具命令保持：
+
+```bash
+work_prepare --anchors history-v2-001/anchors.json \
+  --identities prepared/work100-v2-001/identities.json \
+  --out history-v2-001/work-cache --threads 2
+```
+
+每个身份在 `work-vdf/<chain>/<pk>/<T>/` 下保存：
+
+| 文件 | 内容 | 字节数 |
+| --- | --- | ---: |
+| `outputs-v2/<round>-<anchor>.output` | 周期、区块摘要、上一输出、本轮输出 | 246 |
+| `groups-v2/<group>-<lastAnchor>.group` | 八轮摘要、组前输出、八个输出、聚合证明 | 1270 |
+
+33 轮每个身份保存 33 个输出、4 份组证明，原始数据为 `33 × 246 + 4 × 1270 = 13,198` 字节；100 个身份共 1,319,800 字节，归档和文件系统占用另计。末尾一轮未组成完整组，恢复时重新计算该输出。运行统计 `work_completed=32` 表示经过四份组证明验证的完整历史；测试要求每节点至少 32 轮，并且 `work_proof_version=2`。
+
+快照检查核对创世、历史摘要和归档 SHA256，检查每组的八轮顺序、区块摘要、前一输出及全部输出。节点启动后验证组证明的数学等式。每台服务器只接收自己的 Work 归档和私钥。

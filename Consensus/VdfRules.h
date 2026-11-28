@@ -33,6 +33,7 @@ struct Config {
     std::uint64_t consecutiveBlocks = 0;
     std::uint64_t producerTimeoutSlots = 8;
     bool workElection = false;
+    std::uint64_t workProofVersion = 1;
     std::uint64_t workIterations = 65536;
     std::uint64_t workGroups = 4;
     std::uint64_t workGroupSize = 8;
@@ -99,6 +100,8 @@ inline void ValidateConfig(const Config& value) {
     }
     if (value.workElection) {
         if (!value.enabled || !value.producerRotation || !value.consecutiveBlocks ||
+            (value.workProofVersion != 1 && value.workProofVersion != 2) ||
+            (value.workProofVersion == 2 && value.workGroupSize != 8) ||
             value.workIterations < vdf_election::kMinIterations || value.workIterations > vdf::kMaxIterations ||
             !value.workGroups || value.workGroups > 32 || !value.workGroupSize || value.workGroupSize > 64 ||
             value.workGroups * value.workGroupSize > 256 ||
@@ -158,7 +161,7 @@ inline constexpr std::size_t kProofCacheLimit = 4096;
         detail::Write64(bytes.data() + 88, value.producerTimeoutSlots);
     }
     if (value.workElection) {
-        const std::array<std::uint64_t, 10> workFields{1, value.workIterations, value.workGroups,
+        const std::array<std::uint64_t, 10> workFields{value.workProofVersion, value.workIterations, value.workGroups,
             value.workGroupSize, value.commitStartSlot, value.commitEndSlot, value.revealEndSlot,
             value.ticketEndSlot, value.proofEndSlot, value.bootstrapProducers.size()};
         for (std::size_t i = 0; i < workFields.size(); ++i) detail::Write64(bytes.data() + 96 + i * 8, workFields[i]);

@@ -207,6 +207,7 @@ def Validate(context):
                     type(snapshot.get('height')) is not int or snapshot['height'] < minimum_height or
                     snapshot.get('rounds') != (snapshot['height']-1)//160 or
                     snapshot.get('iterations') != genesis['vdf']['work_iterations'] or
+                    snapshot.get('proof_version', 1) != genesis['vdf'].get('work_proof_version', 1) or
                     set(snapshot.get('work_archives', {})) != set(context['node_ids'])):
                 raise ValueError('Invalid prepared Work snapshot metadata')
             Hash(snapshot['chain_id']); Hash(snapshot['head'])
@@ -270,6 +271,7 @@ def ConsensusReady(rows, genesis):
             if (not state.get('work_election') or state.get('work_sample_count', 0) != samples or
                     state.get('work_mature_rounds', 0) < samples or state.get('work_completed', 0) < samples or
                     state.get('work_iterations') != config.get('work_iterations', 65536) or
+                    state.get('work_proof_version', 1) != config.get('work_proof_version', 1) or
                     state.get('work_groups') != config.get('work_groups', 4) or
                     state.get('work_group_size') != config.get('work_group_size', 8)):
                 return False

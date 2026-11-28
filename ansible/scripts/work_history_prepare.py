@@ -24,7 +24,7 @@ import subprocess
 import tarfile
 import time
 
-from work_genesis import PublicKey, ReadJson
+from work_genesis import Integer, MIN_ITERATIONS, MAX_ITERATIONS, PublicKey, ReadJson
 
 
 FLAGS = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
@@ -60,9 +60,12 @@ def Prepared(directory):
     config = genesis.get('vdf', {})
     expected = {'enabled': True, 'work_election': True, 'producer_rotation': True,
                 'epoch_blocks': 160, 'consecutive_blocks': 32, 'slot_ms': 200,
-                'producers': 5, 'work_iterations': 65536, 'work_groups': 4, 'work_group_size': 8}
+                'producers': 5, 'work_groups': 4, 'work_group_size': 8}
     if any(config.get(key) != value for key, value in expected.items()):
-        raise ValueError('Prepared genesis must use 160 blocks, 200 ms, five producers and Work T=65536 with 4x8 proofs')
+        raise ValueError('Prepared genesis must use 160 blocks, 200 ms, five producers and 4x8 Work proofs')
+    Integer(config.get('work_iterations'), 'work_iterations', MIN_ITERATIONS, MAX_ITERATIONS)
+    if type(config.get('work_proof_version', 1)) is not int or config.get('work_proof_version', 1) not in (1, 2):
+        raise ValueError('Prepared genesis has an unsupported Work proof version')
     if not isinstance(identities, list) or not 5 <= len(identities) <= 100000:
         raise ValueError('Prepared identities must contain at least five nodes')
     files = variables.get('chain_cluster_identity_files', {})
@@ -339,7 +342,8 @@ class History:
         anchors = RoundAnchors(chain_id, hashes)
         if len(anchors) < 33:
             raise ValueError('Source must contain at least 33 complete rounds')
-        Save(self.output / 'anchors.json', {'chain_id': chain_id, 'iterations': 65536, 'anchors': anchors,
+        Save(self.output / 'anchors.json', {'chain_id': chain_id, 'iterations': self.genesis['vdf']['work_iterations'], 'anchors': anchors,
+                                          'proof_version': self.genesis['vdf'].get('work_proof_version', 1),
                                           'height': after['height'], 'head': after['head'], 'epoch_blocks': 160})
         self.Stop()
         return chain_id, after, anchors
@@ -352,6 +356,7 @@ class History:
             archive = self.output / 'ledger.tar.gz'
             files = LedgerArchive(self.output / f'node{source}' / 'db', archive)
             snapshot = {'schema': 1, 'genesis': str(self.genesis_path), 'genesis_sha256': Digest(self.genesis_path),
+                        'proof_version': self.genesis['vdf'].get('work_proof_version', 1),
                         'chain_id': chain_id, 'height': state['height'], 'head': state['head'], 'transactions': 0,
                         'anchors_file': str(self.output / 'anchors.json'), 'anchors_sha256': Digest(self.output / 'anchors.json'),
                         'ledger_archive': str(archive), 'ledger_sha256': Digest(archive),

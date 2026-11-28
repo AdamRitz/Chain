@@ -1,7 +1,7 @@
 """Four-node Work election regression with four real historical proof groups.
 
-The test keeps 200 ms slots and uses a 30-block test round, four groups of one
-Work, and 4096 iterations. Nodes 0 and 1 form the initial committee. Node 3
+The test keeps 200 ms slots and uses a 30-block v1 round or a 25-block v2 round,
+four groups of historical Work, and 4096 iterations. Nodes 0 and 1 form the initial committee. Node 3
 computes Work and joins by sending its ticket; node 2 only verifies the chain.
 Every run uses a new directory, loopback ports and public test identities.
 """
@@ -22,23 +22,32 @@ from VdfNetworkTest import Case, Hash, Json, Merkle, Query, Require, Transaction
 
 
 def Ticket(data):
-    Require(len(data) >= 234 and data[:6] == b'WTKT\x01\x00', 'Work ticket header')
+    Require(len(data) >= 234 and data[:4] == b'WTKT', 'Work ticket header')
+    version, = struct.unpack_from('<H', data, 4)
+    Require(version in (1, 2), 'Work ticket protocol version')
     epoch, = struct.unpack_from('<Q', data, 38)
     mature, iterations, groups, group_size = struct.unpack_from('<QQII', data, 110)
     public = data[134:166]
     count, = struct.unpack_from('<I', data, 166)
-    Require(0 < count <= 256 and len(data) == 234 + count * 340, 'Work ticket exact length')
+    record_size = 1264 if version == 2 else 340
+    Require(0 < count <= (32 if version == 2 else 256) and len(data) == 234 + count * record_size,
+            'Work ticket exact length')
     VerifyKey(public).verify(Hash(b'Chain/WorkElection/TicketSignature/v1' + data[:-64]), data[-64:])
     works = []
     for index in range(count):
-        offset = 170 + index * 340
+        offset = 170 + index * record_size
         round_number, = struct.unpack_from('<Q', data, offset)
-        works.append({'round': round_number, 'anchor': data[offset + 8:offset + 40].hex()})
+        if version == 2:
+            for member in range(8):
+                at = offset + 8 + member * 32
+                works.append({'round': round_number * 8 + member, 'anchor': data[at:at + 32].hex()})
+        else:
+            works.append({'round': round_number, 'anchor': data[offset + 8:offset + 40].hex()})
     score = Hash(b'Chain/WorkElection/Ticket/v1' + data[6:38] + data[38:46] + data[78:110] + public)
     return {'chain': data[6:38].hex(), 'epoch': epoch, 'anchor': data[46:78].hex(),
             'seed': data[78:110].hex(), 'mature': mature, 'iterations': iterations,
             'groups': groups, 'group_size': group_size, 'public_key': public.hex(),
-            'score': score.hex(), 'works': works}
+            'score': score.hex(), 'works': works, 'proof_version': version, 'proof_count': count}
 
 
 def Delta(data):
@@ -109,7 +118,7 @@ def Block(data):
 
 
 class WorkCase(Case):
-    def __init__(self, binary, work, timeout, deadline):
+    def __init__(self, binary, work, timeout, deadline, proof_version=1):
         self.binary, self.work, self.timeout, self.deadline = binary, work, timeout, deadline
         self.config = {'enabled': True, 'producer_rotation': True, 'epoch_blocks': 30,
                        'consecutive_blocks': 6, 'producer_timeout_slots': 8,
@@ -119,6 +128,15 @@ class WorkCase(Case):
                        'work_election': True, 'work_iterations': 4096, 'work_groups': 4,
                        'work_group_size': 1, 'commit_start_slot': 2, 'commit_end_slot': 5,
                        'reveal_end_slot': 8, 'ticket_end_slot': 20, 'proof_end_slot': 26}
+        if proof_version == 2:
+            self.config.update(work_proof_version=2, work_group_size=8, epoch_blocks=25,
+                               consecutive_blocks=5, commit_start_slot=0, commit_end_slot=2,
+                               reveal_end_slot=4, ticket_end_slot=16, proof_end_slot=23)
+            # WorkBroadcastScore uses ten slots at 5%, then 15% until ticket_end,
+            # then 100% until proof_end. Keep every phase reachable in this test.
+            Require(self.config['reveal_end_slot'] + 10 < self.config['ticket_end_slot'] and
+                    (self.config['proof_end_slot'] - self.config['ticket_end_slot']) * self.config['slot_ms'] >= 1200,
+                    'Work v2 test covers all broadcast thresholds and at least 1.2 seconds at 100%')
         self.keys = [SigningKey(Hash(f'Chain/WorkNetwork/test-only/{i}'.encode())) for i in range(4)]
         self.public = [bytes(key.verify_key).hex() for key in self.keys]
         self.config['bootstrap_producers'] = self.public[:2]
@@ -161,7 +179,8 @@ class WorkCase(Case):
                        'produce': int(index in producers), 'sync': 1, 'io-threads': 1, 'verify-threads': 1,
                        'candidate-threads': 1, 'block-verify-threads': 1, 'query-threads': 1,
                        'max-block-txs': 64, 'max-peers': 16, 'relay-transactions': 1,
-                       'clock-sync': 0, 'run-seconds': 180, 'experiment-index': 1,
+                       'clock-sync': 0, 'run-seconds': max(30, int(self.deadline - time.monotonic()) + 30),
+                       'experiment-index': 1,
                        'stop-file': stop, 'metrics': metrics}
             command = [str(self.binary / ExeName('boost'))]
             for key, value in options.items():
@@ -239,13 +258,20 @@ def Audit(case, blocks):
             Require(ticket['chain'] == chain.hex() and ticket['epoch'] == epoch + 1,
                     'Ticket binds chain and target round')
             Require(ticket['anchor'] == blocks[epoch * size]['hash'], 'Ticket binds current round parent')
-            Require(ticket['iterations'] == 4096 and ticket['groups'] == 4 and ticket['group_size'] == 1,
+            version = case.config.get('work_proof_version', 1)
+            Require(ticket['iterations'] == 4096 and ticket['groups'] == 4 and
+                    ticket['group_size'] == case.config['work_group_size'] and ticket['proof_version'] == version,
                     'Ticket uses test Work parameters')
             Require(ticket['mature'] == epoch - 1 and ticket['public_key'] not in pool,
                     'Ticket historical range and distinct identity')
-            Require(len(ticket['works']) == min(4, ticket['mature']), 'Expected number of historical proof groups')
+            sample_count = min(4, ticket['mature'] // 8) * 8 if version == 2 else min(4, ticket['mature'])
+            Require(len(ticket['works']) == sample_count, 'Expected number of historical proof groups')
             rounds = [work['round'] for work in ticket['works']]
             Require(rounds == sorted(set(rounds)), 'Distinct sampled rounds')
+            if version == 2:
+                Require(ticket['proof_count'] * 8 == sample_count and all(
+                    rounds[start] % 8 == 0 and rounds[start:start + 8] == list(range(rounds[start], rounds[start] + 8))
+                    for start in range(0, sample_count, 8)), 'Fixed eight-round groups have distinct aligned indices')
             for work in ticket['works']:
                 round_number = work['round']
                 Require(round_number < ticket['mature'], 'Work comes from a mature round')
@@ -255,7 +281,7 @@ def Audit(case, blocks):
                 Require(len(history) == size and work['anchor'] == anchor, 'Proof historical anchor matches the chain')
             pool[ticket['public_key']] = ticket
             tickets += 1
-            full_groups += len(ticket['works']) == 4
+            full_groups += len(ticket['works']) == 4 * case.config['work_group_size']
             if ticket['public_key'] == case.public[3] and first_nonbootstrap_ticket is None:
                 Require(ticket['public_key'] not in committee and block['producer'] != ticket['public_key'],
                         'Joining node sends its first ticket before it can produce a block')
@@ -280,6 +306,53 @@ def Audit(case, blocks):
             'first_nonbootstrap_ticket': first_nonbootstrap_ticket}
 
 
+def FullGroupElection(case, rows):
+    # Stats preview the next round and ticket caches also contain tickets that
+    # never entered a block. Wait for actual signed records on the common chain.
+    size = case.config['epoch_blocks']
+    samples = case.config['work_groups'] * case.config['work_group_size']
+    first = (samples + 1) * size + 2
+    height = min(row['height'] for row in rows)
+    if height < first + size:
+        return None
+    payload = struct.pack('<Q', height)
+    heads = [Query(port, 29, payload) for port in case.ports]
+    if not heads[0] or any(head != heads[0] for head in heads):
+        return None
+    tickets, elections, previous, evidence = {}, {}, None, None
+    for number in range(first, height + 1):
+        case.Budget()
+        raw = Query(case.ports[2], 6, struct.pack('<Q', number), raw=True)
+        if not raw:
+            return None
+        block = Block(raw)
+        if block['height'] != number or (previous and block['parent'] != previous['hash']):
+            return None
+        epoch = (number - 2) // size
+        adopted = elections.get(epoch)
+        if adopted and block['producer'] in adopted['committee'] and evidence is None:
+            evidence = {**adopted, 'adopted_height': number, 'adopted_hash': block['hash']}
+        for ticket in block['delta']['tickets']:
+            if len(ticket['works']) == samples:
+                tickets.setdefault(epoch, {})[ticket['public_key']] = {
+                    'ticket_height': number, 'ticket_hash': block['hash'],
+                    'ticket_public_key': ticket['public_key'], 'sample_count': samples}
+        record = block['delta']['finalization']
+        if record:
+            included = tickets.get(epoch, {})
+            winner = next((included[key] for key in record['committee'] if key in included), None)
+            if winner:
+                elections[epoch + 1] = {**winner, 'election_epoch': epoch,
+                    'election_height': number, 'election_hash': block['hash'], 'committee': record['committee']}
+        previous = block
+    if previous['hash'] != heads[0]['hash'] or not evidence:
+        return None
+    # Recheck after reading the blocks in case a reorganization occurred.
+    if any(Query(port, 29, payload) != heads[0] for port in case.ports):
+        return None
+    return {**evidence, 'common_height': height, 'common_hash': heads[0]['hash']}
+
+
 def Exercise(case):
     case.Start()
     for index in range(2):
@@ -290,9 +363,15 @@ def Exercise(case):
         observer = rows[2]['vdf']
         # A ticket can be verified in a block before its separate message arrives.
         # Audit proves the joining node sent its first ticket to another producer.
-        return rows if (all(row['vdf']['epoch'] >= 6 and row['chain_transactions'] == 2 for row in rows)
-                        and observer['work_ticket_cache_size'] >= 2
-                        and case.public[3] in observer['producers']) else False
+        minimum_epoch = 34 if case.config.get('work_proof_version') == 2 else 6
+        if not (all(row['vdf']['epoch'] >= minimum_epoch and row['chain_transactions'] == 2 for row in rows)
+                and observer['work_ticket_cache_size'] >= 2 and case.public[3] in observer['producers']):
+            return False
+        evidence = FullGroupElection(case, rows)
+        if not evidence:
+            return False
+        case.report['full_group_election'] = evidence
+        return rows
 
     rows = case.Wait(elected, 'network proof verification, four-group history and elected next round')
     Require(all(row['vdf']['work_verify_threads'] == 2 for row in rows), 'Two proof workers configured on each node')
@@ -300,6 +379,21 @@ def Exercise(case):
     case.report['snapshots']['before_stop'] = {str(i): row for i, row in enumerate(rows)}
     case.Check('observer verifies historical tickets and the joining node enters the committee')
     case.Stop()
+    if case.config.get('work_proof_version') == 2:
+        expected = {i: rows[i]['vdf']['work_completed'] for i in (0, 1, 3)}
+        Require(all(value >= 32 and value % 8 == 0 for value in expected.values()),
+                'Producers completed four fixed Work groups before restart')
+        case.Start()
+        def restored():
+            current = {i: case.Stats(i)['vdf'] for i in expected}
+            return current if all(value['work_proof_version'] == 2 and value['work_completed'] >= expected[i] and
+                                  value['work_disk_hits'] >= expected[i] for i, value in current.items()) else False
+        recovered = case.Wait(restored, 'verify saved Work groups and resume after restart', timeout=20)
+        Require(all(value['work_computed'] <= 7 for value in recovered.values()),
+                'Restart recomputed more than the unfinished eight-round group')
+        case.report['work_restored'] = recovered
+        case.Check('restart verifies complete Work groups and recomputes at most seven tail outputs')
+        case.Stop()
     case.Start(producers=())
     case.Wait(case.Converged, 'four persistent nodes converge after production stops', timeout=20)
     blocks = case.Chain()
@@ -316,6 +410,7 @@ def Main():
     parser.add_argument('--work', type=Path, required=True)
     parser.add_argument('--timeout', type=float, default=90)
     parser.add_argument('--budget', type=float, default=120)
+    parser.add_argument('--proof-version', type=int, choices=(1, 2), default=1)
     args = parser.parse_args()
     if args.timeout <= 0 or args.budget <= 0:
         parser.error('--timeout and --budget must be positive')
@@ -323,7 +418,7 @@ def Main():
     Require((binary / ExeName('boost')).is_file(), 'Node binary missing')
     work.mkdir(parents=True, exist_ok=False)
     started = time.monotonic()
-    case = WorkCase(binary, work, args.timeout, started + args.budget)
+    case = WorkCase(binary, work, args.timeout, started + args.budget, args.proof_version)
     try:
         Exercise(case)
         case.report['status'] = 'passed'

@@ -3,6 +3,7 @@
 
 #include <chrono>
 #include <limits>
+#include <mutex>
 #include <set>
 #include <string_view>
 
@@ -102,6 +103,23 @@ Digest Hash(std::span<const std::uint8_t> bytes) {
     Digest result{};
     picosha2::hash256(bytes.begin(), bytes.end(), result.begin(), result.end());
     return result;
+}
+integer SharedDiscriminant(const Digest& chainId) {
+    // Parameters only: no proof or verification result is cached. Hold the
+    // lock while creating D so concurrent first tickets use one computation.
+    static std::mutex mutex;
+    static std::vector<std::pair<Digest, integer>> groups;
+    std::lock_guard lock(mutex);
+    for (const auto& [chain, discriminant] : groups)
+        if (chain == chainId) return discriminant;
+    auto seed = Domain("Chain/WorkBatch/Group/v1");
+    U64(seed, kVersion); Append(seed, chainId);
+    const auto digest = Hash(seed);
+    Bytes bytes(digest.begin(), digest.end());
+    auto discriminant = CreateDiscriminant(bytes, kDiscriminantBits);
+    if (groups.size() == 8) groups.erase(groups.begin());
+    groups.emplace_back(chainId, discriminant);
+    return discriminant;
 }
 Bytes GroupBytes(const integer& discriminant) {
     Bytes result(kDiscriminantBits / 8);
@@ -419,11 +437,7 @@ struct Engine::Impl {
     integer discriminant;
     explicit Impl(const Context& value) : context(value) {
         if (!vdf::ValidIterations(context.iterations)) throw std::invalid_argument("Invalid Work batch iterations");
-        auto seed = Domain("Chain/WorkBatch/Group/v1");
-        U64(seed, kVersion); Append(seed, context.chainId);
-        const auto digest = Hash(seed);
-        Bytes bytes(digest.begin(), digest.end());
-        discriminant = CreateDiscriminant(bytes, kDiscriminantBits);
+        discriminant = SharedDiscriminant(context.chainId);
     }
 };
 

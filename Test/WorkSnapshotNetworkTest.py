@@ -43,6 +43,7 @@ class SnapshotCase:
         self.genesis, self.identities, self.snapshot = work_snapshot.Prepare(self.source,
             {'nodes': [{'id': row['id']} for row in public]},
             {key: original[key] for key in ('accounts', 'base_fee')}, package)
+        self.proof_version = self.snapshot.get('proof_version', 1)
         self.selected = [row['id'] for row in public[:5]]
         self.ports, self.owned = FreePorts(5), {}
         self.deadline = time.monotonic() + timeout
@@ -50,6 +51,7 @@ class SnapshotCase:
         self.minimum_election = (self.snapshot['height'] - 2) // 160 + 1
         self.report = {'status': 'running', 'starts': [], 'stops': [], 'snapshot_height': self.snapshot['height'],
                        'snapshot_head': self.snapshot['head'], 'rounds': self.snapshot['rounds'],
+                       'proof_version': self.proof_version,
                        'minimum_election': self.minimum_election, 'nodes': self.selected}
 
     def Budget(self):
@@ -72,6 +74,7 @@ class SnapshotCase:
             database = work_snapshot.Restore(root, run, node,
                 {'chain_id': self.snapshot['chain_id'], 'public_key': work['public_key'],
                  'rounds': self.snapshot['rounds'], 'iterations': self.snapshot['iterations'],
+                 'proof_version': self.proof_version,
                  'ledger_sha256': self.snapshot['ledger_sha256'], 'work_sha256': work['sha256']})
             request = {'action': 'start', 'root': str(self.output / 'cases'), 'run': run, 'node': node,
                        'binary': str(self.binary), 'genesis': self.genesis, 'prepared_database': str(database)}
@@ -110,12 +113,19 @@ class SnapshotCase:
 
     def Loaded(self, rows):
         count = self.snapshot['rounds']
+        verified = count // 8 * 8 if self.proof_version == 2 else count
+        tail = count % 8 if self.proof_version == 2 else 0
         # The first complete load must finish before a new round needs Work.
-        if any(row['vdf']['work_computed'] != 0 for row in rows):
-            raise ValueError('Work was recomputed before the restored history finished loading')
-        if not all(row['vdf']['work_completed'] >= count and row['vdf']['work_disk_hits'] >= count for row in rows):
+        if any(row['vdf']['work_computed'] > tail for row in rows):
+            raise ValueError('Work restart recomputed outputs from a complete proof group')
+        if not all(row['vdf']['work_completed'] >= verified and row['vdf']['work_disk_hits'] >= verified for row in rows):
             return None
         for index, row in enumerate(rows):
+            state = row['vdf']
+            if state.get('work_proof_version', 1) != self.proof_version:
+                raise ValueError('Restored Work proof version differs from the snapshot')
+            if self.proof_version == 2 and (state['work_stored'] < count // 8 or state['work_stored_outputs'] < count):
+                raise ValueError('Restored Work group or output files are missing')
             head = Query(self.ports[index], 19, raw=True)
             anchor = Query(self.ports[index], 29, struct.pack('<Q', self.snapshot['height']))
             if (head[:32].hex() != self.snapshot['chain_id'] or anchor['hash'] != self.snapshot['head'] or

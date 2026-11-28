@@ -24,7 +24,9 @@ struct WorkRuntimeSet {
 mutex workRuntimeMutex,workDiskMutex,workQueueMutex;
 deque<WorkRuntimeSet> workRuntimeSets;
 map<pair<uint64_t,array<uint8_t,32>>,WorkElection::Work> workLocalCache;
-filesystem::path workCacheDirectory,workSecretDirectory;
+struct VerifiedLocalWorkGroup {WorkElection::Group group;array<uint8_t,32> encodedHash;};
+map<pair<uint64_t,array<uint8_t,32>>,VerifiedLocalWorkGroup> workLocalGroups;
+filesystem::path workCacheDirectory,workOutputDirectory,workGroupDirectory,workSecretDirectory;
 unique_ptr<thread_pool> workVerifyThreads,workBeaconThreads;
 thread workControlThread,workTicketThread;
 chain::work_queue::TicketQueue workTicketQueue;
@@ -39,6 +41,7 @@ atomic<uint64_t> workDiskHits{0},workComputedRounds{0},workComputeNs{0};
 atomic<uint64_t> workProofVerifyNs{0},workProofChecks{0};
 atomic<uint64_t> workLocalCompleted{0};
 atomic<uint64_t> workStoredProofs{0};
+atomic<uint64_t> workStoredOutputs{0},workComputedGroups{0};
 constexpr size_t workQueueTicketLimit=32,workQueueBeaconLimit=64,workQueueByteLimit=2*1024*1024;
 
 array<uint8_t,32> WorkMessageHash(uint8_t type,span<const uint8_t> data) {
@@ -202,6 +205,44 @@ void SaveLocalWork(const WorkElection::Work& work) {
     if (workLocalCache.size()>=256) workLocalCache.erase(workLocalCache.begin());
     workLocalCache[{work.round,work.anchor}]=work;
 }
+filesystem::path WorkOutputPath(uint64_t round,const WorkElection::Digest& anchor) {
+    return workOutputDirectory/(to_string(round)+"-"+U32ToHex(anchor)+".output");
+}
+filesystem::path WorkGroupPath(uint64_t group,const WorkElection::Digest& lastAnchor) {
+    return workGroupDirectory/(to_string(group)+"-"+U32ToHex(lastAnchor)+".group");
+}
+bool ReadLocalWorkGroup(uint64_t index,const array<WorkElection::Digest,8>& anchors,WorkElection::Group& group) {
+    lock_guard lock(workDiskMutex);const auto key=make_pair(index,anchors.back());
+    const auto bytes=ReadWorkFile(WorkGroupPath(index,anchors.back()),WorkElection::kEncodedGroupBytes);
+    if (bytes.empty()) {workLocalGroups.erase(key);return false;}
+    const auto encodedHash=WorkMessageHash(0,bytes);
+    if (auto item=workLocalGroups.find(key);item!=workLocalGroups.end()) {
+        if (item->second.encodedHash==encodedHash) {group=item->second.group;return group.anchors==anchors;}
+        workLocalGroups.erase(item);
+    }
+    if (!WorkElection::DecodeGroup(bytes,group)||group.index!=index) throw runtime_error("Invalid cached Work group");
+    if (group.anchors!=anchors) return false;
+    const auto started=GetSteadyTime();
+    const bool valid=WorkElection::VerifyGroup(group,genesisRoot,vdfPublicKey,VdfConsensus::config.workIterations);
+    workProofVerifyNs+=GetSteadyTime()-started;workProofChecks++;
+    if (!valid) throw runtime_error("Cached Work group failed verification");
+    if (workLocalGroups.size()>=64) workLocalGroups.erase(workLocalGroups.begin());
+    workLocalGroups.emplace(key,VerifiedLocalWorkGroup{group,encodedHash});workDiskHits+=8;return true;
+}
+void SaveLocalWorkOutput(const WorkElection::OutputRecord& record) {
+    lock_guard lock(workDiskMutex);const auto path=WorkOutputPath(record.input.round,record.input.anchor);
+    const bool existing=filesystem::exists(path);
+    WriteWorkFile(path,WorkElection::EncodeOutputRecord(record),false);
+    if (!existing) workStoredOutputs++;
+}
+void SaveLocalWorkGroup(const WorkElection::Group& group) {
+    lock_guard lock(workDiskMutex);const auto path=WorkGroupPath(group.index,group.anchors.back());
+    const bool existing=filesystem::exists(path);
+    const auto bytes=WorkElection::EncodeGroup(group);
+    WriteWorkFile(path,bytes,false);if (!existing) workStoredProofs++;
+    if (workLocalGroups.size()>=64) workLocalGroups.erase(workLocalGroups.begin());
+    workLocalGroups[{group.index,group.anchors.back()}]={group,WorkMessageHash(0,bytes)};
+}
 WorkElection::Digest LoadWorkSecret(const WorkElection::BeaconContext& context) {
     lock_guard lock(workDiskMutex);
     const auto path=workSecretDirectory/(to_string(context.targetEpoch)+"-"+U32ToHex(context.anchor)+".seed");
@@ -256,7 +297,7 @@ void VerifyPendingWorkTicket(chain::work_queue::PendingTicket pending) {
         const bool verified=WorkElection::VerifyTicket(record,record.context,[&](uint64_t round,WorkElection::Digest& anchor) {
                 auto found=anchors.find(round);if (found==anchors.end()) return false;anchor=found->second;return true;
             },nullptr,&WorkRules::proofCache,&WorkRules::GetProofVerifier());
-        workProofVerifyNs+=GetSteadyTime()-started;workProofChecks+=record.works.size();
+        workProofVerifyNs+=GetSteadyTime()-started;workProofChecks+=WorkElection::TicketProofCount(record);
         if (!verified) {workInvalidMessages++;return;}
         // Proof checking can span slots or a reorganization. Check the current
         // branch, time and verified top ten again before publishing the result.
@@ -390,7 +431,7 @@ bool PrepareWorkBlock(uint64_t height,const array<uint8_t,32>& parent,VdfConsens
         const size_t budget=min(size_t(VdfConsensus::kMaxWorkDeltaBytes),size_t(256*1024));
         for (const auto& record:merged) if (record->context==WorkRules::TicketContextFor(state,VdfConsensus::config)&&
                 none_of(state.pool.begin(),state.pool.end(),[&](const auto& item){return item->publicKey==record->publicKey;})) {
-            const auto size=4+WorkElection::kTicketHeaderBytes+crypto_sign_BYTES+record->works.size()*WorkElection::kWorkBytes;
+            const auto size=4+WorkElection::EncodedTicketSize(*record);
             if (size>budget-bytes) break;
             bytes+=size;delta.tickets.push_back(*record);
         }
@@ -400,8 +441,50 @@ bool PrepareWorkBlock(uint64_t height,const array<uint8_t,32>& parent,VdfConsens
     extension.work=WorkRules::EncodeDelta(delta);return true;
 }
 
+void RunWorkGroupComputation() {
+    uint64_t next=0;WorkElection::Output previous{};WorkElection::Digest priorAnchor{};
+    vector<WorkElection::OutputRecord> records;records.reserve(8);
+    while (nodeRunning) {
+        WorkElection::Digest anchor{};array<WorkElection::Digest,8> groupAnchors{};
+        bool available=false,completeGroup=false;
+        {
+            shared_lock lock(dbCommitMutex);
+            const auto completed=(DBReadBlockHeight()-1)/VdfConsensus::config.epochBlocks;
+            if (next&&(next>completed||DBWorkAnchor(next-1)!=priorAnchor)) {
+                next=0;previous={};priorAnchor={};records.clear();workLocalCompleted=0;
+            }
+            if (next<completed) {
+                anchor=DBWorkAnchor(next);available=true;
+                completeGroup=next%8==0&&completed-next>=8;
+                if (completeGroup) for (size_t i=0;i<groupAnchors.size();++i) groupAnchors[i]=DBWorkAnchor(next+i);
+            }
+        }
+        if (!available) {this_thread::sleep_for(milliseconds(50));continue;}
+        // A complete group proves all eight stored outputs. An unfinished
+        // group has no proof yet, so restart recomputes at most seven rounds.
+        if (completeGroup) {
+            WorkElection::Group group;
+            if (ReadLocalWorkGroup(next/8,groupAnchors,group)&&group.previousOutput==previous) {
+                previous=group.outputs.back();priorAnchor=group.anchors.back();next+=8;
+                workLocalCompleted=next;continue;
+            }
+        }
+        const auto started=GetSteadyTime();
+        auto record=WorkElection::CreateOutput(genesisRoot,vdfPublicKey,next,anchor,previous,VdfConsensus::config.workIterations);
+        workComputeNs+=GetSteadyTime()-started;workComputedRounds++;
+        SaveLocalWorkOutput(record);records.push_back(record);
+        previous=record.output;priorAnchor=anchor;++next;
+        if (records.size()==8) {
+            const auto proofStarted=GetSteadyTime();
+            auto group=WorkElection::CreateGroup(genesisRoot,vdfPublicKey,(next-1)/8,records,VdfConsensus::config.workIterations);
+            workComputeNs+=GetSteadyTime()-proofStarted;workComputedGroups++;
+            SaveLocalWorkGroup(group);records.clear();workLocalCompleted=next;
+        }
+    }
+}
 void RunWorkComputation() {
     try {
+        if (VdfConsensus::config.workProofVersion==WorkElection::kGroupVersion) {RunWorkGroupComputation();return;}
         uint64_t next=0;array<uint8_t,chain::vdf::kOutputBytes> previous{};WorkElection::Digest priorAnchor{};
         while (nodeRunning) {
             WorkElection::Digest anchor{};bool available=false;
@@ -466,14 +549,28 @@ void RunWorkControl() {
                 const auto context=WorkRules::TicketContextFor(state,VdfConsensus::config);
                 if (!attemptedTicket||*attemptedTicket!=context) {attemptedTicket=context;ownTicket.reset();lastTicketAttempt=0;lastTicketBroadcast=0;}
                 WorkElection::Ticket ranked;ranked.context=context;ranked.publicKey=vdfPublicKey;
-                if (context.matureRounds&&!ownTicket&&now-lastTicketAttempt>=500'000'000ULL&&
+                const bool hasHistory=context.proofVersion==WorkElection::kGroupVersion?context.matureRounds>=8:context.matureRounds!=0;
+                if (hasHistory&&!ownTicket&&now-lastTicketAttempt>=500'000'000ULL&&
                         WorkTicketCurrent(ranked,state,slot)&&WorkTicketCompetitive(ranked,state)) {
                     lastTicketAttempt=now;
-                    auto anchors=ReadWorkAnchors(context,vdfPublicKey);map<uint64_t,WorkElection::Work> works;bool complete=true;
-                    for (const auto& [round,anchor]:anchors) {WorkElection::Work work;if (!ReadLocalWork(round,anchor,work)) {complete=false;break;}works.emplace(round,work);}
+                    auto anchors=ReadWorkAnchors(context,vdfPublicKey);map<uint64_t,WorkElection::Work> works;
+                    map<uint64_t,WorkElection::Group> groups;bool complete=true;
+                    if (context.proofVersion==WorkElection::kGroupVersion) {
+                        for (const auto& sample:WorkElection::SampleGroups(context,vdfPublicKey)) {
+                            array<WorkElection::Digest,8> groupAnchors{};
+                            for (size_t i=0;i<groupAnchors.size();++i) groupAnchors[i]=anchors.at(sample.start+i);
+                            WorkElection::Group group;
+                            if (!ReadLocalWorkGroup(sample.start/8,groupAnchors,group)) {complete=false;break;}
+                            groups.emplace(group.index,std::move(group));
+                        }
+                    } else {
+                        for (const auto& [round,anchor]:anchors) {WorkElection::Work work;if (!ReadLocalWork(round,anchor,work)) {complete=false;break;}works.emplace(round,work);}
+                    }
                     if (complete) {
                         auto ticket=WorkElection::CreateTicket(context,vdfSecretKey,[&](uint64_t round,WorkElection::Work& work) {
                             auto it=works.find(round);if (it==works.end()) return false;work=it->second;return true;
+                        },[&](uint64_t index,WorkElection::Group& group) {
+                            auto it=groups.find(index);if (it==groups.end()) return false;group=it->second;return true;
                         });
                         ownTicket=make_shared<const WorkElection::Ticket>(std::move(ticket));
                     }
@@ -514,11 +611,20 @@ void InitializeWorkRuntime(const string& dataPath) {
         native=native.starts_with(L"\\\\")?L"\\\\?\\UNC\\"+native.substr(2):L"\\\\?\\"+native;
     base=filesystem::path(native);
 #endif
-    workCacheDirectory=base/"proofs";workSecretDirectory=base/"secrets";
-    filesystem::create_directories(workCacheDirectory);filesystem::create_directories(workSecretDirectory);
+    workCacheDirectory=base/"proofs";workOutputDirectory=base/"outputs-v2";workGroupDirectory=base/"groups-v2";
+    workSecretDirectory=base/"secrets";
+    if (VdfConsensus::config.workProofVersion==WorkElection::kGroupVersion) {
+        filesystem::create_directories(workOutputDirectory);filesystem::create_directories(workGroupDirectory);
+    } else filesystem::create_directories(workCacheDirectory);
+    filesystem::create_directories(workSecretDirectory);
     filesystem::permissions(workSecretDirectory,filesystem::perms::owner_all,filesystem::perm_options::replace);
-    workStoredProofs=0;
-    for (const auto& file:filesystem::directory_iterator(workCacheDirectory)) if (file.is_regular_file()&&file.path().extension()==".work") workStoredProofs++;
+    workStoredProofs=0;workStoredOutputs=0;
+    if (VdfConsensus::config.workProofVersion==WorkElection::kGroupVersion) {
+        for (const auto& file:filesystem::directory_iterator(workGroupDirectory)) if (file.is_regular_file()&&file.path().extension()==".group") workStoredProofs++;
+        for (const auto& file:filesystem::directory_iterator(workOutputDirectory)) if (file.is_regular_file()&&file.path().extension()==".output") workStoredOutputs++;
+    } else {
+        for (const auto& file:filesystem::directory_iterator(workCacheDirectory)) if (file.is_regular_file()&&file.path().extension()==".work") workStoredProofs++;
+    }
     workVerifyThreads=make_unique<thread_pool>(1);workBeaconThreads=make_unique<thread_pool>(1);
     {lock_guard lock(workQueueMutex);workTicketStopping=false;}
     workTicketThread=thread(RunWorkTicketVerification);
@@ -543,6 +649,9 @@ nlohmann::json GetWorkStats() {
     for (const auto& record:state.pool) candidates.push_back({{"public_key",U32ToHex(record->publicKey)},{"score",U32ToHex(WorkElection::DeriveScore(record->context,record->publicKey))}});
     const auto scheduled=WorkRules::Preview(state,previewSlot,VdfConsensus::config);
     const auto matureRounds=state.epoch?state.epoch-1:0;
+    const auto sampleCount=VdfConsensus::config.workProofVersion==WorkElection::kGroupVersion?
+        min(matureRounds/8,uint64_t(VdfConsensus::config.workGroups))*8:
+        min(matureRounds,VdfConsensus::config.workGroups*VdfConsensus::config.workGroupSize);
     size_t pendingTickets,pendingBeacons,pendingBytes,priorityPending;
     {lock_guard lock(workQueueMutex);pendingTickets=workPendingTickets;pendingBeacons=workPendingBeacons;pendingBytes=workPendingBytes;priorityPending=workTicketQueue.Size();}
     return {{"enabled",true},{"work_election",true},{"public_key",vdfIdentityReady?U32ToHex(vdfPublicKey):string{}},
@@ -551,8 +660,9 @@ nlohmann::json GetWorkStats() {
         {"slot",slot},{"phase",WorkPhase(state,slot)},{"scheduled_producer",scheduled?U32ToHex(scheduled->producer):string{}},
         {"eligible",slot==previewSlot&&scheduled&&scheduled->producer==vdfPublicKey},{"producers",producers},{"next_producers",next},{"candidates",candidates},
         {"work_iterations",VdfConsensus::config.workIterations},{"work_groups",VdfConsensus::config.workGroups},{"work_group_size",VdfConsensus::config.workGroupSize},
-        {"work_mature_rounds",matureRounds},{"work_sample_count",min(matureRounds,VdfConsensus::config.workGroups*VdfConsensus::config.workGroupSize)},
+        {"work_proof_version",VdfConsensus::config.workProofVersion},{"work_mature_rounds",matureRounds},{"work_sample_count",sampleCount},
         {"work_computed",workComputedRounds.load()},{"work_completed",workLocalCompleted.load()},{"work_stored",workStoredProofs.load()},{"work_disk_hits",workDiskHits.load()},
+        {"work_stored_outputs",workStoredOutputs.load()},{"work_groups_computed",workComputedGroups.load()},
         {"work_generation_ms",workComputeNs.load()/1e6},{"pending_proofs",pendingTickets},{"pending_beacons",pendingBeacons},{"pending_bytes",pendingBytes},
         {"work_verify_threads",2},{"work_priority_pending",priorityPending},{"work_ticket_skipped",workSkippedTickets.load()},
         {"proof_checks",workProofChecks.load()},{"work_ticket_checks",workVerifiedTickets.load()},{"work_proof_verify_ms",workProofVerifyNs.load()/1e6},

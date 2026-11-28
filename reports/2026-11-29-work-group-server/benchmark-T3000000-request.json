@@ -1,0 +1,23 @@
+{
+  "pid": 27451,
+  "work_iterations": 3000000,
+  "started_unix": 1795887269.932866,
+  "command": [
+    "timeout",
+    "--signal=TERM",
+    "--kill-after=10s",
+    "600s",
+    "taskset",
+    "-c",
+    "0,2",
+    "/opt/chain-work-group-3000000-20261129/work-group-speed",
+    "--iterations",
+    "3000000",
+    "--verify-repeats",
+    "5",
+    "--output",
+    "/opt/chain-work-group-3000000-20261129/benchmark-T3000000.json"
+  ],
+  "source_sha256": "cbce0d6c05ed1ee55faa31714203f264e7a92f354b6ae45890b78a3c9b21f348",
+  "library_sha256": "fdead35ad7a9e3c9c9fc5a7655aeb3cdb7459e39fb03daf735ba4d602c3e3d9a"
+}
