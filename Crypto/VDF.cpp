@@ -3,6 +3,7 @@
 
 #include <chrono>
 #include <limits>
+#include <set>
 #include <string_view>
 
 // Upstream defines functions in headers. Keep them in this translation unit.
@@ -358,6 +359,61 @@ bool VerifyStatement(Statement& statement, integer& discriminant,
 
 } // namespace
 
+std::uint64_t GroupCount(std::uint64_t completedRounds) noexcept {
+    return completedRounds / kWindowSize;
+}
+std::uint64_t GroupFirstRound(std::uint64_t group) {
+    if (group > std::numeric_limits<std::uint64_t>::max() / kWindowSize)
+        throw std::overflow_error("Work group round overflow");
+    return group * kWindowSize;
+}
+bool IsGroupComplete(std::uint64_t completedRounds) noexcept {
+    return completedRounds != 0 && completedRounds % kWindowSize == 0;
+}
+std::vector<std::uint64_t> SampleGroups(
+    const Context& context, const Digest& seed, std::uint64_t completedRounds,
+    std::size_t requestedGroups) {
+    if (!vdf::ValidIterations(context.iterations))
+        throw std::invalid_argument("Invalid Work batch iterations");
+    const auto available = GroupCount(completedRounds);
+    const auto count = std::min<std::uint64_t>(available, requestedGroups);
+    if (!count) return {};
+    if (count == available) {
+        std::vector<std::uint64_t> result;
+        result.reserve(static_cast<std::size_t>(count));
+        for (std::uint64_t group = 0; group < available; ++group) result.push_back(group);
+        return result;
+    }
+    auto transcript = Domain("Chain/WorkBatch/SampleGroups/v1");
+    U64(transcript, kVersion); Append(transcript, context.chainId);
+    Append(transcript, context.publicKey); U64(transcript, context.iterations);
+    Append(transcript, seed); U64(transcript, completedRounds); U64(transcript, requestedGroups);
+    const auto digest = Hash(transcript);
+    std::uint64_t counter = 0;
+    auto uniform = [&](std::uint64_t bound) {
+        // Drop the first 2^64 mod bound values, leaving an exact multiple.
+        const auto threshold = (std::uint64_t(0) - bound) % bound;
+        for (;;) {
+            if (counter == std::numeric_limits<std::uint64_t>::max())
+                throw std::runtime_error("Work group sample counter exhausted");
+            auto bytes = Domain("Chain/WorkBatch/SampleGroups/Draw/v1");
+            Append(bytes, digest); U64(bytes, counter++);
+            const auto hash = Hash(bytes);
+            std::uint64_t value = 0;
+            for (unsigned i = 0; i < 8; ++i) value |= std::uint64_t(hash[i]) << (8 * i);
+            if (value >= threshold) return value % bound;
+        }
+    };
+    // Floyd sampling needs one unbiased draw per selected group. The ordered
+    // set makes the returned order independent of collisions during sampling.
+    std::set<std::uint64_t> groups;
+    for (std::uint64_t upper = available - count; upper < available; ++upper) {
+        const auto sampled = uniform(upper + 1);
+        if (!groups.insert(sampled).second) groups.insert(upper);
+    }
+    return {groups.begin(), groups.end()};
+}
+
 struct Engine::Impl {
     Context context;
     integer discriminant;
@@ -432,6 +488,19 @@ bool Engine::BatchVerify(std::span<const Record> records, const Proof& proof, Ti
         auto statement = BatchStatement(impl_->context, discriminant, records, timings);
         Measure timer{timings ? &timings->verify_ms : nullptr};
         return VerifyStatement(statement, discriminant, impl_->context.iterations, proof);
+    } catch (...) { return false; }
+}
+Proof Engine::ProveGroup(std::uint64_t group, std::span<const Record> records, Timings* timings) const {
+    if (records.size() != kWindowSize || records.front().input.round != GroupFirstRound(group))
+        throw std::invalid_argument("Work records do not match the fixed group");
+    return BatchProve(records, timings);
+}
+bool Engine::VerifyGroup(std::uint64_t group, std::span<const Record> records,
+                        const Proof& proof, Timings* timings) const noexcept {
+    try {
+        if (records.size() != kWindowSize || records.front().input.round != GroupFirstRound(group))
+            return false;
+        return BatchVerify(records, proof, timings);
     } catch (...) { return false; }
 }
 

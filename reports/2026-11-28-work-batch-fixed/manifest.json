@@ -1,0 +1,17 @@
+{
+  "source_hash_encoding": "UTF-8 source bytes with CRLF normalized to LF",
+  "sources": {
+    "Crypto/VDF.cpp": "e16e063cafcc2fbef831c0f64914baf223f0a97ddb169e269d1be89c7f9bd337",
+    "Crypto/WorkBatchVdf.h": "a2ec8af24428a2d2025a3441fc99d5e0861f7eff667add1d601b909cf24e0334",
+    "Test/WorkBatchVdfBenchmark.cpp": "d795beaed0c94345ceb4de8a5b820f3339f677e9096160104c8bbbe9d8553cc1",
+    "CMakeLists.txt": "e9467ba28a0003157dc1ce414711c1f087a0eb14f17fd491163e88ad0903ad69"
+  },
+  "files": {
+    "100-rounds-fixed-T65536.json": "dec8fb903f2c1800c8ba60e552d0ceae4226b64e5d348e19faecbf976aab4d2b",
+    "compiler.txt": "0c45c2417cda20b1ea33e8f54aee9aa0443c940cb9f23b71c6f126148cb8ff9c",
+    "cpu.txt": "9c880f73719b262e0963e66c9775c9d636e5e51230113e93aae965e5f7af6825",
+    "ctest.xml": "b9d80bde3af0af17181521cd5318d6f8b75846f658de8e58e4b3ee8a4eebec14",
+    "data-check.json": "a2250d78449dd9fc77ced756a5d4fe3f7565b321d911683d49883bbd40c898db",
+    "REPORT.md": "da59f8211638befd3bb01908be10d8aa3ba38e5b22e0b3e13274833d16d8febb"
+  }
+}

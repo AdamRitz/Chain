@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <vector>
 
 namespace chain::work_batch_vdf {
 
@@ -52,6 +53,17 @@ struct Timings {
 [[nodiscard]] Element EvaluateLegacyOutput(const Digest& challenge, std::uint64_t iterations,
                                            Timings* timings = nullptr);
 
+// Rounds are zero-based. Only complete groups [8*g, 8*g+7] can be proved.
+[[nodiscard]] std::uint64_t GroupCount(std::uint64_t completedRounds) noexcept;
+[[nodiscard]] std::uint64_t GroupFirstRound(std::uint64_t group);
+// Call after completing each round: true at counts 8, 16, ...; false at zero.
+[[nodiscard]] bool IsGroupComplete(std::uint64_t completedRounds) noexcept;
+// Sorted group indices sampled uniformly without replacement. An unfinished
+// tail is excluded; returns every complete group if fewer than requested exist.
+[[nodiscard]] std::vector<std::uint64_t> SampleGroups(
+    const Context& context, const Digest& seed, std::uint64_t completedRounds,
+    std::size_t requestedGroups = 4);
+
 class Engine {
     struct Impl;
     std::shared_ptr<const Impl> impl_;
@@ -70,6 +82,12 @@ public:
     [[nodiscard]] Proof BatchProve(std::span<const Record> records, Timings* timings = nullptr) const;
     [[nodiscard]] bool BatchVerify(std::span<const Record> records, const Proof& proof,
                                    Timings* timings = nullptr) const noexcept;
+    // Fixed groups additionally bind the requested group index to the first
+    // round. The group proof uses the same eight-round mathematical format.
+    [[nodiscard]] Proof ProveGroup(std::uint64_t group, std::span<const Record> records,
+                                  Timings* timings = nullptr) const;
+    [[nodiscard]] bool VerifyGroup(std::uint64_t group, std::span<const Record> records,
+                                  const Proof& proof, Timings* timings = nullptr) const noexcept;
 };
 
 namespace testing {

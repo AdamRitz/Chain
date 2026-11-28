@@ -1,5 +1,13 @@
 # Chain 模块与修改指南
 
+## 2026-11-28 每八轮生成一次 Work 聚合证明
+
+共同类群原型默认使用固定的八轮分组。代码轮次从 0 开始，第 `g` 组为 `8*g` 到 `8*g+7`；每轮计算一个 VDF 输出，完成第 8、16、24 轮时分别生成一份组证明。100 轮产生 12 份证明，最后 4 轮输出保留到下一组。`GroupCount`、`IsGroupComplete` 和 `GroupFirstRound` 处理分组调度，`ProveGroup`、`VerifyGroup` 要求对应组的八条连续记录。底层 `BatchProve`、`BatchVerify` 保留连续八轮的数学运算。
+
+原型 `SampleGroups` 从完整组中不放回抽样，绑定链标识、公钥、迭代次数、随机种子及历史长度；验证者提供预期组编号并核对该组历史输入。默认抽四组，共 32 轮；不足四组时抽全部完整组。生产 `work_election::SampleGroups` 保持原协议。
+
+基准默认使用固定组，`--grouping sliding` 复现滑动窗口。固定组测试实际逐轮执行输出计算和到期的组证明生成，单独统计普通轮、每八轮的生成成本和全部轮次的平均成本。网络票格式、节点持久化与共识接入继续按独立协议版本实施。
+
 ## 2026-11-28 共同类群八轮聚合证明实验
 
 `Crypto/WorkBatchVdf.h` 与 `Crypto/VDF.cpp` 中的 `work_batch_vdf` 实现共同类群、逐轮输出和连续八轮的 Random Exponents 聚合证明。输入绑定链标识、公钥、轮次、区块摘要、前一轮输出和迭代次数；证明绑定完整的有序输入输出。`Test/WorkBatchVdfBenchmark.cpp` 比较原有独立证明、共同类群独立证明及八轮聚合，保存公开测试数据和各阶段计时。数学说明见 `Crypto/WorkBatchVdf.md`，运行方式见 `Test/WorkBatchVdfBenchmark.md`。

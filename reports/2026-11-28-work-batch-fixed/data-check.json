@@ -1,0 +1,28 @@
+{
+  "all_match": true,
+  "same_legacy_records": 100,
+  "same_shared_group_records": 100,
+  "same_batch_proofs": 12,
+  "group_starts": [
+    16,
+    24,
+    56,
+    64
+  ],
+  "raw_statistics_recomputed": true,
+  "stream_rounds": 100,
+  "proof_generated_after_rounds": [
+    8,
+    16,
+    24,
+    32,
+    40,
+    48,
+    56,
+    64,
+    72,
+    80,
+    88,
+    96
+  ]
+}
