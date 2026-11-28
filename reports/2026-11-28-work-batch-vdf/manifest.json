@@ -1,0 +1,20 @@
+{
+  "base_commit": "f2f1373",
+  "reference_vdf_cpp_sha256": "e3c97325c445b78a35d98ec24c2bb403c3118d4bd9d6f1472595f10f04fc55ba",
+  "reference_binary_sha256": "afa846e345a59a948beb397a4fe6e170ae944cf5d81bf7a04c28f680c1d39736",
+  "final_binary_sha256": "41dc7ff279a20ff0ea3a39f87ce6c6e6743bc6469888fcfd7ad278d326444723",
+  "compiler": "g++ (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
+  "build_flags": "-std=c++20 -O2 -DNDEBUG; VDF_MODE=0 FAST_MACHINE=1",
+  "cpu": "Intel Core i7-14700HX; WSL2 Ubuntu 24.04; affinity CPU 0,2",
+  "source_hash_policy": "Source hashes normalize CRLF to LF; report and result hashes use raw bytes.",
+  "files": {
+    "Crypto/VDF.cpp": "05b5fe071f93421fec06dcd165f7096dd595e8024a64d0f5db6052b5759c1af7",
+    "Crypto/WorkBatchVdf.h": "cf6d5f9a1d18ca145ad1cb69c0e736f14e9dfae0067338b323c3585b8a3f41d4",
+    "Test/WorkBatchVdfBenchmark.cpp": "a829907eae5fb3c7071fcfa6678d6bd8a1db9db8b26d8f59412be55e8f0b1550",
+    "CMakeLists.txt": "e9467ba28a0003157dc1ce414711c1f087a0eb14f17fd491163e88ad0903ad69",
+    "reports/2026-11-28-work-batch-vdf/100-rounds-T65536.json": "6e43a1de7844da1d450782c90be981b465c680799f3f1d02c13f916ce2447a1c",
+    "reports/2026-11-28-work-batch-vdf/100-rounds-optimized.json": "82479c97e37d96bb410f3a6fef6db8c4a392cba546b0e5b411f629d6cf4f138e",
+    "reports/2026-11-28-work-batch-vdf/ctest.xml": "bf4436889ac1949e97994093f67ff362c6fad86f002313a86b580c5a8514be03",
+    "reports/2026-11-28-work-batch-vdf/REPORT.md": "a8401c33049e33abd9c57a0d83bde3d2bbffd1e88d4d097eeb03f8d77e866355"
+  }
+}

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="(empty)"
+	tests="6"
+	failures="0"
+	disabled="0"
+	skipped="0"
+	hostname=""
+	time="21"
+	timestamp="2026-11-28T22:38:26"
+	>
+	<testcase name="VdfCorrectness" classname="VdfCorrectness" time="1.30238" status="run">
+		<properties/>
+		<system-out>VDF correctness passed; iterations=4096 prove_ms=58.037 verify_ms=15.4972
+</system-out>
+	</testcase>
+	<testcase name="VdfElectionCorrectness" classname="VdfElectionCorrectness" time="2.68061" status="run">
+		<properties/>
+		<system-out>VdfElectionTest passed
+</system-out>
+	</testcase>
+	<testcase name="WorkElectionCorrectness" classname="WorkElectionCorrectness" time="6.8695" status="run">
+		<properties/>
+		<system-out>Work election checks passed
+</system-out>
+	</testcase>
+	<testcase name="WorkRulesCorrectness" classname="WorkRulesCorrectness" time="0.0145231" status="run">
+		<properties/>
+		<system-out>Work rules tests passed
+</system-out>
+	</testcase>
+	<testcase name="WorkTicketQueueCorrectness" classname="WorkTicketQueueCorrectness" time="0.0125442" status="run">
+		<properties/>
+		<system-out>Work ticket queue checks passed
+</system-out>
+	</testcase>
+	<testcase name="WorkBatchVdfCorrectness" classname="WorkBatchVdfCorrectness" time="10.4138" status="run">
+		<properties/>
+		<system-out>{"assertions":137,"iterations":4096,"replay_parsing":{"malformed_corpora_rejected":13,"valid_schema":true},"rounds":32,"self_test":"passed","witness_bytes":100}
+</system-out>
+	</testcase>
+</testsuite>
