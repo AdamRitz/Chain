@@ -17,19 +17,23 @@ p = json.load(open(sys.argv[1]))
 if (p.get('confirmed_by_user') is not True or type(p.get('work_iterations')) is not int
         or p['work_iterations'] != 3000000):
     raise SystemExit('This test series requires the confirmed Work T=3000000')
-groups, size = p.get('work_groups', 4), p.get('work_group_size', 8)
+groups, size = p.get('work_groups', 4), p.get('work_group_size', 16)
+election = p.get('work_election_version', 2)
 if (type(groups) is not int or not 1 <= groups <= 32 or
         type(size) is not int or not 1 <= size <= 64 or groups * size > 256):
     raise SystemExit('Work requires 1..32 groups, 1..64 rounds per group and at most 256 sampled rounds')
-print(p['work_iterations'], groups, size)
+if type(election) is not int or election not in (1, 2):
+    raise SystemExit('Unsupported Work election version')
+print(p['work_iterations'], groups, size, election)
 PY
 )
-read -r WORK_ITERATIONS WORK_GROUPS WORK_GROUP_SIZE <<< "$WORK_PARAMETERS"
+read -r WORK_ITERATIONS WORK_GROUPS WORK_GROUP_SIZE WORK_ELECTION_VERSION <<< "$WORK_PARAMETERS"
 export PYTHONDONTWRITEBYTECODE=1 ANSIBLE_CONFIG="$SOURCE/ansible/ansible.cfg"
 COMMON=(--plan "$PROFILE/plan.json" --dataset "$PROFILE/dataset/transactions.bin"
     --dataset-genesis "$PROFILE/dataset/transactions.bin.genesis.json"
     --dataset-manifest "$PROFILE/dataset.json" --node-settings "$ROOT/node-settings.json"
     --work-election --work-proof-version 2 --work-iterations "$WORK_ITERATIONS" --work-groups "$WORK_GROUPS" --work-group-size "$WORK_GROUP_SIZE"
+    --work-election-version "$WORK_ELECTION_VERSION"
     --rates 8000 9000 10000 11000 --duration 30 --warmup 2 --drain-seconds 5 --wallets 1024
     --readiness-timeout 180 --consensus-timeout 180)
 "$PYTHON" -c 'import json,sys; p=json.load(open(sys.argv[1])); assert len(p["nodes"])==100 and len({n["id"] for n in p["nodes"]})==100 and len(p["injectors"])==4' "$PROFILE/plan.json"
@@ -39,7 +43,7 @@ fi
 HISTORY="$ROOT/history-v2-001"
 SNAPSHOT="$HISTORY/snapshot.json"
 if [[ -f "$SNAPSHOT" ]]; then
-    "$PYTHON" - "$SNAPSHOT" "$WORK_ITERATIONS" "$WORK_GROUPS" "$WORK_GROUP_SIZE" <<'PY'
+    "$PYTHON" - "$SNAPSHOT" "$WORK_ITERATIONS" "$WORK_GROUPS" "$WORK_GROUP_SIZE" "$WORK_ELECTION_VERSION" <<'PY'
 import json, pathlib, sys
 snapshot = json.loads(pathlib.Path(sys.argv[1]).read_text())
 genesis = json.loads(pathlib.Path(snapshot['genesis']).read_text())
@@ -49,6 +53,8 @@ if (vdf['work_iterations'], vdf.get('work_groups', 4), vdf.get('work_group_size'
     raise SystemExit('Snapshot Work parameters differ from work-parameters.json; prepare a matching chain first')
 if (snapshot.get('work_groups', 4), snapshot.get('work_group_size', 8)) != expected[1:]:
     raise SystemExit('Snapshot Work group parameters differ from its genesis')
+if vdf.get('work_election_version', 1) != int(sys.argv[5]):
+    raise SystemExit('Snapshot election version differs from work-parameters.json; prepare a matching chain first')
 PY
 fi
 if [[ "$MODE" == prepare-snapshot ]]; then
@@ -70,12 +76,14 @@ if [[ "$MODE" == prepare-history ]]; then
     [[ -n ${2:-} ]] || { printf 'Pass the original prepared run name.\n' >&2; exit 2; }
     PREPARED="$ROOT/prepared/$RUN"
     [[ -f "$PREPARED/genesis.json" && ! -e "$SNAPSHOT" ]]
-    "$PYTHON" - "$PREPARED/genesis.json" "$WORK_ITERATIONS" "$WORK_GROUPS" "$WORK_GROUP_SIZE" <<'PY'
+    "$PYTHON" - "$PREPARED/genesis.json" "$WORK_ITERATIONS" "$WORK_GROUPS" "$WORK_GROUP_SIZE" "$WORK_ELECTION_VERSION" <<'PY'
 import json, sys
 vdf = json.load(open(sys.argv[1]))['vdf']
 assert vdf['work_proof_version'] == 2
 if (vdf['work_iterations'], vdf.get('work_groups', 4), vdf.get('work_group_size', 8)) != tuple(map(int, sys.argv[2:5])):
     raise SystemExit('Prepared genesis Work parameters differ from work-parameters.json')
+if vdf.get('work_election_version', 1) != int(sys.argv[5]):
+    raise SystemExit('Prepared genesis election version differs from work-parameters.json')
 PY
     if [[ ! -f "$HISTORY/history.json" ]]; then
         "$PYTHON" -B "$SOURCE/ansible/scripts/work_history_prepare.py" \

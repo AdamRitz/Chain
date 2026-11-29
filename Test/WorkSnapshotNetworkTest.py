@@ -44,6 +44,7 @@ class SnapshotCase:
             {'nodes': [{'id': row['id']} for row in public]},
             {key: original[key] for key in ('accounts', 'base_fee')}, package)
         self.proof_version = self.snapshot.get('proof_version', 1)
+        self.election_version = self.genesis['vdf'].get('work_election_version', 1)
         self.work_groups = self.genesis['vdf'].get('work_groups', 4)
         self.group_size = self.genesis['vdf'].get('work_group_size', 8)
         self.selected = [row['id'] for row in public[:5]]
@@ -53,7 +54,8 @@ class SnapshotCase:
         self.minimum_election = (self.snapshot['height'] - 2) // 160 + 1
         self.report = {'status': 'running', 'starts': [], 'stops': [], 'snapshot_height': self.snapshot['height'],
                        'snapshot_head': self.snapshot['head'], 'rounds': self.snapshot['rounds'],
-                       'proof_version': self.proof_version, 'work_groups': self.work_groups,
+                       'proof_version': self.proof_version, 'work_election_version': self.election_version,
+                       'work_groups': self.work_groups,
                        'work_group_size': self.group_size,
                        'minimum_election': self.minimum_election, 'nodes': self.selected}
 
@@ -128,6 +130,8 @@ class SnapshotCase:
             state = row['vdf']
             if state.get('work_proof_version', 1) != self.proof_version:
                 raise ValueError('Restored Work proof version differs from the snapshot')
+            if state.get('work_election_version', 1) != self.election_version:
+                raise ValueError('Restored Work election version differs from genesis')
             if state.get('work_groups', 4) != self.work_groups or state.get('work_group_size', 8) != self.group_size:
                 raise ValueError('Restored Work group parameters differ from genesis')
             if self.proof_version == 2 and (state['work_stored'] < count // self.group_size or state['work_stored_outputs'] < count):
@@ -148,7 +152,8 @@ class SnapshotCase:
         def Ready(rows):
             nonlocal selected
             states = [row['vdf'] for row in rows]
-            if not all(row['work_sample_count'] == 32 and row['work_mature_rounds'] >= 32 for row in states):
+            samples = self.work_groups * self.group_size
+            if not all(row['work_sample_count'] == samples and row['work_mature_rounds'] >= samples for row in states):
                 return None
             if (selected and all(row['epoch'] == selected['epoch'] + 1 and row['producers'] == selected['committee'] for row in states)):
                 minimum = min(row['height'] for row in rows)
@@ -159,9 +164,16 @@ class SnapshotCase:
             first = states[0]
             committee = first.get('next_producers', [])
             if (first['epoch'] >= self.minimum_election and len(committee) == 5 and len(set(committee)) == 5 and
-                    all(row['epoch'] == first['epoch'] and row['election_frozen'] and len(row['candidates']) >= 5 and
+                    all(row['epoch'] == first['epoch'] and row['election_frozen'] and
                         row['next_producers'] == committee for row in states)):
-                selected = {'epoch': first['epoch'], 'committee': committee}
+                complete = all(len(row['candidates']) >= 5 for row in states)
+                # Only five identities run here. With the 15% score threshold,
+                # retaining the old committee is the usual valid result.
+                retained = self.election_version == 2 and all(
+                    len(row['candidates']) < 5 and row['producers'] == committee for row in states)
+                if complete or retained:
+                    selected = {'epoch': first['epoch'], 'committee': committee,
+                                'result': 'selected' if complete else 'retained'}
             return None
 
         return self.Wait(Ready)

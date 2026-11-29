@@ -686,7 +686,7 @@ class ClassroomApp {
                 constexpr uint64_t slotMs = 200;
                 auto workIterations=request.contains("work_iterations")?ReadUserNumber(request.at("work_iterations")):3000000;
                 auto workGroups=request.contains("work_groups")?ReadUserNumber(request.at("work_groups")):4;
-                auto workGroupSize=request.contains("work_group_size")?ReadUserNumber(request.at("work_group_size")):8;
+                auto workGroupSize=request.contains("work_group_size")?ReadUserNumber(request.at("work_group_size")):16;
                 array<uint8_t,32> producerKey{};
                 array<uint8_t,64> producerSecret{};
                 randombytes_buf(workSeed.bytes.data(),workSeed.bytes.size());
@@ -699,10 +699,11 @@ class ClassroomApp {
                     {"iterations", 65536}, {"slot_ms", slotMs},
                     {"start_time_ms", uint64_t(NowMs()) / slotMs * slotMs},
                     {"fallback_slots", 20}, {"future_slots", 1}, {"producers", 5},
-                    {"work_election",true}, {"work_proof_version",2}, {"work_iterations",workIterations},
+                    {"work_election",true}, {"work_election_version",2}, {"work_proof_version",2}, {"work_iterations",workIterations},
                     {"work_groups",workGroups}, {"work_group_size",workGroupSize},
-                    {"commit_start_slot",80}, {"commit_end_slot",90}, {"reveal_end_slot",100},
-                    {"ticket_end_slot",120}, {"proof_end_slot",140},
+                    {"commit_start_slot",40}, {"commit_end_slot",50}, {"reveal_end_slot",60},
+                    {"ticket_end_slot",80}, {"first_proof_end_slot",100}, {"second_ticket_end_slot",120},
+                    {"proof_end_slot",140}, {"first_ticket_percent",5}, {"second_ticket_percent",15},
                     {"bootstrap_producers",Json::array({U32ToHex(producerKey)})}};
                 SetGenesisUsers(next["genesis"]);
                 next["genesis_root"] = U32ToHex(genesisRoot);
@@ -1319,6 +1320,16 @@ class ClassroomApp {
             result["work_iterations"]=number("work_iterations",defaults.workIterations);
             result["work_groups"]=number("work_groups",defaults.workGroups);
             result["work_group_size"]=number("work_group_size",defaults.workGroupSize);
+            result["work_election_version"]=number("work_election_version",defaults.workElectionVersion);
+            result["commit_start_slot"]=number("commit_start_slot",defaults.commitStartSlot);
+            result["commit_end_slot"]=number("commit_end_slot",defaults.commitEndSlot);
+            result["reveal_end_slot"]=number("reveal_end_slot",defaults.revealEndSlot);
+            result["ticket_end_slot"]=number("ticket_end_slot",defaults.ticketEndSlot);
+            result["first_proof_end_slot"]=number("first_proof_end_slot",defaults.firstProofEndSlot);
+            result["second_ticket_end_slot"]=number("second_ticket_end_slot",defaults.secondTicketEndSlot);
+            result["proof_end_slot"]=number("proof_end_slot",defaults.proofEndSlot);
+            result["first_ticket_percent"]=number("first_ticket_percent",defaults.firstTicketPercent);
+            result["second_ticket_percent"]=number("second_ticket_percent",defaults.secondTicketPercent);
         }
         if (cache.value("running", false) && cache.contains("stats") && cache.at("stats").contains("vdf"))
             result.update(cache.at("stats").at("vdf"));

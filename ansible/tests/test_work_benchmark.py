@@ -46,15 +46,19 @@ class WorkBenchmarkTests(unittest.TestCase):
             self.assertEqual(genesis['accounts'], accounts['accounts'])
             self.assertEqual(genesis['vdf']['producer_timeout_slots'], 2)
             self.assertEqual(genesis['vdf']['work_proof_version'], 2)
+            self.assertEqual(genesis['vdf']['work_election_version'], 2)
+            self.assertEqual(genesis['vdf']['work_group_size'], 16)
+            self.assertEqual(genesis['vdf']['work_iterations'], 3000000)
             identities = json.loads((out/'identities.json').read_text())
             variables = json.loads((out/'variables.json').read_text())
+            self.assertEqual(variables['chain_cluster_consensus_timeout'], 2232)
             self.assertEqual(genesis['vdf']['bootstrap_producers'], [row['public_key'] for row in identities])
             public = ''.join(path.read_text() for path in out.glob('*.json'))
             for row in identities:
                 seed = Path(variables['chain_cluster_identity_files'][row['id']]).read_text().strip()
                 self.assertNotIn(seed, public)
                 self.assertEqual(bytes(SigningKey(bytes.fromhex(seed)).verify_key).hex(), row['public_key'])
-            self.assertEqual(json.loads((out/'test-plan.json').read_text())['minimum_work_startup_seconds'], 1088)
+            self.assertEqual(json.loads((out/'test-plan.json').read_text())['minimum_work_startup_seconds'], 2112)
             self.assertEqual(json.loads((out/'dataset.json').read_text())['required_count'], 8)
 
     def test_v2_group_parameters_and_matching_running_version(self):
@@ -69,6 +73,7 @@ class WorkBenchmarkTests(unittest.TestCase):
                 MakeGenesis({'accounts': []}, identities, 200, work_proof_version=2,
                             work_groups=groups, work_group_size=size)
         self.assertNotIn('work_proof_version', MakeGenesis({'accounts': []}, identities, 200)['vdf'])
+        self.assertNotIn('work_election_version', MakeGenesis({'accounts': []}, identities, 200)['vdf'])
         config = {'vdf': {'enabled': True, 'work_election': True, 'work_proof_version': 2}}
         rows = self.Rows()
         self.assertFalse(benchmark.ConsensusReady(rows, config))
@@ -77,6 +82,37 @@ class WorkBenchmarkTests(unittest.TestCase):
         self.assertTrue(benchmark.ConsensusReady(rows, config))
         rows[0]['vdf']['work_completed'] = 31
         self.assertFalse(benchmark.ConsensusReady(rows, config))
+
+    def test_two_stage_genesis_and_running_version(self):
+        from work_genesis import MakeGenesis
+        identities = [{'id': 'node', 'public_key': 'ab'*32}]
+        genesis = MakeGenesis({'accounts': []}, identities, 200, work_iterations=3000000,
+                              work_groups=4, work_group_size=16, work_proof_version=2,
+                              work_election_version=2)
+        config = genesis['vdf']
+        expected = dict(work_election_version=2, commit_start_slot=40, commit_end_slot=50,
+                        reveal_end_slot=60, ticket_end_slot=80, first_proof_end_slot=100,
+                        second_ticket_end_slot=120, proof_end_slot=140,
+                        first_ticket_percent=5, second_ticket_percent=15)
+        for name, value in expected.items():
+            self.assertEqual(config[name], value)
+        legacy = MakeGenesis({'accounts': []}, identities, 200)['vdf']
+        self.assertEqual((legacy['work_group_size'], legacy['commit_start_slot'], legacy['ticket_end_slot']),
+                         (8, 80, 120))
+        for name in ('work_election_version', 'first_proof_end_slot', 'second_ticket_end_slot',
+                     'first_ticket_percent', 'second_ticket_percent'):
+            self.assertNotIn(name, legacy)
+        for version in (0, 3, True, '2'):
+            with self.subTest(version=version), self.assertRaises(ValueError):
+                MakeGenesis({'accounts': []}, identities, 200, work_election_version=version)
+        rows = self.Rows()
+        for row in rows:
+            row['vdf'].update(work_sample_count=64, work_mature_rounds=64, work_completed=64,
+                              work_iterations=3000000, work_group_size=16, work_proof_version=2)
+        self.assertFalse(benchmark.ConsensusReady(rows, genesis))
+        for row in rows:
+            row['vdf']['work_election_version'] = 2
+        self.assertTrue(benchmark.ConsensusReady(rows, genesis))
 
     def Rows(self):
         keys = [str(n)*64 for n in range(1, 6)]

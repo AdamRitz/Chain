@@ -192,6 +192,39 @@ void TestWorkGenesisVersion() {
         catch (const std::invalid_argument&) {}
         Require(genesisRoot == newRoot, "Rejected group parameters changed active genesis");
     }
+    auto twoStage = configured;
+    twoStage["vdf"]["work_election_version"] = 2;
+    twoStage["vdf"]["work_group_size"] = 16;
+    twoStage["vdf"]["commit_start_slot"] = 40;
+    twoStage["vdf"]["commit_end_slot"] = 50;
+    twoStage["vdf"]["reveal_end_slot"] = 60;
+    twoStage["vdf"]["ticket_end_slot"] = 80;
+    twoStage["vdf"]["first_proof_end_slot"] = 100;
+    twoStage["vdf"]["second_ticket_end_slot"] = 120;
+    twoStage["vdf"]["first_ticket_percent"] = 5;
+    twoStage["vdf"]["second_ticket_percent"] = 15;
+    SetGenesisUsers(twoStage);
+    const auto twoStageRoot = genesisRoot;
+    const auto twoStageExport = GetGenesisConfig();
+    Require(twoStageRoot != newRoot && rules::config.workElectionVersion == 2 && rules::config.workGroupSize == 16 &&
+        twoStageExport["vdf"]["work_election_version"] == 2 &&
+        twoStageExport["vdf"]["first_proof_end_slot"] == 100 &&
+        twoStageExport["vdf"]["second_ticket_end_slot"] == 120 &&
+        twoStageExport["vdf"]["first_ticket_percent"] == 5 &&
+        twoStageExport["vdf"]["second_ticket_percent"] == 15,
+        "Two-stage genesis export lost parameters");
+    SetGenesisUsers(twoStageExport);
+    Require(genesisRoot == twoStageRoot, "Two-stage genesis roundtrip changed chain identity");
+    for (const auto& [field, value] : std::map<std::string, std::uint64_t>{
+        {"first_proof_end_slot", 101}, {"second_ticket_end_slot", 121},
+        {"first_ticket_percent", 6}, {"second_ticket_percent", 16}}) {
+        auto changed = twoStage; changed["vdf"][field] = value;
+        SetGenesisUsers(changed);
+        Require(genesisRoot != twoStageRoot, "Election stage parameter is not bound to genesis");
+    }
+    SetGenesisUsers(configured);
+    Require(genesisRoot == newRoot && !GetGenesisConfig()["vdf"].contains("work_election_version"),
+        "Existing chain adopted two-stage defaults");
     SetGenesisUsers({{"base_fee", 0}, {"accounts", nlohmann::json::array()}});
 }
 

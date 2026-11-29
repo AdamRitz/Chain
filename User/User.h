@@ -53,6 +53,13 @@ nlohmann::json GetGenesisConfig() {
         settings["reveal_end_slot"]=vdf.revealEndSlot;
         settings["ticket_end_slot"]=vdf.ticketEndSlot;
         settings["proof_end_slot"]=vdf.proofEndSlot;
+        if (vdf.workElectionVersion!=1) {
+            settings["work_election_version"]=vdf.workElectionVersion;
+            settings["first_proof_end_slot"]=vdf.firstProofEndSlot;
+            settings["second_ticket_end_slot"]=vdf.secondTicketEndSlot;
+            settings["first_ticket_percent"]=vdf.firstTicketPercent;
+            settings["second_ticket_percent"]=vdf.secondTicketPercent;
+        }
         settings["bootstrap_producers"]=nlohmann::json::array();
         for (const auto& key:vdf.bootstrapProducers) settings["bootstrap_producers"].push_back(U32ToHex(key));
     }
@@ -74,7 +81,9 @@ void SetGenesisUsers(const nlohmann::json& config) {
                 name!="consecutive_blocks"&&name!="producer_timeout_slots"&&name!="work_election"&&
                 name!="work_proof_version"&&name!="work_iterations"&&name!="work_groups"&&name!="work_group_size"&&
                 name!="commit_start_slot"&&name!="commit_end_slot"&&name!="reveal_end_slot"&&
-                name!="ticket_end_slot"&&name!="proof_end_slot"&&name!="bootstrap_producers")
+                name!="ticket_end_slot"&&name!="proof_end_slot"&&name!="bootstrap_producers"&&
+                name!="work_election_version"&&name!="first_proof_end_slot"&&name!="second_ticket_end_slot"&&
+                name!="first_ticket_percent"&&name!="second_ticket_percent")
                 throw invalid_argument("Unknown genesis vdf parameter: "+name);
         }
         vdf.enabled=settings.value("enabled",true);
@@ -104,6 +113,15 @@ void SetGenesisUsers(const nlohmann::json& config) {
         if (settings.contains("reveal_end_slot")) vdf.revealEndSlot=ReadUserNumber(settings.at("reveal_end_slot"));
         if (settings.contains("ticket_end_slot")) vdf.ticketEndSlot=ReadUserNumber(settings.at("ticket_end_slot"));
         if (settings.contains("proof_end_slot")) vdf.proofEndSlot=ReadUserNumber(settings.at("proof_end_slot"));
+        if (settings.contains("work_election_version")) vdf.workElectionVersion=ReadUserNumber(settings.at("work_election_version"));
+        if (settings.contains("first_proof_end_slot")) vdf.firstProofEndSlot=ReadUserNumber(settings.at("first_proof_end_slot"));
+        if (settings.contains("second_ticket_end_slot")) vdf.secondTicketEndSlot=ReadUserNumber(settings.at("second_ticket_end_slot"));
+        if (settings.contains("first_ticket_percent")) vdf.firstTicketPercent=ReadUserNumber(settings.at("first_ticket_percent"));
+        if (settings.contains("second_ticket_percent")) vdf.secondTicketPercent=ReadUserNumber(settings.at("second_ticket_percent"));
+        if (vdf.workElectionVersion!=2&&(settings.contains("first_proof_end_slot")||
+            settings.contains("second_ticket_end_slot")||settings.contains("first_ticket_percent")||
+            settings.contains("second_ticket_percent")))
+            throw invalid_argument("Two-stage election parameters require work_election_version 2");
         if (settings.contains("bootstrap_producers")) {
             const auto& keys=settings.at("bootstrap_producers");
             if (!keys.is_array()||keys.empty()||keys.size()>5) throw invalid_argument("bootstrap_producers requires 1..5 public keys");
@@ -112,7 +130,9 @@ void SetGenesisUsers(const nlohmann::json& config) {
         if (!vdf.workElection) for (const auto& [name,value]:settings.items()) {
             if ((name.starts_with("work_")&&name!="work_election")||name=="bootstrap_producers"||
                 name=="commit_start_slot"||name=="commit_end_slot"||name=="reveal_end_slot"||
-                name=="ticket_end_slot"||name=="proof_end_slot") throw invalid_argument("Work parameters require work_election");
+                name=="ticket_end_slot"||name=="proof_end_slot"||name=="first_proof_end_slot"||
+                name=="second_ticket_end_slot"||name=="first_ticket_percent"||name=="second_ticket_percent")
+                throw invalid_argument("Work parameters require work_election");
         }
         if (settings.contains("producers")&&ReadUserNumber(settings.at("producers"))!=5) throw invalid_argument("VDF consensus selects at most five producers");
         chain::vdf_consensus::ValidateConfig(vdf);

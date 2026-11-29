@@ -55,13 +55,28 @@ def Ticket(data):
 
 
 def Delta(data):
-    Require(len(data) >= 5 and data[0] == 1, 'Work delta version')
+    Require(len(data) >= 5 and data[0] in (1, 2), 'Work delta version')
+    version = data[0]
     commits, reveals, tickets, final = data[1:5]
     # Historical blocks can contain ten tickets; Audit checks the new producer policy.
     Require(commits <= 5 and reveals <= 5 and tickets <= 10 and final <= 1, 'Work delta counts')
-    offset, records = 5, []
-    for kind, count in (('commit', commits), ('reveal', reveals), ('ticket', tickets)):
+    offset, records, announcements = 5, [], []
+    announced_count = 0
+    if version == 2:
+        Require(len(data) >= 9, 'Work announcement count available')
+        announced_count, = struct.unpack_from('<I', data, offset)
+        Require(announced_count <= 2048, 'Work announcement limit')
+        offset += 4
+    for kind, count in (('commit', commits), ('reveal', reveals), ('announcement', announced_count), ('ticket', tickets)):
         for _ in range(count):
+            if kind == 'announcement':
+                Require(offset + 128 <= len(data), 'Complete signed Work announcement')
+                public, digest, signature = data[offset:offset + 32], data[offset + 32:offset + 64], data[offset + 64:offset + 128]
+                # Announcement signatures include the round context. The node's
+                # consensus verifier checks them using its parent block state.
+                announcements.append({'public_key': public.hex(), 'ticket_hash': digest.hex(), 'signature': signature.hex()})
+                offset += 128
+                continue
             Require(offset + 4 <= len(data), 'Work record length available')
             length, = struct.unpack_from('<I', data, offset)
             offset += 4
@@ -74,7 +89,8 @@ def Delta(data):
                 Require(len(record) == 206, 'Beacon record exact length')
                 domain = b'Chain/WorkElection/' + (b'CommitSignature/v1' if kind == 'commit' else b'RevealSignature/v1')
                 VerifyKey(record[78:110]).verify(Hash(domain + record[:-64]), record[-64:])
-    result = {'commits': commits, 'reveals': reveals, 'tickets': records, 'finalization': None}
+    result = {'version': version, 'commits': commits, 'reveals': reveals, 'announcements': announcements,
+              'tickets': records, 'finalization': None}
     if final:
         Require(offset + 34 <= len(data), 'Complete finalization header')
         seed = data[offset:offset + 32].hex()
@@ -130,7 +146,7 @@ class WorkCase(Case):
                        'iterations': 4096, 'slot_ms': 200,
                        'start_time_ms': (int(time.time() * 1000) // 200 + 15) * 200,
                        'fallback_slots': 20, 'future_slots': 2, 'producers': 5,
-                       'work_election': True, 'work_iterations': 4096, 'work_groups': 4,
+                       'work_election': True, 'work_election_version': 1, 'work_iterations': 4096, 'work_groups': 4,
                        'work_group_size': 1, 'commit_start_slot': 2, 'commit_end_slot': 5,
                        'reveal_end_slot': 8, 'ticket_end_slot': 20, 'proof_end_slot': 26}
         if proof_version == 2:

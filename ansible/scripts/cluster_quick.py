@@ -215,10 +215,13 @@ def Parser():
     parser.add_argument('--work-snapshot', type=Path, help='Reuse a prepared empty ledger, original genesis/identities and Work proofs')
     parser.add_argument('--work-iterations', type=int, default=3000000)
     parser.add_argument('--work-groups', type=int, default=4)
-    parser.add_argument('--work-group-size', type=int, default=8)
+    parser.add_argument('--work-group-size', type=int, default=16)
     parser.add_argument('--work-proof-version', type=int, choices=(1, 2), default=2,
                         help='New Work chain: 1 independent proofs, 2 aggregate proofs of work-group-size rounds')
-    parser.add_argument('--consensus-timeout', type=float, help='Wait for Work history once; default 1800 seconds for Work')
+    parser.add_argument('--work-election-version', type=int, choices=(1, 2), default=2,
+                        help='New Work chain: 1 single collection, 2 collect and verify at 5% then 15%')
+    parser.add_argument('--consensus-timeout', type=float,
+                        help='Wait for consensus; new Work chains derive the default from required history, within 1800..2400 seconds')
     parser.add_argument('--duration', type=float, default=300, help='Formal measurement seconds, excludes warmup and drain')
     parser.add_argument('--warmup', type=float, default=2)
     parser.add_argument('--drain-seconds', type=float, default=5)
@@ -330,7 +333,7 @@ def Execute(args, invoke=subprocess.run):
             identities, identity_files = WorkIdentities(plan, output)
             genesis = MakeGenesis(accounts, identities, int(time.time()*1000)//200*200,
                 work_iterations=args.work_iterations, work_groups=args.work_groups, work_group_size=args.work_group_size,
-                work_proof_version=args.work_proof_version)
+                work_proof_version=args.work_proof_version, work_election_version=args.work_election_version)
         else:
             genesis = RotationGenesis(accounts, consecutive_blocks=args.consecutive_blocks,
                 producer_timeout_slots=args.producer_timeout_slots, epoch_blocks=args.epoch_blocks)
@@ -338,6 +341,10 @@ def Execute(args, invoke=subprocess.run):
         settings = json.loads(args.node_settings.read_text(encoding='utf-8')) if args.node_settings else {}
         from cluster_benchmark import ValidateSettings
         ValidateSettings(settings)
+        samples = genesis['vdf']['work_groups']*genesis['vdf']['work_group_size'] if args.work_election else 0
+        startup = (32 if (snapshot['height']-1) % 160 == 0 else 64) if snapshot else ((samples+2)*32 if args.work_election else 64)
+        consensus_timeout = args.consensus_timeout or (
+            min(2400, max(1800, startup+120)) if args.work_election else args.readiness_timeout)
         variables.update(chain_run_id=Identifier(output.name), chain_result_dir=str(output),
                          chain_cluster_plan=str(output / 'plan.json'), chain_dataset=dataset['dataset'],
                          chain_dataset_sha256=dataset['dataset_sha256'], chain_genesis_file=str(genesis_path),
@@ -345,7 +352,7 @@ def Execute(args, invoke=subprocess.run):
                          chain_cluster_rates=rates if args.rates else [],
                          chain_cluster_identity_files=identity_files,
                          chain_cluster_snapshot=snapshot,
-                         chain_cluster_consensus_timeout=args.consensus_timeout or (1800 if args.work_election else args.readiness_timeout),
+                         chain_cluster_consensus_timeout=consensus_timeout,
                          chain_cluster_wallets=args.wallets, chain_cluster_duration=args.duration,
                          chain_cluster_warmup=args.warmup, chain_cluster_drain_seconds=args.drain_seconds,
                          chain_cluster_readiness_timeout=args.readiness_timeout,
@@ -360,8 +367,6 @@ def Execute(args, invoke=subprocess.run):
                          chain_cluster_early_stop_windows=args.early_stop_windows,
                          chain_cluster_max_backlog_growth=args.max_backlog_growth)
         Save(output / 'dataset.json', dataset)
-        samples = genesis['vdf']['work_groups']*genesis['vdf']['work_group_size'] if args.work_election else 0
-        startup = (32 if (snapshot['height']-1) % 160 == 0 else 64) if snapshot else ((samples+2)*32 if args.work_election else 64)
         Save(output / 'test-plan.json', {
             'nodes': len(plan['nodes']), 'rates': rates, 'measurement_seconds_per_rate': args.duration,
             'warmup_seconds_per_rate': args.warmup, 'drain_seconds_per_rate': args.drain_seconds,
@@ -370,6 +375,7 @@ def Execute(args, invoke=subprocess.run):
             'work_groups': genesis['vdf']['work_groups'] if args.work_election else None,
             'work_group_size': genesis['vdf']['work_group_size'] if args.work_election else None,
             'work_proof_version': genesis['vdf'].get('work_proof_version', 1) if args.work_election else None,
+            'work_election_version': genesis['vdf'].get('work_election_version', 1) if args.work_election else None,
             'minimum_work_startup_seconds': startup, 'restored_height': snapshot.get('height'),
             'minimum_free_bytes_per_node': 1024**3+count*1024 if args.work_election else None,
             'estimated_database_bytes_per_node': count*1024,

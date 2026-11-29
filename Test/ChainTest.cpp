@@ -235,6 +235,20 @@ int main(int argc,char* argv[]) {
         for (uint8_t type: {1,2,4,5,6,7,8,9,10,11,12,13,14}) Require(!VerifyMessageSize(type,UINT32_MAX),"oversize frame rejected");
         Require(!VerifyMessageSize(255,0),"unknown type");
         Require(!VerifyMessageSize(1,175)&&!VerifyMessageSize(10,177),"type-specific lengths");
+        {
+            auto& config=chain::vdf_consensus::config;
+            const auto saved=config;
+            config.workElection=true;config.workElectionVersion=1;
+            constexpr auto minimum=chain::work_election::kTicketHeaderBytes+crypto_sign_BYTES+chain::work_election::kWorkBytes;
+            constexpr auto maximum=chain::work_election::kMaxTicketBytes;
+            Require(VerifyMessageSize(62,minimum)&&VerifyMessageSize(62,maximum)&&
+                !VerifyMessageSize(62,minimum-1)&&!VerifyMessageSize(62,maximum+1),"legacy ticket frame bounds");
+            config.workElectionVersion=2;
+            Require(VerifyMessageSize(62,minimum+crypto_sign_BYTES)&&VerifyMessageSize(62,maximum+crypto_sign_BYTES)&&
+                !VerifyMessageSize(62,minimum+crypto_sign_BYTES-1)&&!VerifyMessageSize(62,maximum+crypto_sign_BYTES+1),
+                "ticket frame includes independent announcement signature");
+            config=saved;
+        }
         Require(FormatEndpoint("127.0.0.1",8089)!=FormatEndpoint("127.0.0.1",8090),"peer key includes port");
         RequireThrow([]{GenerateMessage(1,vector<uint8_t>(maxMessageSize+1));},"outbound bound");
         maxPendingVerify=6000;

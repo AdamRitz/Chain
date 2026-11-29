@@ -83,7 +83,7 @@ class WorkHistoryTests(unittest.TestCase):
             self.assertEqual(len(anchors['anchors']), 33)
 
     def test_history_height_follows_genesis_group_parameters(self):
-        for groups, size in ((3, 32), (4, 32), (1, 1), (4, 64)):
+        for groups, size in ((4, 16), (3, 32), (4, 32), (1, 1), (4, 64)):
             with self.subTest(groups=groups, size=size), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 prepared, _, _ = self.Prepare(root, proof_version=2, work_iterations=3_000_000,

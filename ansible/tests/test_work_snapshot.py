@@ -41,7 +41,7 @@ def Archive(path, files):
 
 
 class WorkSnapshotTests(unittest.TestCase):
-    def Fixture(self, root, height=None, proof_version=1, work_groups=4, work_group_size=8):
+    def Fixture(self, root, height=None, proof_version=1, work_groups=4, work_group_size=8, election_version=1):
         if height is None:
             height = 1 + (work_groups * work_group_size + 1) * 160
         keys, files, identities = [], {}, []
@@ -56,7 +56,8 @@ class WorkSnapshotTests(unittest.TestCase):
             identities.append({'id': name, 'public_key': public})
         accounts = {'base_fee': 0, 'accounts': [{'public_key': keys[0], 'balance': 1000}]}
         genesis = MakeGenesis(accounts, identities, 200, work_proof_version=proof_version,
-                              work_groups=work_groups, work_group_size=work_group_size)
+                              work_groups=work_groups, work_group_size=work_group_size,
+                              work_election_version=election_version)
         genesis['vdf']['start_time_ms'] = 1234000
         genesis_path = root/'genesis.json'
         genesis_path.write_text(json.dumps(genesis))
@@ -104,6 +105,16 @@ class WorkSnapshotTests(unittest.TestCase):
         output = root/'prepared'
         output.mkdir()
         return path, plan, accounts, output, record, keys
+
+    def test_two_stage_snapshot_preserves_its_genesis(self):
+        with Temporary() as temporary:
+            path, plan, accounts, output, source, _ = self.Fixture(
+                Path(temporary).resolve(), proof_version=2, work_group_size=16, election_version=2)
+            original = json.loads(Path(source['genesis']).read_text())
+            genesis, _, ready = snapshot.Prepare(path, plan, accounts, output)
+            self.assertEqual(genesis, original)
+            self.assertEqual(genesis['vdf']['work_election_version'], 2)
+            self.assertEqual((ready['work_groups'], ready['work_group_size'], ready['rounds']), (4, 16, 65))
 
     def test_v2_prepare_restore_keeps_fixed_groups_and_unfinished_outputs(self):
         with Temporary() as temporary:

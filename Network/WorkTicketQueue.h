@@ -16,9 +16,31 @@ inline constexpr std::size_t kCollectionCapacity = 2048;
 // Reserve enough raw-message budget for every identity at the largest legal
 // ticket size (v1 or v2). Storage is allocated only as tickets arrive; decoded
 // tickets and indexes use additional memory. The receive path shares this bound.
-static_assert(kCollectionCapacity <= std::numeric_limits<std::size_t>::max() / work_election::kMaxTicketBytes);
-inline constexpr std::size_t kCollectionByteLimit = kCollectionCapacity * work_election::kMaxTicketBytes;
+inline constexpr std::size_t kMaxTicketMessageBytes = work_election::kMaxTicketBytes + crypto_sign_BYTES;
+static_assert(kCollectionCapacity <= std::numeric_limits<std::size_t>::max() / kMaxTicketMessageBytes);
+inline constexpr std::size_t kCollectionByteLimit = kCollectionCapacity * kMaxTicketMessageBytes;
 inline constexpr std::size_t kSelectionSize = 5;
+
+inline std::vector<std::uint8_t> EncodeMessage(const Ticket& ticket,
+        const work_election::Signature* announcementSignature = nullptr) {
+    auto bytes = work_election::EncodeTicket(ticket);
+    if (announcementSignature)
+        bytes.insert(bytes.end(), announcementSignature->begin(), announcementSignature->end());
+    return bytes;
+}
+inline bool DecodeMessage(std::span<const std::uint8_t> bytes, bool signedAnnouncement,
+        Ticket& ticket, work_election::Signature& signature) {
+    if (bytes.size() > kMaxTicketMessageBytes) return false;
+    work_election::Signature decodedSignature{};
+    if (signedAnnouncement) {
+        if (bytes.size() < crypto_sign_BYTES) return false;
+        std::copy(bytes.end() - crypto_sign_BYTES, bytes.end(), decodedSignature.begin());
+        bytes = bytes.first(bytes.size() - crypto_sign_BYTES);
+    }
+    if (!work_election::DecodeTicket(bytes, ticket)) return false;
+    signature = decodedSignature;
+    return true;
+}
 
 inline bool TicketLess(const Ticket& left, const Ticket& right) {
     const auto a = work_election::DeriveScore(left.context, left.publicKey);
@@ -46,6 +68,9 @@ struct PendingTicket {
     Ticket record;
     std::vector<std::uint8_t> bytes;
     Digest hash{}, score{};
+    Digest announcementHash{};
+    work_election::Signature announcementSignature{};
+    std::uint8_t stage = 0;
     std::uint64_t source = 0;
 
     PendingTicket(Ticket ticket, std::vector<std::uint8_t> message,
@@ -104,6 +129,20 @@ public:
         std::sort(pending_.begin(), pending_.end(),
             [](const auto& a, const auto& b) { return Less(b, a); });
         closed_ = true;
+    }
+    // The second collection keeps identities already checked in the first one.
+    // Unprocessed records remain available and are sorted with new arrivals.
+    void Reopen() { closed_ = false; }
+    template<class Predicate> std::optional<PendingTicket> TakeBestIf(Predicate predicate) {
+        if (!closed_) return std::nullopt;
+        for (std::size_t i = pending_.size(); i != 0; --i) {
+            if (!predicate(pending_[i - 1])) continue;
+            PendingTicket result = std::move(pending_[i - 1]);
+            pending_.erase(pending_.begin() + (i - 1));
+            bytes_ -= result.bytes.size();
+            return result;
+        }
+        return std::nullopt;
     }
     std::optional<PendingTicket> TakeBest() {
         if (!closed_ || pending_.empty()) return std::nullopt;

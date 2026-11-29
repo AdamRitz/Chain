@@ -1,6 +1,7 @@
 #include "../Consensus/WorkRules.h"
 
 #include <iostream>
+#include <tuple>
 
 namespace {
 namespace rules = chain::work_consensus;
@@ -37,6 +38,133 @@ struct Fixture {
 };
 
 const election::AnchorLookup noHistory = [](std::uint64_t, election::Digest&) { return false; };
+
+legacy::Config TwoStageConfig(const Fixture& f) {
+    auto config = f.config;
+    config.workElectionVersion = 2;
+    config.workProofVersion = 2;
+    config.workGroupSize = 16;
+    config.commitStartSlot = 40;
+    config.commitEndSlot = 50;
+    config.revealEndSlot = 60;
+    config.ticketEndSlot = 80;
+    return config;
+}
+
+void TestTwoStageCollection(const Fixture& f) {
+    const auto config = TwoStageConfig(f);
+    const auto encoded = legacy::EncodeConfig(config);
+    Require(encoded.size() == legacy::EncodeConfig(f.config).size() + 40 &&
+        legacy::detail::Read64(encoded.data()) == 5, "Two-stage genesis is not version five");
+    const auto extension = 176 + config.bootstrapProducers.size() * 32;
+    Require(legacy::detail::Read64(encoded.data() + extension) == 2 &&
+        legacy::detail::Read64(encoded.data() + extension + 8) == 100 &&
+        legacy::detail::Read64(encoded.data() + extension + 16) == 120 &&
+        legacy::detail::Read64(encoded.data() + extension + 24) == 5 &&
+        legacy::detail::Read64(encoded.data() + extension + 32) == 15,
+        "Two-stage parameters were not committed to genesis");
+    for (std::size_t field = 0; field < 4; ++field) {
+        auto changed = config;
+        if (field == 0) ++changed.firstProofEndSlot;
+        if (field == 1) ++changed.secondTicketEndSlot;
+        if (field == 2) ++changed.firstTicketPercent;
+        if (field == 3) ++changed.secondTicketPercent;
+        Require(legacy::EncodeConfig(changed) != encoded, "Changed two-stage parameter did not change genesis");
+    }
+    auto invalid = config; invalid.firstProofEndSlot = invalid.ticketEndSlot;
+    Reject([&] { legacy::ValidateConfig(invalid); }, "Zero first verification duration accepted");
+    invalid = config; invalid.secondTicketEndSlot = invalid.proofEndSlot;
+    Reject([&] { legacy::ValidateConfig(invalid); }, "Zero second verification duration accepted");
+    invalid = config; invalid.secondTicketPercent = invalid.firstTicketPercent;
+    Reject([&] { legacy::ValidateConfig(invalid); }, "Nonexpanding score range accepted");
+
+    auto state = rules::ForSlot(f.Initial(65), 1060, config);
+    for (const auto& [offset, collection, verification] :
+        std::vector<std::tuple<std::uint64_t, std::uint8_t, std::uint8_t>>{
+            {59, 0, 0}, {60, 1, 0}, {79, 1, 0}, {80, 0, 1}, {99, 0, 1},
+            {100, 2, 0}, {119, 2, 0}, {120, 0, 2}, {139, 0, 2}, {140, 0, 0}}) {
+        Require(rules::CollectionStage(state, 1000 + offset, config) == collection &&
+            rules::VerificationStage(state, 1000 + offset, config) == verification,
+            "Two-stage collection or verification boundary changed");
+    }
+    const auto context = rules::TicketContextFor(state, config);
+    election::PublicKey first{}, second{};
+    election::SecretKey firstKey{}, secondKey{};
+    for (std::uint32_t i = 1; i < 100000 && (first == election::PublicKey{} || second == election::PublicKey{}); ++i) {
+        std::array<std::uint8_t, crypto_sign_SEEDBYTES> seed{}; legacy::detail::Write32(seed.data(), i);
+        election::PublicKey key{}; election::SecretKey secret{};
+        Require(crypto_sign_seed_keypair(key.data(), secret.data(), seed.data()) == 0, "Score test key generation failed");
+        Require(rules::ScoreAllowed(context, key, 100) && !rules::ScoreAllowed(context, key, 0),
+            "Score percentage endpoints changed");
+        if (rules::ScoreAllowed(context, key, 5)) { first = key; firstKey = secret; }
+        else if (rules::ScoreAllowed(context, key, 15)) { second = key; secondKey = secret; }
+    }
+    Require(first != election::PublicKey{} && second != election::PublicKey{}, "Test score ranges could not be populated");
+    rules::Delta announce; announce.version = 2;
+    election::Digest ticketHash{}; ticketHash[0] = 7;
+    announce.announcements.push_back({first, ticketHash});
+    auto signingHash = rules::AnnouncementSigningHash(context, announce.announcements[0]);
+    Require(crypto_sign_detached(announce.announcements[0].signature.data(), nullptr,
+        signingHash.data(), signingHash.size(), firstKey.data()) == 0, "First announcement signing failed");
+    Require(rules::VerifyAnnouncement(context, announce.announcements[0]), "Valid announcement signature rejected");
+    auto laterContext = context; ++laterContext.targetEpoch;
+    Require(!rules::VerifyAnnouncement(laterContext, announce.announcements[0]), "Announcement replayed into a later election");
+    auto otherContext = context; otherContext.randomSeed[0] ^= 1;
+    Require(!rules::VerifyAnnouncement(otherContext, announce.announcements[0]), "Announcement replayed with another random seed");
+    otherContext = context; otherContext.chainId[0] ^= 1;
+    Require(!rules::VerifyAnnouncement(otherContext, announce.announcements[0]), "Announcement replayed into another chain");
+    auto forged = announce; forged.announcements[0].ticketHash[0] ^= 1;
+    Reject([&] { (void)rules::ValidateDelta(state, forged, 1060, noHistory, config); }, "Announcement with replaced signed hash accepted");
+    forged = announce; forged.announcements[0].signature[0] ^= 1;
+    Reject([&] { (void)rules::ValidateDelta(state, forged, 1060, noHistory, config); }, "Forged announcement signature accepted");
+    auto collected = rules::ValidateDelta(state, announce, 1060, noHistory, config);
+    Require(rules::AnnouncementCount(collected) == 1 && !rules::FindAnnouncement(state, first) &&
+        rules::FindAnnouncement(collected, first)->stage == 1, "Collection modified its parent snapshot");
+    rules::Delta empty; empty.version = 2;
+    const auto unchanged = rules::ValidateDelta(collected, empty, 1061, noHistory, config);
+    Require(unchanged.announcements == collected.announcements, "Empty block copied all announcements");
+    Reject([&] { (void)rules::ValidateDelta(collected, announce, 1061, noHistory, config); }, "Duplicate announcement accepted");
+    Reject([&] { (void)rules::ValidateDelta(state, announce, 1080, noHistory, config); }, "Late first-stage announcement accepted");
+    announce.announcements[0].publicKey = second;
+    signingHash = rules::AnnouncementSigningHash(context, announce.announcements[0]);
+    Require(crypto_sign_detached(announce.announcements[0].signature.data(), nullptr,
+        signingHash.data(), signingHash.size(), secondKey.data()) == 0, "Second announcement signing failed");
+    Reject([&] { (void)rules::ValidateDelta(state, announce, 1060, noHistory, config); }, "First stage accepted score above five percent");
+    const auto secondCollected = rules::ValidateDelta(collected, announce, 1100, noHistory, config);
+    Require(rules::AnnouncementCount(secondCollected) == 2 && rules::FindAnnouncement(secondCollected, second)->stage == 2,
+        "Second stage discarded first-stage announcements");
+    Require(rules::AnnouncementCount(collected) == 1, "Second collection changed its parent snapshot");
+    rules::Delta decoded;
+    Require(rules::DecodeDelta(rules::EncodeDelta(announce), decoded) && decoded == announce,
+        "Two-stage announcement codec failed");
+    Require(!rules::VerifyDeltaProofs({}, config) && rules::VerifyDeltaProofs(empty, config),
+        "Delta version is not bound to election version");
+    Reject([&] { (void)rules::ValidateDelta(state, {}, 1060, noHistory, config); }, "Legacy delta entered two-stage chain");
+
+    auto partial = state;
+    for (std::size_t i = 0; i < 4; ++i) {
+        election::Ticket ticket; ticket.publicKey = f.config.bootstrapProducers[i];
+        partial.pool.push_back(std::make_shared<const election::Ticket>(ticket));
+    }
+    Require(!rules::CanFinalize(partial, 1080, config) &&
+        rules::ExpectedFinalization(partial, 1140, config).nextCommittee == state.committee,
+        "Incomplete election replaced the five-member committee");
+    election::Ticket fifth; fifth.publicKey = f.config.bootstrapProducers[4];
+    partial.pool.push_back(std::make_shared<const election::Ticket>(fifth));
+    partial.firstStageComplete = true;
+    Require(!rules::CanFinalize(partial, 1080, config) && !rules::CanFinalize(partial, 1099, config) &&
+        rules::CanFinalize(partial, 1100, config), "First-stage election did not wait for its verification deadline");
+    rules::Delta final; final.version = 2; final.finalization = rules::ExpectedFinalization(partial, 1100, config);
+    const auto frozen = rules::ValidateDelta(partial, final, 1100, noHistory, config);
+    Require(frozen.frozen && !rules::CollectionStage(frozen, 1100, config), "Confirmed committee continued collecting tickets");
+    Require(!rules::CollectionStage(partial, 1100, config) && !rules::VerificationStage(partial, 1125, config),
+        "Completed first stage entered a second stage after skipped slots");
+    const auto skipped = rules::ValidateDelta(partial, final, 1125, noHistory, config);
+    Require(skipped.frozen, "First-stage result was lost when the next block skipped past the second collection");
+    partial.firstStageComplete = false;
+    Require(!rules::CanFinalize(partial, 1121, config) && rules::CanFinalize(partial, 1140, config),
+        "Five second-stage tickets finalized before the second verification deadline");
+}
 
 void TestConfigurationAndCodec(const Fixture& f) {
     auto old = f.config; old.workElection = false;
@@ -154,6 +282,54 @@ void TestBeaconAndFinalization(const Fixture& f) {
     Reject([&] { (void)rules::ValidateDelta(bootstrap, emptyWorkTicket, 1100, noHistory, f.config); }, "Identity without historical Work entered bootstrap election");
 }
 
+void TestTwoStageReplacement(const Fixture& f) {
+    auto config = TwoStageConfig(f);
+    config.workProofVersion = 1; config.workIterations = 4096;
+    config.firstTicketPercent = 99; config.secondTicketPercent = 100;
+    auto state = rules::ForSlot(f.Initial(2), 1060, config);
+    const auto context = rules::TicketContextFor(state, config);
+    election::Digest anchor{}; anchor[0] = 61;
+    const election::AnchorLookup history = [&](std::uint64_t round, election::Digest& output) {
+        if (round) return false;
+        output = anchor; return true;
+    };
+    std::vector<std::pair<election::Ticket, election::SecretKey>> candidates;
+    for (std::uint32_t i = 100; candidates.size() < 6 && i < 1000; ++i) {
+        std::array<std::uint8_t, crypto_sign_SEEDBYTES> seed{}; legacy::detail::Write32(seed.data(), i);
+        election::PublicKey publicKey{}; election::SecretKey secretKey{};
+        Require(crypto_sign_seed_keypair(publicKey.data(), secretKey.data(), seed.data()) == 0,
+            "Replacement fixture key generation failed");
+        if (!rules::ScoreAllowed(context, publicKey, config.firstTicketPercent)) continue;
+        const auto work = election::CreateWork(context.chainId, publicKey, 0, anchor, {}, context.iterations);
+        candidates.emplace_back(election::CreateTicket(context, secretKey,
+            [&](std::uint64_t round, election::Work& output) {
+                if (round) return false;
+                output = work; return true;
+            }), secretKey);
+    }
+    Require(candidates.size() == 6, "Replacement fixture could not fill score range");
+    std::sort(candidates.begin(), candidates.end(), [](const auto& a, const auto& b) { return rules::TicketLess(a.first, b.first); });
+    rules::Delta announcements; announcements.version = 2;
+    for (const auto& [ticket, key] : candidates) announcements.announcements.push_back(rules::MakeAnnouncement(ticket, key));
+    state = rules::ValidateDelta(state, announcements, 1060, history, config);
+    rules::Delta selected; selected.version = 2;
+    for (std::size_t i = 1; i < candidates.size(); ++i) selected.tickets.push_back(candidates[i].first);
+    state = rules::ValidateDelta(state, selected, 1080, history, config);
+    Require(state.pool.size() == 5 && state.firstStageComplete && !state.frozen,
+        "First five tickets froze election before verification ended");
+    rules::Delta better; better.version = 2; better.tickets.push_back(candidates.front().first);
+    state = rules::ValidateDelta(state, better, 1081, history, config);
+    Require(state.pool.size() == 5 && state.pool.front()->publicKey == candidates.front().first.publicKey &&
+        state.pool.back()->publicKey == candidates[4].first.publicKey,
+        "Smaller verified ticket did not replace the largest selected score");
+    rules::Delta worse; worse.version = 2; worse.tickets.push_back(candidates.back().first);
+    Reject([&] { (void)rules::ValidateDelta(state, worse, 1082, history, config); }, "Larger replacement displaced a smaller ticket");
+    rules::Delta final; final.version = 2; final.finalization = rules::ExpectedFinalization(state, 1100, config);
+    const auto frozen = rules::ValidateDelta(state, final, 1100, history, config);
+    Require(frozen.frozen && frozen.nextCommittee.front() == candidates.front().first.publicKey,
+        "Finalization did not retain the corrected first-stage selection");
+}
+
 void TestAggregateTicket(const Fixture& f) {
     auto config = f.config;
     config.workProofVersion = 2;
@@ -204,6 +380,34 @@ void TestAggregateTicket(const Fixture& f) {
     election::SignTicket(bad.tickets[0], f.keys[0]);
     Require(!rules::VerifyDeltaProofs(bad, config), "Forged aggregate proof entered block preparation");
     Require(!rules::VerifyDeltaProofs(delta, f.config), "Aggregate proof entered a legacy Work chain");
+
+    auto twoStage = TwoStageConfig(f);
+    twoStage.workIterations = config.workIterations;
+    twoStage.workGroupSize = config.workGroupSize;
+    // Permit every score in stage two to reuse this fixed, valid VDF fixture.
+    twoStage.firstTicketPercent = 99; twoStage.secondTicketPercent = 100;
+    auto collecting = rules::ForSlot(f.Initial(9), 1100, twoStage);
+    auto twoStageDelta = delta; twoStageDelta.version = 2;
+    rules::Delta announcement; announcement.version = 2;
+    announcement.announcements.push_back(rules::MakeAnnouncement(delta.tickets[0], f.keys[0]));
+    collecting = rules::ValidateDelta(collecting, announcement, 1100, history, twoStage);
+    Reject([&] { (void)rules::ValidateDelta(collecting, twoStageDelta, 1119, history, twoStage); },
+        "Full proof entered the second collection stage");
+    const auto secondAccepted = rules::ValidateDelta(collecting, twoStageDelta, 1120, history, twoStage);
+    Require(secondAccepted.pool.size() == 1, "Announced ticket did not enter second verification");
+    Require(rules::ExpectedFinalization(secondAccepted, 1140, twoStage).nextCommittee == twoStage.bootstrapProducers,
+        "One valid ticket replaced the full existing committee");
+    auto missing = rules::ForSlot(f.Initial(9), 1120, twoStage);
+    Reject([&] { (void)rules::ValidateDelta(missing, twoStageDelta, 1120, history, twoStage); },
+        "Unannounced ticket entered verification");
+    auto wrongHash = announcement; wrongHash.announcements[0].ticketHash[0] ^= 1;
+    const auto changedDigest = rules::AnnouncementSigningHash(delta.tickets[0].context, wrongHash.announcements[0]);
+    Require(crypto_sign_detached(wrongHash.announcements[0].signature.data(), nullptr,
+        changedDigest.data(), changedDigest.size(), f.keys[0].data()) == 0,
+        "Different ticket hash signing failed");
+    missing = rules::ValidateDelta(missing, wrongHash, 1100, history, twoStage);
+    Reject([&] { (void)rules::ValidateDelta(missing, twoStageDelta, 1120, history, twoStage); },
+        "Ticket changed after collection cutoff");
 }
 
 void TestScheduling(const Fixture& f) {
@@ -253,7 +457,9 @@ int main() {
         Require(sodium_init() >= 0, "Sodium initialization failed");
         const Fixture fixture;
         TestConfigurationAndCodec(fixture);
+        TestTwoStageCollection(fixture);
         TestBeaconAndFinalization(fixture);
+        TestTwoStageReplacement(fixture);
         TestAggregateTicket(fixture);
         TestScheduling(fixture);
         std::cout << "Work rules tests passed\n";

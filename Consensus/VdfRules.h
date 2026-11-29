@@ -33,6 +33,7 @@ struct Config {
     std::uint64_t consecutiveBlocks = 0;
     std::uint64_t producerTimeoutSlots = 8;
     bool workElection = false;
+    std::uint64_t workElectionVersion = 1;
     std::uint64_t workProofVersion = 1;
     std::uint64_t workIterations = 65536;
     std::uint64_t workGroups = 4;
@@ -42,6 +43,10 @@ struct Config {
     std::uint64_t revealEndSlot = 100;
     std::uint64_t ticketEndSlot = 120;
     std::uint64_t proofEndSlot = 140;
+    std::uint64_t firstProofEndSlot = 100;
+    std::uint64_t secondTicketEndSlot = 120;
+    std::uint64_t firstTicketPercent = 5;
+    std::uint64_t secondTicketPercent = 15;
     std::vector<PublicKey> bootstrapProducers;
 
     bool operator==(const Config&) const = default;
@@ -100,6 +105,7 @@ inline void ValidateConfig(const Config& value) {
     }
     if (value.workElection) {
         if (!value.enabled || !value.producerRotation || !value.consecutiveBlocks ||
+            (value.workElectionVersion != 1 && value.workElectionVersion != 2) ||
             (value.workProofVersion != 1 && value.workProofVersion != 2) ||
             value.workIterations < vdf_election::kMinIterations || value.workIterations > vdf::kMaxIterations ||
             !value.workGroups || value.workGroups > 32 || !value.workGroupSize || value.workGroupSize > 64 ||
@@ -109,6 +115,13 @@ inline void ValidateConfig(const Config& value) {
             value.revealEndSlot >= value.ticketEndSlot || value.ticketEndSlot >= value.proofEndSlot ||
             value.proofEndSlot >= value.epochBlocks)
             throw std::invalid_argument("Invalid Work election configuration");
+        if (value.workElectionVersion == 2 &&
+            (value.ticketEndSlot >= value.firstProofEndSlot ||
+                value.firstProofEndSlot >= value.secondTicketEndSlot ||
+                value.secondTicketEndSlot >= value.proofEndSlot ||
+                !value.firstTicketPercent || value.firstTicketPercent >= value.secondTicketPercent ||
+                value.secondTicketPercent > 100))
+            throw std::invalid_argument("Invalid two-stage Work election configuration");
         for (std::size_t i = 0; i < value.bootstrapProducers.size(); ++i) {
             if (value.bootstrapProducers[i] == PublicKey{} ||
                 std::find(value.bootstrapProducers.begin(), value.bootstrapProducers.begin() + i,
@@ -148,9 +161,10 @@ inline constexpr std::size_t kProofCacheLimit = 4096;
     // Keep the original 72 bytes exactly for every existing VDF genesis.
     // Consecutive production uses version 3; legacy bytes stay identical.
     const bool turns = value.consecutiveBlocks != 0;
-    std::vector<std::uint8_t> bytes(value.workElection ? 176 + value.bootstrapProducers.size() * 32 :
+    const bool twoStage = value.workElection && value.workElectionVersion == 2;
+    std::vector<std::uint8_t> bytes(value.workElection ? 176 + value.bootstrapProducers.size() * 32 + (twoStage ? 40 : 0) :
         (turns ? 96 : (value.producerRotation ? 80 : 72)), 0);
-    const std::array<std::uint64_t, 9> fields{value.workElection ? 4ULL : (turns ? 3ULL : (value.producerRotation ? 2ULL : kVersion)), value.enabled ? 1ULL : 0ULL,
+    const std::array<std::uint64_t, 9> fields{value.workElection ? (twoStage ? 5ULL : 4ULL) : (turns ? 3ULL : (value.producerRotation ? 2ULL : kVersion)), value.enabled ? 1ULL : 0ULL,
         value.epochBlocks, value.iterations, value.slotMs, value.fallbackSlots, value.futureSlots,
         kMaxCandidates, value.startTimeMs};
     for (std::size_t i = 0; i < fields.size(); ++i) detail::Write64(bytes.data() + i * 8, fields[i]);
@@ -166,6 +180,13 @@ inline constexpr std::size_t kProofCacheLimit = 4096;
         for (std::size_t i = 0; i < workFields.size(); ++i) detail::Write64(bytes.data() + 96 + i * 8, workFields[i]);
         for (std::size_t i = 0; i < value.bootstrapProducers.size(); ++i)
             std::copy(value.bootstrapProducers[i].begin(), value.bootstrapProducers[i].end(), bytes.begin() + 176 + i * 32);
+        if (twoStage) {
+            const std::array<std::uint64_t, 5> stageFields{value.workElectionVersion,
+                value.firstProofEndSlot, value.secondTicketEndSlot, value.firstTicketPercent, value.secondTicketPercent};
+            const auto offset = 176 + value.bootstrapProducers.size() * 32;
+            for (std::size_t i = 0; i < stageFields.size(); ++i)
+                detail::Write64(bytes.data() + offset + i * 8, stageFields[i]);
+        }
     }
     return bytes;
 }

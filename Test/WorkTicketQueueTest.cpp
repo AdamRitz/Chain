@@ -150,6 +150,59 @@ void TestContextAndDrain() {
     Require(pending.Push(Pending(1, 0)), "Drain retained previous identities");
 }
 
+void TestSecondCollection() {
+    queue::TicketQueue pending;
+    const auto context = Ticket(0).context;
+    pending.Reset(context);
+    auto first = Pending(1, 1, 4); first.stage = 1; first.announcementHash[0] = 11;
+    auto unannounced = Pending(2, 2, 5); unannounced.stage = 1;
+    Require(pending.Push(std::move(first)) && pending.Push(std::move(unannounced)), "First stage collection failed");
+    pending.Close();
+    auto selected = pending.TakeBestIf([](const auto& item) { return item.announcementHash[0] != 0; });
+    Require(selected && selected->source == 1 && selected->stage == 1,
+            "Verification did not select a recorded first-stage hash");
+    Require(!pending.TakeBestIf([](const auto& item) { return item.announcementHash[0] != 0; }) &&
+            pending.Size() == 1 && pending.Bytes() == 5, "Unannounced first-stage ticket was consumed");
+    pending.Reopen();
+    Require(!pending.Closed() && pending.Matches(context), "Second collection changed the election context");
+    Require(!pending.Push(Pending(1, 0)) && !pending.Push(Pending(2, 0)),
+            "Second collection forgot checked or retained identities");
+    auto second = Pending(3, 0, 6); second.stage = 2;
+    Require(pending.Push(std::move(second)), "Second stage rejected a new identity");
+    Require(!pending.TakeBest(), "Verification ran before second collection closed");
+    pending.Close();
+    auto best = pending.TakeBestIf([](const auto&) { return true; });
+    Require(best && best->source == 3 && best->stage == 2, "Second stage did not sort new and retained tickets");
+    Require(pending.TakeBest()->source == 2 && pending.Bytes() == 0,
+            "Retained first-stage ticket unavailable in second verification");
+    pending.Reopen();
+    Require(!pending.Push(Pending(3, 0)), "Reopening caused duplicate verification");
+    pending.Reset(context);
+    Require(pending.Push(Pending(1, 0)), "Branch reset retained old selection identities");
+}
+
+void TestMessageEnvelope() {
+    auto ticket = Ticket(7);
+    ticket.works.emplace_back();
+    election::Signature announcement{}; announcement.fill(29);
+    const auto legacy = queue::EncodeMessage(ticket);
+    const auto signedMessage = queue::EncodeMessage(ticket, &announcement);
+    Require(signedMessage.size() == legacy.size() + crypto_sign_BYTES &&
+            std::equal(legacy.begin(), legacy.end(), signedMessage.begin()), "Announcement envelope altered the ticket");
+    election::Ticket decoded;
+    election::Signature signature{};
+    Require(queue::DecodeMessage(legacy, false, decoded, signature) && decoded == ticket && signature == election::Signature{},
+            "Legacy ticket message changed");
+    Require(queue::DecodeMessage(signedMessage, true, decoded, signature) && decoded == ticket && signature == announcement,
+            "New message lost the independent announcement signature");
+    Require(!queue::DecodeMessage(legacy, true, decoded, signature), "New election accepted a missing announcement signature");
+    Require(!queue::DecodeMessage(signedMessage, false, decoded, signature), "Legacy election accepted an extra signature");
+    auto truncated = signedMessage; truncated.pop_back();
+    Require(!queue::DecodeMessage(truncated, true, decoded, signature), "Truncated announcement envelope accepted");
+    auto extra = signedMessage; extra.push_back(0);
+    Require(!queue::DecodeMessage(extra, true, decoded, signature), "Extra announcement byte accepted");
+}
+
 void TestCapacity() {
     queue::TicketQueue pending(2, 8);
     pending.Reset(Ticket(0).context);
@@ -170,10 +223,10 @@ void TestCapacity() {
     queue::TicketQueue defaults;
     defaults.Reset(Ticket(0).context);
     for (std::uint32_t i = 0; i < queue::kCollectionCapacity; ++i)
-        Require(defaults.Push(Pending(i, 0, election::kMaxTicketBytes)),
+        Require(defaults.Push(Pending(i, 0, queue::kMaxTicketMessageBytes)),
                 "Default byte budget rejected the maximum number of largest legal tickets");
     Require(defaults.Size() == queue::kCollectionCapacity && defaults.Bytes() == queue::kCollectionByteLimit &&
-            defaults.Bytes() == queue::kCollectionCapacity * election::kMaxTicketBytes,
+            defaults.Bytes() == queue::kCollectionCapacity * queue::kMaxTicketMessageBytes,
             "Default capacity and byte limit disagree");
     Require(!defaults.Push(Pending(queue::kCollectionCapacity, 0, 0)), "Default queue exceeded identity limit");
     defaults.Reset(Ticket(0).context);
@@ -187,7 +240,7 @@ void TestCapacity() {
             if (std::size_t(groups) * size > election::kMaxWorks) continue;
             const auto ticketBytes = election::kTicketHeaderBytes + groups * election::GroupBytes(size) + crypto_sign_BYTES;
             Require(ticketBytes <= election::kMaxTicketBytes &&
-                    queue::kCollectionCapacity * ticketBytes <= queue::kCollectionByteLimit,
+                    queue::kCollectionCapacity * (ticketBytes + crypto_sign_BYTES) <= queue::kCollectionByteLimit,
                     "Legal aggregate parameters exceed the collection budget");
         }
 }
@@ -221,7 +274,7 @@ int main() {
     try {
         Require(sodium_init() >= 0, "libsodium initialization failed");
         TestOrdering(); TestThousandCandidates(); TestInvalidCandidates();
-        TestContextAndDrain(); TestCapacity(); TestVerifiedThreshold();
+        TestContextAndDrain(); TestSecondCollection(); TestMessageEnvelope(); TestCapacity(); TestVerifiedThreshold();
         std::cout << "Work ticket queue checks passed\n";
         return 0;
     } catch (const std::exception& error) {

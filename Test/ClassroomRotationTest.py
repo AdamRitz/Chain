@@ -56,7 +56,10 @@ def Main(args):
             assert actual[key] == expected[key], (key, actual, expected)
         assert actual['producer_limit'] == 5
         if expected.get('work_election'):
-            for key in ['work_election', 'work_proof_version', 'work_iterations', 'work_groups', 'work_group_size']:
+            for key in ['work_election', 'work_election_version', 'work_proof_version', 'work_iterations',
+                        'work_groups', 'work_group_size', 'commit_start_slot', 'commit_end_slot', 'reveal_end_slot',
+                        'ticket_end_slot', 'first_proof_end_slot', 'second_ticket_end_slot', 'proof_end_slot',
+                        'first_ticket_percent', 'second_ticket_percent']:
                 assert actual[key] == expected[key], (key, actual, expected)
 
     def WaitFor(app, predicate, timeout):
@@ -77,9 +80,11 @@ def Main(args):
                              iterations=65536, slot_ms=200, start_time_ms=config['start_time_ms'],
                              fallback_slots=20, future_slots=1, producers=5,
                              consecutive_blocks=32, producer_timeout_slots=2,
-                             work_election=True, work_proof_version=2, work_iterations=3000000, work_groups=4, work_group_size=8,
-                             commit_start_slot=80, commit_end_slot=90, reveal_end_slot=100,
-                             ticket_end_slot=120, proof_end_slot=140,
+                             work_election=True, work_election_version=2, work_proof_version=2,
+                             work_iterations=3000000, work_groups=4, work_group_size=16,
+                             commit_start_slot=40, commit_end_slot=50, reveal_end_slot=60,
+                             ticket_end_slot=80, first_proof_end_slot=100, second_ticket_end_slot=120,
+                             proof_end_slot=140, first_ticket_percent=5, second_ticket_percent=15,
                              bootstrap_producers=config['bootstrap_producers'])
         assert len(config['bootstrap_producers']) == 1
         assert len(bytes.fromhex(config['bootstrap_producers'][0])) == 32

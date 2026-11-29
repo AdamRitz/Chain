@@ -134,8 +134,15 @@ bool SameState(const rules::State& a, const rules::State& b) {
     if (a.chainId != b.chainId || a.epoch != b.epoch || a.startSlot != b.startSlot || a.lastSlot != b.lastSlot ||
         a.anchor != b.anchor || a.committee != b.committee || a.commits != b.commits || a.reveals != b.reveals ||
         a.seed != b.seed || a.missingMask != b.missingMask || a.seedReady != b.seedReady || a.nextCommittee != b.nextCommittee ||
-        a.frozen != b.frozen || a.turn != b.turn || a.blocksProduced != b.blocksProduced ||
-        a.disqualifiedMask != b.disqualifiedMask || a.pool.size() != b.pool.size()) return false;
+        a.frozen != b.frozen || a.firstStageComplete != b.firstStageComplete ||
+        a.turn != b.turn || a.blocksProduced != b.blocksProduced ||
+        a.disqualifiedMask != b.disqualifiedMask || a.pool.size() != b.pool.size() ||
+        rules::AnnouncementCount(a) != rules::AnnouncementCount(b)) return false;
+    if (a.announcements) for (const auto& [key, record] : *a.announcements) {
+        const auto* other = rules::FindAnnouncement(b, key);
+        if (!other || record.ticketHash != other->ticketHash || record.signature != other->signature || record.stage != other->stage)
+            return false;
+    }
     for (std::size_t i = 0; i < a.pool.size(); ++i) if (*a.pool[i] != *b.pool[i]) return false;
     return true;
 }
@@ -190,7 +197,8 @@ struct Branch {
         return value;
     }
 
-    const ForkEntry& Add(const std::vector<election::Ticket>& tickets = {}) {
+    const ForkEntry& Add(const std::vector<election::Ticket>& tickets = {},
+        const std::vector<rules::Announcement>& announcements = {}) {
         const auto height = hashes.rbegin()->first + 1;
         const auto slot = legacy::StartSlot() + blocks.size();
         const auto parent = hashes.rbegin()->second;
@@ -201,7 +209,9 @@ struct Branch {
         const auto offset = rules::Offset(state, slot);
         const auto beacon = rules::BeaconContextFor(state);
         rules::Delta delta;
+        delta.version = static_cast<std::uint8_t>(legacy::config.workElectionVersion);
         delta.tickets = tickets;
+        delta.announcements = announcements;
         if (offset == legacy::config.commitStartSlot) {
             for (const auto& key : state.committee)
                 delta.commits.push_back(election::CreateCommit(beacon, WalletFor(key).private_key, Secret(key)));
@@ -210,7 +220,8 @@ struct Branch {
             for (const auto& key : state.committee)
                 delta.reveals.push_back(election::CreateReveal(beacon, WalletFor(key).private_key, Secret(key)));
         }
-        if (state.epoch == 2 && offset == legacy::config.revealEndSlot && tickets.empty()) {
+        if (legacy::config.workElectionVersion == 1 && state.epoch == 2 &&
+            offset == legacy::config.revealEndSlot && tickets.empty()) {
             const auto context = rules::TicketContextFor(state, legacy::config);
             Require(context.matureRounds == 1, "Test maturity assumption changed");
             const auto& wallet = wallets->at(elected);
@@ -221,7 +232,7 @@ struct Branch {
                     output = work; return true;
                 }));
         }
-        if (offset >= legacy::config.proofEndSlot && !state.frozen)
+        if (rules::CanFinalize(state, slot, legacy::config))
             delta.finalization = rules::ExpectedFinalization(state, slot, legacy::config);
 
         Block block;
@@ -332,7 +343,7 @@ void TestPreparedTicketBroadcastTiming(const std::filesystem::path& directory,
             "Block preparation fixture inherited pending ticket messages");
         workTicketQueue.Reset(context);
     }
-    Require(!WorkSelectionReady(context), "An open collection was treated as a completed selection");
+    Require(!WorkSelectionReady(state, startSlot + 120), "An open collection was treated as a completed selection");
     vdfIdentityReady = true; produceBlocks = true;
     const auto prepare = [&](unsigned phase, std::size_t expectedTickets) {
         const auto slot = startSlot + phase;
@@ -367,15 +378,15 @@ void TestPreparedTicketBroadcastTiming(const std::filesystem::path& directory,
         std::lock_guard lock(workQueueMutex);
         workTicketQueue.Close();
     }
-    Require(WorkSelectionReady(context), "A closed, fully processed collection was not ready");
-    auto anotherContext = context; ++anotherContext.targetEpoch;
-    Require(!WorkSelectionReady(anotherContext), "Another election reused the completed selection");
+    Require(WorkSelectionReady(state, startSlot + 120), "A closed, fully processed collection was not ready");
+    auto anotherState = state; ++anotherState.epoch;
+    Require(!WorkSelectionReady(anotherState, startSlot + 120), "Another election reused the completed selection");
     {
         struct PendingCheck {
             PendingCheck() { std::lock_guard lock(workQueueMutex); ++workPendingTickets; }
             ~PendingCheck() { std::lock_guard lock(workQueueMutex); --workPendingTickets; }
         } pending;
-        Require(!WorkSelectionReady(context), "A pending proof was omitted from selection readiness");
+        Require(!WorkSelectionReady(state, startSlot + 120), "A pending proof was omitted from selection readiness");
         prepare(120, 0);
     }
     prepare(120, 5);
@@ -403,6 +414,71 @@ void QueueAncestors(const Branch& branch) {
         if (DBReadBlockHashByHeight(entry.first.height) == entry.first.hash) continue;
         Require(QueueForkBlock(entry.first, entry.second, false), "Alternative ancestor was not queued");
     }
+}
+
+void TestTwoStageStateRecovery(const std::filesystem::path& directory, const std::vector<Wallet>& wallets) {
+    auto bootstrap = nlohmann::json::array();
+    for (std::size_t i = 0; i < 5; ++i) bootstrap.push_back(U32ToHex(wallets[i].public_key));
+    SetGenesisUsers({{"base_fee", 0}, {"accounts", nlohmann::json::array()},
+        {"vdf", {{"enabled", true}, {"producer_rotation", true}, {"epoch_blocks", 10},
+            {"consecutive_blocks", 2}, {"producer_timeout_slots", 2}, {"slot_ms", 200},
+            {"start_time_ms", 200000}, {"fallback_slots", 20}, {"future_slots", 1}, {"producers", 5},
+            {"iterations", chain::vdf_election::kMinIterations}, {"work_election", true},
+            {"work_election_version", 2}, {"work_proof_version", 2},
+            {"work_iterations", chain::vdf_election::kMinIterations}, {"work_groups", 4}, {"work_group_size", 16},
+            {"commit_start_slot", 1}, {"commit_end_slot", 2}, {"reveal_end_slot", 3},
+            {"ticket_end_slot", 4}, {"first_proof_end_slot", 5}, {"second_ticket_end_slot", 6},
+            {"proof_end_slot", 7}, {"first_ticket_percent", 5}, {"second_ticket_percent", 15},
+            {"bootstrap_producers", bootstrap}}}});
+    ClearVdfExtensionCache(); ClearWorkStateCache(); ClearForkCache();
+    InitDB(directory.string(), true); GenerateGenesisBlock();
+    const auto genesis = DBReadCurrentBlock();
+    Branch main(genesis, wallets, 0, 5), alternate(genesis, wallets, 1, 6);
+    const auto commit = [&](const ForkEntry& entry) {
+        Require(DBCheckBlockUsers(entry.second) && DBCommitBlock(entry.first.hash, entry.second),
+            "Two-stage fixture block was rejected");
+    };
+    for (unsigned offset = 0; offset < 3; ++offset) {
+        commit(main.Add()); alternate.Add();
+    }
+    const auto ready = rules::ForSlot(main.state, main.state.startSlot + 3, legacy::config);
+    const auto context = rules::TicketContextFor(ready, legacy::config);
+    std::vector<rules::Announcement> announcements;
+    for (unsigned seed = 8; seed < 256 && announcements.size() < 2; ++seed) {
+        const auto wallet = Seeded(static_cast<std::uint8_t>(seed));
+        if (!rules::ScoreAllowed(context, wallet.public_key, legacy::config.firstTicketPercent)) continue;
+        election::Ticket ticket; ticket.context = context; ticket.publicKey = wallet.public_key;
+        announcements.push_back(rules::MakeAnnouncement(ticket, wallet.private_key));
+    }
+    Require(announcements.size() == 2, "Two-stage recovery fixture could not select announcement identities");
+    commit(main.Add({}, {announcements[0]}));
+    Require(rules::FindAnnouncement(CurrentState(), announcements[0].publicKey), "Committed announcement was not stored");
+    ClearVdfExtensionCache(); ClearWorkStateCache();
+    Require(SameState(CurrentState(), main.state), "Cold replay lost the announcement or its collection stage");
+
+    alternate.Add({}, {announcements[1]}); alternate.Add();
+    QueueAncestors(alternate);
+    std::vector<std::vector<std::uint8_t>> detached;
+    Require(AdoptFork(alternate.blocks.back(), detached) == 1 && !detached.empty(),
+        "Two-stage announcement fork was not adopted");
+    Require(SameState(CurrentState(), alternate.state) &&
+        !rules::FindAnnouncement(CurrentState(), announcements[0].publicKey) &&
+        rules::FindAnnouncement(CurrentState(), announcements[1].publicKey),
+        "Reorganization retained another branch's announcement");
+    ClearForkCache(); ClearVdfExtensionCache(); ClearWorkStateCache();
+    const auto saved = alternate.state;
+    db.reset(); InitDB(directory.string(), true); GenerateGenesisBlock();
+    Require(SameState(CurrentState(), saved), "Restart did not recover two-stage announcement state");
+
+    while (alternate.state.blocksProduced < 8) commit(alternate.Add());
+    Require(CurrentState().frozen && CurrentState().nextCommittee == legacy::config.bootstrapProducers &&
+        !CurrentState().firstStageComplete, "Incomplete two-stage election did not retain the full committee");
+    ClearVdfExtensionCache(); ClearWorkStateCache();
+    Require(SameState(CurrentState(), alternate.state), "Replay changed two-stage finalization state");
+    while (alternate.state.epoch == 0) commit(alternate.Add());
+    Require(CurrentState().committee == legacy::config.bootstrapProducers && rules::AnnouncementCount(CurrentState()) == 0,
+        "Next election reused old announcements or changed the fallback committee");
+    db.reset(); ClearForkCache(); ClearVdfExtensionCache(); ClearWorkStateCache();
 }
 
 ForkEntry WrongProducer(const ForkEntry& entry, const Wallet& wrong) {
@@ -498,6 +574,7 @@ int main(int argc, char** argv) {
                 "Restart restored the wrong branch committee");
         db.reset(); ClearForkCache();
         TestPreparedTicketBroadcastTiming(directory / "broadcast", wallets);
+        TestTwoStageStateRecovery(directory / "two-stage", wallets);
         std::cout << "Work state checks passed. Database: " << directory.string() << '\n';
         return 0;
     } catch (const std::exception& error) {

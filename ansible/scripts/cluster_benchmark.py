@@ -273,6 +273,7 @@ def ConsensusReady(rows, genesis):
                     state.get('work_mature_rounds', 0) < samples or state.get('work_completed', 0) < samples or
                     state.get('work_iterations') != config.get('work_iterations', 65536) or
                     state.get('work_proof_version', 1) != config.get('work_proof_version', 1) or
+                    state.get('work_election_version', 1) != config.get('work_election_version', 1) or
                     state.get('work_groups') != config.get('work_groups', 4) or
                     state.get('work_group_size') != config.get('work_group_size', 8)):
                 return False

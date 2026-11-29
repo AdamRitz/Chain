@@ -196,7 +196,7 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
   const [title, setTitle] = useChainField(drafts, chainId, "title");
   const [workIterations, setWorkIterations] = useState(3000000);
   const [workGroups, setWorkGroups] = useState(4);
-  const [workGroupSize, setWorkGroupSize] = useState(8);
+  const [workGroupSize, setWorkGroupSize] = useState(16);
   const validWorkParameters = Number.isInteger(workIterations) && workIterations >= 4096 && workIterations <= 100000000 &&
     Number.isInteger(workGroups) && workGroups >= 1 && workGroups <= 32 &&
     Number.isInteger(workGroupSize) && workGroupSize >= 1 && workGroupSize <= 64 && workGroups * workGroupSize <= 256;
