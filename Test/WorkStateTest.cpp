@@ -70,46 +70,51 @@ void TestOwnTicketVerificationTiming() {
     constexpr std::uint64_t remote = 17;
     auto slot = [&](std::uint64_t phase) { return state.startSlot + phase; };
 
-    for (const auto phase : {100u, 110u, 119u}) {
-        Require(WorkTicketVerificationAllowed(high, state, slot(phase), 0),
-            "Own ticket did not start verification when the seed became available");
-        Require(!WorkBroadcastScore(high, state, slot(phase)),
-            "Own ticket was allowed to broadcast before its score threshold");
-        Require(!WorkTicketVerificationAllowed(high, state, slot(phase), remote),
-            "Remote copy of our ticket bypassed its score threshold");
-    }
+    for (const auto& ticket : {low, middle, high})
+        for (const auto phase : {100u, 110u, 119u}) {
+            Require(WorkTicketCurrent(ticket, state, slot(phase)) &&
+                    WorkTicketCollecting(ticket, state, slot(phase)) &&
+                    WorkBroadcastScore(ticket, state, slot(phase)),
+                "Collection phase rejected a current ticket because of its score");
+            Require(!WorkTicketVerificationAllowed(ticket, state, slot(phase), 0) &&
+                    !WorkTicketVerificationAllowed(ticket, state, slot(phase), remote),
+                "Ticket verification started before collection ended");
+        }
     vdfPublicKey[31] ^= 1;
     Require(!WorkTicketVerificationAllowed(high, state, slot(100), 0),
-        "Local source with another public key bypassed its score threshold");
+        "Local source with another public key bypassed the collection deadline");
     vdfPublicKey = high.publicKey;
     vdfIdentityReady = false;
     Require(!WorkTicketVerificationAllowed(high, state, slot(100), 0),
-        "Uninitialized local identity bypassed the score threshold");
+        "Uninitialized local identity bypassed the collection deadline");
     vdfIdentityReady = true;
 
-    Require(WorkTicketVerificationAllowed(low, state, slot(100), remote),
-        "Remote ticket below five percent was delayed");
-    Require(!WorkTicketVerificationAllowed(middle, state, slot(100), remote) &&
-            WorkTicketVerificationAllowed(middle, state, slot(110), remote),
-        "Remote fifteen-percent threshold changed");
-    for (const auto phase : {120u, 139u}) {
-        Require(WorkTicketVerificationAllowed(high, state, slot(phase), 0) &&
-                WorkTicketVerificationAllowed(high, state, slot(phase), remote) &&
-                WorkBroadcastScore(high, state, slot(phase)),
-            "Ticket was delayed after all scores were allowed");
-    }
+    for (const auto& ticket : {low, middle, high})
+        for (const auto phase : {120u, 139u}) {
+            Require(WorkTicketCurrent(ticket, state, slot(phase)) &&
+                    WorkTicketVerificationAllowed(ticket, state, slot(phase), 0) &&
+                    WorkTicketVerificationAllowed(ticket, state, slot(phase), remote),
+                "Collected ticket could not be verified after collection ended");
+            Require(!WorkTicketCollecting(ticket, state, slot(phase)) &&
+                    !WorkBroadcastScore(ticket, state, slot(phase)),
+                "New tickets were broadcast or collected after the deadline");
+        }
     for (const auto phase : {99u, 140u}) {
         Require(!WorkTicketCurrent(high, state, slot(phase)) &&
                 !WorkTicketVerificationAllowed(high, state, slot(phase), 0) &&
                 !WorkTicketVerificationAllowed(high, state, slot(phase), remote) &&
+                !WorkTicketCollecting(high, state, slot(phase)) &&
                 !WorkBroadcastScore(high, state, slot(phase)),
             "Ticket crossed the seed or proof deadline");
     }
     auto refused = [&](const rules::State& current, const election::Ticket& ticket) {
-        return !WorkTicketCurrent(ticket, current, slot(120)) &&
-            !WorkTicketVerificationAllowed(ticket, current, slot(120), 0) &&
-            !WorkTicketVerificationAllowed(ticket, current, slot(120), remote) &&
-            !WorkBroadcastScore(ticket, current, slot(120));
+        for (const auto phase : {100u, 119u, 120u, 139u})
+            if (WorkTicketCurrent(ticket, current, slot(phase)) ||
+                WorkTicketVerificationAllowed(ticket, current, slot(phase), 0) ||
+                WorkTicketVerificationAllowed(ticket, current, slot(phase), remote) ||
+                WorkTicketCollecting(ticket, current, slot(phase)) ||
+                WorkBroadcastScore(ticket, current, slot(phase))) return false;
+        return true;
     };
     auto changed = state;
     changed.frozen = true;
@@ -251,6 +256,7 @@ void TestPreparedTicketBroadcastTiming(const std::filesystem::path& directory,
             db.reset();
             ClearVdfExtensionCache(); ClearWorkStateCache();
             { std::lock_guard lock(workRuntimeMutex); workRuntimeSets.clear(); }
+            { std::lock_guard lock(workQueueMutex); workTicketQueue.Drain(); }
             legacy::config = config; legacy::currentTimeMs = clock;
             vdfPublicKey = publicKey; vdfIdentityReady = ready; produceBlocks = producing;
         }
@@ -278,29 +284,55 @@ void TestPreparedTicketBroadcastTiming(const std::filesystem::path& directory,
     const auto state = rules::ForSlot(branch.state, startSlot + 100, legacy::config);
     const auto context = rules::TicketContextFor(state, legacy::config);
     Require(context.matureRounds == 1, "Broadcast fixture should require one historical Work");
-    std::vector<election::Ticket> high;
-    for (unsigned seed = 8; seed <= 255 && high.size() < 2; ++seed) {
+    std::vector<election::Ticket> candidates;
+    for (unsigned seed = 8; seed < 15; ++seed) {
         const auto wallet = Seeded(static_cast<std::uint8_t>(seed));
-        const auto score = election::DeriveScore(context, wallet.public_key);
-        const std::uint64_t prefix = (std::uint64_t(score[0]) << 24) |
-            (std::uint64_t(score[1]) << 16) | (std::uint64_t(score[2]) << 8) | score[3];
-        if (prefix * 100 < (std::uint64_t{1} << 32) * 15) continue;
         const auto work = election::CreateWork(genesisRoot, wallet.public_key, 0,
             branch.Anchor(0), {}, context.iterations);
-        high.push_back(election::CreateTicket(context, wallet.private_key,
+        candidates.push_back(election::CreateTicket(context, wallet.private_key,
             [&](std::uint64_t round, election::Work& output) {
                 if (round != 0) return false;
                 output = work; return true;
             }));
-        Require(election::VerifyTicket(high.back(), context,
+        Require(election::VerifyTicket(candidates.back(), context,
             [&](std::uint64_t round, election::Digest& anchor) {
                 if (round != 0) return false;
                 anchor = branch.Anchor(0); return true;
             }, nullptr, &rules::proofCache), "Broadcast fixture ticket is invalid");
     }
-    Require(high.size() == 2, "Fixed identities did not produce two high-score tickets");
-    Require(StoreWorkTicket(std::make_shared<const election::Ticket>(high[0]), state),
-        "Verified high-score fixture was not stored");
+    std::sort(candidates.begin(), candidates.end(), rules::TicketLess);
+    const auto checkFullSelection = [&](const rules::State& current) {
+        Require(WorkTicketCompetitive(candidates[0], current),
+            "Five worse verified tickets excluded an already collected better ticket");
+        Require(!WorkTicketCompetitive(candidates[6], current),
+            "A worse ticket remained competitive against five verified tickets");
+        Require(!WorkTicketCompetitive(candidates[3], current),
+            "An already verified identity remained competitive");
+    };
+    for (std::size_t i = 1; i <= 5; ++i)
+        Require(StoreWorkTicket(std::make_shared<const election::Ticket>(candidates[i]), state),
+            "Five-ticket ranking fixture was not stored");
+    checkFullSelection(state);
+    { std::lock_guard lock(workRuntimeMutex); workRuntimeSets.clear(); }
+    auto priorSelection = state;
+    for (std::size_t i = 1; i <= 5; ++i)
+        priorSelection.pool.push_back(std::make_shared<const election::Ticket>(candidates[i]));
+    checkFullSelection(priorSelection);
+    // Insert worst first so every new valid ticket improves the runtime pool.
+    for (auto it = candidates.rbegin(); it != candidates.rend(); ++it)
+        Require(StoreWorkTicket(std::make_shared<const election::Ticket>(*it), state),
+            "A better verified fixture ticket was not stored");
+    const auto stored = ReadWorkSet(rules::BeaconContextFor(state)).tickets;
+    Require(stored.size() == 5, "Runtime pool retained more than five verified tickets");
+    for (std::size_t i = 0; i < stored.size(); ++i)
+        Require(*stored[i] == candidates[i], "Runtime pool did not retain the five smallest valid scores");
+    {
+        std::lock_guard lock(workQueueMutex);
+        Require(workPendingTickets == 0 && workTicketQueue.Size() == 0,
+            "Block preparation fixture inherited pending ticket messages");
+        workTicketQueue.Reset(context);
+    }
+    Require(!WorkSelectionReady(context), "An open collection was treated as a completed selection");
     vdfIdentityReady = true; produceBlocks = true;
     const auto prepare = [&](unsigned phase, std::size_t expectedTickets) {
         const auto slot = startSlot + phase;
@@ -315,24 +347,49 @@ void TestPreparedTicketBroadcastTiming(const std::filesystem::path& directory,
         rules::Delta delta;
         Require(extension.work && rules::DecodeDelta(*extension.work, delta),
             "Prepared broadcast delta could not be decoded");
-        Require(delta.tickets.size() == expectedTickets,
-            "Prepared block did not respect the ticket broadcast threshold");
-        if (expectedTickets) Require(delta.tickets.front() == high[0],
-            "Prepared block omitted the newly eligible ticket or repeated an existing ticket");
+        Require(delta.tickets.size() == expectedTickets && delta.tickets.size() <= 5,
+            "Prepared block did not respect the collection deadline or five-ticket limit");
+        if (expectedTickets) {
+            std::vector<election::Ticket> expected;
+            for (std::size_t i = 0; i < 5; ++i)
+                if (std::none_of(branch.state.pool.begin(), branch.state.pool.end(), [&](const auto& old) {
+                        return old->publicKey == candidates[i].publicKey;
+                    })) expected.push_back(candidates[i]);
+            Require(delta.tickets == expected,
+                "Prepared block omitted a selected ticket or repeated an existing ticket");
+        }
         Require(SameState(CurrentState(), branch.state), "Preparing a block changed the existing ticket pool");
     };
     prepare(100, 0);
+    prepare(119, 0);
+    prepare(120, 0);
+    {
+        std::lock_guard lock(workQueueMutex);
+        workTicketQueue.Close();
+    }
+    Require(WorkSelectionReady(context), "A closed, fully processed collection was not ready");
+    auto anotherContext = context; ++anotherContext.targetEpoch;
+    Require(!WorkSelectionReady(anotherContext), "Another election reused the completed selection");
+    {
+        struct PendingCheck {
+            PendingCheck() { std::lock_guard lock(workQueueMutex); ++workPendingTickets; }
+            ~PendingCheck() { std::lock_guard lock(workQueueMutex); --workPendingTickets; }
+        } pending;
+        Require(!WorkSelectionReady(context), "A pending proof was omitted from selection readiness");
+        prepare(120, 0);
+    }
+    prepare(120, 5);
     // An already accepted ticket stays in the parent pool even if this node
     // also holds its runtime copy. Block preparation must not send it again.
     legacy::currentTimeMs = [] { return std::uint64_t{100000} * legacy::config.slotMs; };
-    commit({high[1]});
-    Require(StoreWorkTicket(std::make_shared<const election::Ticket>(high[1]), branch.state),
-        "Existing pool ticket could not be copied into the runtime fixture");
+    commit({candidates[1]});
     for (unsigned phase = 101; phase < 119; ++phase) commit();
-    Require(branch.state.pool.size() == 1 && *branch.state.pool.front() == high[1],
+    Require(branch.state.pool.size() == 1 && *branch.state.pool.front() == candidates[1],
         "Accepted fixture ticket was not preserved in the parent pool");
     prepare(119, 0);
-    prepare(120, 1);
+    prepare(120, 4);
+    prepare(139, 4);
+    prepare(140, 0);
 }
 
 void ClearForkCache() {

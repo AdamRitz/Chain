@@ -1,0 +1,25 @@
+{
+  "status": "passed",
+  "elapsed_seconds": 39.76938380399997,
+  "audit": {
+    "tickets": 12,
+    "four_group_tickets": 3,
+    "elections_with_tickets": 4,
+    "adopted_committees": 6,
+    "blocks": 183,
+    "first_nonbootstrap_ticket": {
+      "height": 82,
+      "hash": "7c850ca5365ac0b3fd9b0dcfd8c1cc00c312387d2a5eb411f59537162be3ef8f",
+      "epoch": 2,
+      "target_epoch": 3,
+      "producer": "787f62484456f6ac5cb7adcaed5bb15476b30daa62685a12bdd4519e7110db88",
+      "public_key": "39847ea9d8e2643a0601898841e71312abb2578edbef8f79858383b0e7235fc2",
+      "committee": [
+        "5c14365d4746dd31619fe6274583ab60f38ebec16f2bf439264c6746856cf5a8",
+        "787f62484456f6ac5cb7adcaed5bb15476b30daa62685a12bdd4519e7110db88"
+      ]
+    }
+  },
+  "source": "ctest.xml system-out",
+  "ctest_elapsed_seconds": 41.6196
+}

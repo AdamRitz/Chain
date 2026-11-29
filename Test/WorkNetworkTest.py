@@ -3,6 +3,8 @@
 The test keeps 200 ms slots and uses a 30-block v1 round or a 25-block v2 round,
 four groups of historical Work, and 4096 iterations. Nodes 0 and 1 form the initial committee. Node 3
 computes Work and joins by sending its ticket; node 2 only verifies the chain.
+Nodes collect tickets before ticket_end_slot, then verify them in score order
+and include at most five successful tickets together in a block.
 Every run uses a new directory, loopback ports and public test identities.
 """
 import argparse
@@ -53,6 +55,7 @@ def Ticket(data):
 def Delta(data):
     Require(len(data) >= 5 and data[0] == 1, 'Work delta version')
     commits, reveals, tickets, final = data[1:5]
+    # Historical blocks can contain ten tickets; Audit checks the new producer policy.
     Require(commits <= 5 and reveals <= 5 and tickets <= 10 and final <= 1, 'Work delta counts')
     offset, records = 5, []
     for kind, count in (('commit', commits), ('reveal', reveals), ('ticket', tickets)):
@@ -132,11 +135,11 @@ class WorkCase(Case):
             self.config.update(work_proof_version=2, work_group_size=8, epoch_blocks=25,
                                consecutive_blocks=5, commit_start_slot=0, commit_end_slot=2,
                                reveal_end_slot=4, ticket_end_slot=16, proof_end_slot=23)
-            # WorkBroadcastScore uses ten slots at 5%, then 15% until ticket_end,
-            # then 100% until proof_end. Keep every phase reachable in this test.
-            Require(self.config['reveal_end_slot'] + 10 < self.config['ticket_end_slot'] and
+            # All scores are broadcast during collection. Reserve separate time
+            # after collection for full proof verification and block inclusion.
+            Require(self.config['ticket_end_slot'] - self.config['reveal_end_slot'] >= 10 and
                     (self.config['proof_end_slot'] - self.config['ticket_end_slot']) * self.config['slot_ms'] >= 1200,
-                    'Work v2 test covers all broadcast thresholds and at least 1.2 seconds at 100%')
+                    'Work v2 test allows ticket collection and at least 1.2 seconds for verification')
         self.keys = [SigningKey(Hash(f'Chain/WorkNetwork/test-only/{i}'.encode())) for i in range(4)]
         self.public = [bytes(key.verify_key).hex() for key in self.keys]
         self.config['bootstrap_producers'] = self.public[:2]
@@ -242,7 +245,7 @@ class WorkCase(Case):
 def Audit(case, blocks):
     size, chain = case.config['epoch_blocks'], blocks[0]['root']
     committee = case.public[:2]
-    pool, active_epoch, finalization = {}, -1, None
+    pool, active_epoch, finalization, ticket_blocks = {}, -1, None, 0
     tickets, full_groups, elections, adopted = 0, 0, 0, 0
     first_nonbootstrap_ticket = None
     for parent, block in zip(blocks, blocks[1:]):
@@ -252,8 +255,14 @@ def Audit(case, blocks):
             if finalization:
                 committee = finalization['committee']
                 adopted += 1
-            pool, finalization, active_epoch = {}, None, epoch
+            pool, finalization, active_epoch, ticket_blocks = {}, None, epoch, 0
         Require(block['producer'] in committee, 'Block signed by the active elected committee')
+        if block['delta']['tickets']:
+            phase = block['slot'] - blocks[1 + epoch * size]['slot']
+            Require(case.config['ticket_end_slot'] <= phase < case.config['proof_end_slot'],
+                    'Tickets enter the chain after collection and before finalization')
+            ticket_blocks += 1
+            Require(ticket_blocks == 1, 'Each round includes its selected tickets together in one block')
         for ticket in block['delta']['tickets']:
             Require(ticket['chain'] == chain.hex() and ticket['epoch'] == epoch + 1,
                     'Ticket binds chain and target round')
@@ -280,6 +289,7 @@ def Audit(case, blocks):
                               + b''.join(bytes.fromhex(item['hash']) for item in history)).hex()
                 Require(len(history) == size and work['anchor'] == anchor, 'Proof historical anchor matches the chain')
             pool[ticket['public_key']] = ticket
+            Require(len(pool) <= 5, 'A round includes at most five verified tickets')
             tickets += 1
             full_groups += len(ticket['works']) == 4 * case.config['work_group_size']
             if ticket['public_key'] == case.public[3] and first_nonbootstrap_ticket is None:
@@ -358,8 +368,25 @@ def Exercise(case):
     for index in range(2):
         SendFrame(case.ports[index], 1, Transaction(case.keys[index], bytes(case.keys[2].verify_key), 7 + index))
 
+    collection_previous, collection_checks = {}, 0
+
     def elected():
+        nonlocal collection_checks
         rows = [case.Stats(i) for i in range(len(case.keys))]
+        for index, row in enumerate(rows):
+            current = row['vdf']
+            Require(current['work_collection_capacity'] == 2048 and current['work_selection_size'] == 5,
+                    'Collect up to 2048 tickets and select five valid tickets')
+            phase = current['phase']
+            if case.config['reveal_end_slot'] + 2 <= phase < case.config['ticket_end_slot'] - 2:
+                previous = collection_previous.get(index)
+                if previous and previous['epoch'] == current['epoch'] and previous['slot'] < current['slot']:
+                    Require(previous['work_ticket_verify_attempts'] == current['work_ticket_verify_attempts'],
+                            'Ticket proof verification does not run during collection')
+                    collection_checks += 1
+                collection_previous[index] = current
+            else:
+                collection_previous.pop(index, None)
         observer = rows[2]['vdf']
         # A ticket can be verified in a block before its separate message arrives.
         # Audit proves the joining node sent its first ticket to another producer.
@@ -374,6 +401,8 @@ def Exercise(case):
         return rows
 
     rows = case.Wait(elected, 'network proof verification, four-group history and elected next round')
+    Require(collection_checks > 0, 'Observed collection without ticket proof verification')
+    case.report['collection_checks'] = collection_checks
     Require(all(row['vdf']['work_verify_threads'] == 2 for row in rows), 'Two proof workers configured on each node')
     Require(rows[2]['vdf']['work_computed'] == 0, 'Observer only verifies received Work tickets')
     case.report['snapshots']['before_stop'] = {str(i): row for i, row in enumerate(rows)}

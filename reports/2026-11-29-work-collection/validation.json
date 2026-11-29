@@ -1,0 +1,227 @@
+{
+  "status": "passed",
+  "tests": 40,
+  "elapsed_seconds": 473.11,
+  "baseline": "9499cc7111907cee93c0ca8e23665bbcc74d68ed",
+  "network": {
+    "work-network": {
+      "status": "passed",
+      "elapsed_seconds": 39.76938380399997,
+      "ctest_elapsed_seconds": 41.6196
+    },
+    "work-group-network": {
+      "status": "passed",
+      "elapsed_seconds": 175.1160401369998,
+      "ctest_elapsed_seconds": 176.826
+    }
+  },
+  "source_sha256": {
+    "Network/WorkElection.h": "18e0ff1e585bffe04ea6414ff2ea9af740e410ba7d1b21d979402c54a52330e7",
+    "Network/WorkTicketQueue.h": "ec88bf32eec1cdd2ae3be8b9229ef178d1fd50d8035446aa652d4aaef70c8837",
+    "Test/WorkNetworkTest.py": "e38994200448aa25bbdbc7c656be4b32925313d31ba7a76198d2a7bfcb1b0d60",
+    "Test/WorkStateTest.cpp": "ea5e73aa276ac89d09be99b04b1dce5eb86f6f26ef024ce2f1fb6557693c3d65",
+    "Test/WorkTicketQueueTest.cpp": "daeb9b9c13fa4ac86bd3da4b647487fd58edaab15fd5de1328a217358ed4a7c8"
+  },
+  "cases": [
+    {
+      "name": "ChainCorrectness",
+      "status": "passed",
+      "elapsed_seconds": 0.568751
+    },
+    {
+      "name": "AccountCorrectness",
+      "status": "passed",
+      "elapsed_seconds": 0.356152
+    },
+    {
+      "name": "ForkStateCorrectness",
+      "status": "passed",
+      "elapsed_seconds": 20.9936
+    },
+    {
+      "name": "ThroughputCorrectness",
+      "status": "passed",
+      "elapsed_seconds": 0.148887
+    },
+    {
+      "name": "FlowCorrectness",
+      "status": "passed",
+      "elapsed_seconds": 0.430555
+    },
+    {
+      "name": "SendBudgetCorrectness",
+      "status": "passed",
+      "elapsed_seconds": 0.0255819
+    },
+    {
+      "name": "CompactRelayCorrectness",
+      "status": "passed",
+      "elapsed_seconds": 0.190583
+    },
+    {
+      "name": "TransactionRelayCorrectness",
+      "status": "passed",
+      "elapsed_seconds": 0.277511
+    },
+    {
+      "name": "ExecutionReuseCorrectness",
+      "status": "passed",
+      "elapsed_seconds": 0.434718
+    },
+    {
+      "name": "RelayTransportCorrectness",
+      "status": "passed",
+      "elapsed_seconds": 0.0426909
+    },
+    {
+      "name": "BlockPackingCorrectness",
+      "status": "passed",
+      "elapsed_seconds": 1.10331
+    },
+    {
+      "name": "VdfCorrectness",
+      "status": "passed",
+      "elapsed_seconds": 1.00005
+    },
+    {
+      "name": "VdfElectionCorrectness",
+      "status": "passed",
+      "elapsed_seconds": 2.05777
+    },
+    {
+      "name": "WorkElectionCorrectness",
+      "status": "passed",
+      "elapsed_seconds": 9.14305
+    },
+    {
+      "name": "WorkRulesCorrectness",
+      "status": "passed",
+      "elapsed_seconds": 0.502289
+    },
+    {
+      "name": "WorkTicketQueueCorrectness",
+      "status": "passed",
+      "elapsed_seconds": 0.068287
+    },
+    {
+      "name": "WorkBatchVdfCorrectness",
+      "status": "passed",
+      "elapsed_seconds": 8.44314
+    },
+    {
+      "name": "VdfPeerProtocolCorrectness",
+      "status": "passed",
+      "elapsed_seconds": 0.00700779
+    },
+    {
+      "name": "VdfRulesCorrectness",
+      "status": "passed",
+      "elapsed_seconds": 1.03043
+    },
+    {
+      "name": "VdfBlockCorrectness",
+      "status": "passed",
+      "elapsed_seconds": 1.13391
+    },
+    {
+      "name": "VdfStateCorrectness",
+      "status": "passed",
+      "elapsed_seconds": 1.32782
+    },
+    {
+      "name": "WorkStateCorrectness",
+      "status": "passed",
+      "elapsed_seconds": 3.69505
+    },
+    {
+      "name": "WorkPreparation",
+      "status": "passed",
+      "elapsed_seconds": 3.26036
+    },
+    {
+      "name": "RelayOptimizationNetwork",
+      "status": "passed",
+      "elapsed_seconds": 9.35414
+    },
+    {
+      "name": "PropagationNetwork",
+      "status": "passed",
+      "elapsed_seconds": 4.4408
+    },
+    {
+      "name": "PropagationTopology",
+      "status": "passed",
+      "elapsed_seconds": 3.22783
+    },
+    {
+      "name": "VdfNetwork",
+      "status": "passed",
+      "elapsed_seconds": 41.5471
+    },
+    {
+      "name": "VdfRotationNetwork",
+      "status": "passed",
+      "elapsed_seconds": 23.108
+    },
+    {
+      "name": "VdfProducerPeersNetwork",
+      "status": "passed",
+      "elapsed_seconds": 15.4005
+    },
+    {
+      "name": "VdfContinuousNetwork",
+      "status": "passed",
+      "elapsed_seconds": 43.729
+    },
+    {
+      "name": "WorkNetwork",
+      "status": "passed",
+      "elapsed_seconds": 41.6196
+    },
+    {
+      "name": "WorkGroupNetwork",
+      "status": "passed",
+      "elapsed_seconds": 176.826
+    },
+    {
+      "name": "BlockPackingNetwork",
+      "status": "passed",
+      "elapsed_seconds": 29.3817
+    },
+    {
+      "name": "ChainNetwork",
+      "status": "passed",
+      "elapsed_seconds": 4.78106
+    },
+    {
+      "name": "AccountNetwork",
+      "status": "passed",
+      "elapsed_seconds": 2.25577
+    },
+    {
+      "name": "ForkNetwork",
+      "status": "passed",
+      "elapsed_seconds": 1.9135
+    },
+    {
+      "name": "EvmNetwork",
+      "status": "passed",
+      "elapsed_seconds": 3.1021
+    },
+    {
+      "name": "ExperimentNetwork",
+      "status": "passed",
+      "elapsed_seconds": 7.0277
+    },
+    {
+      "name": "AdmissionNetwork",
+      "status": "passed",
+      "elapsed_seconds": 5.82479
+    },
+    {
+      "name": "IPv6Network",
+      "status": "passed",
+      "elapsed_seconds": 2.46194
+    }
+  ]
+}
