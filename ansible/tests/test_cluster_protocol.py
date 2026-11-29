@@ -1,0 +1,103 @@
+"""Check bounded statistics replies without launching blockchain nodes."""
+import json
+from pathlib import Path
+import struct
+import sys
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+import cluster_benchmark as benchmark
+
+Cluster = benchmark.ExistingCluster
+NODE = {'id': 'fixture', 'host': '127.0.0.1', 'port': 18089}
+
+
+class ReplySocket:
+    def __init__(self, kind, payload=b'', announced_size=None):
+        size = len(payload) if announced_size is None else announced_size
+        self.data = bytearray(struct.pack('<BI', kind, size) + payload)
+        self.received = 0
+        self.closed = False
+
+    def recv(self, count):
+        chunk = bytes(self.data[:min(count, 137)])
+        del self.data[:len(chunk)]
+        self.received += len(chunk)
+        return chunk
+
+    def setsockopt(self, *args):
+        pass
+
+    def settimeout(self, *args):
+        pass
+
+    def sendall(self, *args):
+        pass
+
+    def close(self):
+        self.closed = True
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.close()
+
+
+class StatsResponseTests(unittest.TestCase):
+    def StatsPayload(self, size):
+        payload = json.dumps({'failed': False, 'vdf': 'x' * (size - 28)}).encode()
+        self.assertEqual(len(payload), size)
+        return payload
+
+    def test_query_accepts_stats_above_old_limit_and_at_new_limit(self):
+        for size in (20 * 1024, Cluster.MAX_STATS_RESPONSE_BYTES):
+            with self.subTest(size=size):
+                reply = ReplySocket(14, self.StatsPayload(size))
+                client = Cluster.NodeClient(NODE)
+                self.addCleanup(client.Close)
+                with mock.patch.object(Cluster.socket, 'create_connection', return_value=reply):
+                    stats = client.Query(13)
+                self.assertIs(stats['failed'], False)
+                self.assertEqual(reply.received, size + 5)
+
+    def test_query_rejects_stats_above_limit_before_reading_body(self):
+        reply = ReplySocket(14, announced_size=Cluster.MAX_STATS_RESPONSE_BYTES + 1)
+        client = Cluster.NodeClient(NODE)
+        with mock.patch.object(Cluster.socket, 'create_connection', return_value=reply):
+            with self.assertRaisesRegex(ValueError, 'Invalid measurement response'):
+                client.Query(13)
+        self.assertEqual(reply.received, 5)
+        self.assertTrue(reply.closed)
+        self.assertIsNone(client.socket)
+
+    def test_other_queries_keep_16k_limit(self):
+        reply = ReplySocket(16, announced_size=16385)
+        client = Cluster.NodeClient(NODE)
+        with mock.patch.object(Cluster.socket, 'create_connection', return_value=reply):
+            with self.assertRaisesRegex(ValueError, 'Invalid measurement response'):
+                client.Query(15)
+        self.assertEqual(reply.received, 5)
+        self.assertTrue(reply.closed)
+
+    def test_readiness_accepts_large_stats(self):
+        payload = self.StatsPayload(20 * 1024)
+        reply = ReplySocket(14, payload)
+        with mock.patch.object(benchmark.socket, 'create_connection', return_value=reply):
+            stats = benchmark.ProbeReady(NODE, 5)
+        self.assertIs(stats['failed'], False)
+        self.assertEqual(reply.received, len(payload) + 5)
+        self.assertTrue(reply.closed)
+
+    def test_readiness_rejects_stats_above_limit_before_reading_body(self):
+        reply = ReplySocket(14, announced_size=Cluster.MAX_STATS_RESPONSE_BYTES + 1)
+        with mock.patch.object(benchmark.socket, 'create_connection', return_value=reply):
+            with self.assertRaisesRegex(ValueError, 'Invalid node readiness response'):
+                benchmark.ProbeReady(NODE, 5)
+        self.assertEqual(reply.received, 5)
+        self.assertTrue(reply.closed)
+
+
+if __name__ == '__main__':
+    unittest.main()

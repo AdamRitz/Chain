@@ -56,7 +56,7 @@ def ProbeReady(node, timeout):
         connection.settimeout(remaining)
         connection.sendall(b'\x02' + struct.pack('<BI', 13, 0))
         kind, size = struct.unpack('<BI', Read(5))
-        if kind != 14 or size > 16384:
+        if kind != 14 or size > ExistingCluster.MAX_STATS_RESPONSE_BYTES:
             raise ValueError('Invalid node readiness response')
         stats = json.loads(Read(size))
         if stats.get('failed') is not False:

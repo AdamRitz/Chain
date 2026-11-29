@@ -14,6 +14,9 @@ from ClusterWorker import Handle
 from NetworkTest import ExeName, Frame, ReadAll, FLAGS
 
 
+MAX_STATS_RESPONSE_BYTES = 256 * 1024
+
+
 def ReadInventory(path):
     data = json.loads(Path(path).read_text(encoding='utf-8'))
     nodes = [{**data.get('defaults', {}), **node} for node in data['nodes']]
@@ -87,7 +90,8 @@ class NodeClient:
                     self.socket.sendall(b'\x02')
                 self.socket.sendall(Frame(kind, payload))
                 response, size = struct.unpack('<BI', ReadAll(self.socket, 5))
-                if response != kind+1 or size > 16384:
+                limit = MAX_STATS_RESPONSE_BYTES if kind == 13 else 16384
+                if response != kind+1 or size > limit:
                     raise ValueError('Invalid measurement response')
                 data = ReadAll(self.socket, size)
                 return data if raw else json.loads(data)
