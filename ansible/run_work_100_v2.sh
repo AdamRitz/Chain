@@ -14,6 +14,25 @@ RELEASE=${CHAIN_WORK_RELEASE:-work-group-001}
     printf 'CHAIN_WORK_RELEASE must contain 1..60 letters, digits, underscores or hyphens.\n' >&2; exit 2;
 }
 [[ -x "$PYTHON" ]] || { printf 'Python is not executable: %s\n' "$PYTHON" >&2; exit 2; }
+read -r -a RATES <<< "${CHAIN_WORK_RATES:-10000 11000}"
+DURATION=${CHAIN_WORK_DURATION:-70}
+"$PYTHON" - "$DURATION" "${RATES[@]}" <<'PY'
+import math, re, sys
+try:
+    duration = float(sys.argv[1])
+    raw_rates = sys.argv[2:]
+    if (not math.isfinite(duration) or not .1 <= duration <= 3600 or
+            not 1 <= len(raw_rates) <= 20 or
+            any(re.fullmatch(r'[0-9]+', rate) is None for rate in raw_rates)):
+        raise ValueError()
+    rates = list(map(int, raw_rates))
+    if (len(set(rates)) != len(rates) or
+            any(not 1 <= rate <= 10000000 or math.ceil(rate * (2 + duration)) > 100000000
+                for rate in rates)):
+        raise ValueError()
+except ValueError:
+    raise SystemExit('CHAIN_WORK_RATES requires 1..20 distinct positive integer rates (up to 10000000); CHAIN_WORK_DURATION requires 0.1..3600 seconds; each rate requires at most 100000000 transactions')
+PY
 MODE=${1:-}
 [[ -n "$MODE" ]] || { printf 'Usage: %s {prepare|prepare-history|prepare-snapshot|test} [run-name]\n' "$0" >&2; exit 2; }
 RUN=${2:-work100-v2-$(date +%Y%m%d-%H%M%S)}
@@ -42,7 +61,7 @@ COMMON=(--plan "$PROFILE/plan.json" --dataset "$PROFILE/dataset/transactions.bin
     --dataset-manifest "$PROFILE/dataset.json" --node-settings "$ROOT/node-settings.json"
     --work-election --work-proof-version 2 --work-iterations "$WORK_ITERATIONS" --work-groups "$WORK_GROUPS" --work-group-size "$WORK_GROUP_SIZE"
     --work-election-version "$WORK_ELECTION_VERSION"
-    --rates 8000 9000 10000 11000 --duration 30 --warmup 2 --drain-seconds 5 --wallets 1024
+    --rates "${RATES[@]}" --duration "$DURATION" --warmup 2 --drain-seconds 5 --wallets 1024
     --readiness-timeout 180 --consensus-timeout 180)
 "$PYTHON" -c 'import json,sys; p=json.load(open(sys.argv[1])); assert len(p["nodes"])==100 and len({n["id"] for n in p["nodes"]})==100 and len(p["injectors"])==4' "$PROFILE/plan.json"
 if [[ "$MODE" == prepare ]]; then

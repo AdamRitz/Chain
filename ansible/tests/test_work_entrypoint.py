@@ -27,6 +27,8 @@ class WorkEntrypointTests(unittest.TestCase):
             CHAIN_WORK_PROFILE=str(self.profile), CHAIN_WORK_RELEASE='work-group16-f9f6de8',
             CHAIN_WORK_PYTHON=sys.executable, CHAIN_WORK_ANSIBLE='/bin/true',
             CHAIN_SSH_PASSWORD='offline-fixture', WORK_TEST_RECORD=str(self.record))
+        self.environment.pop('CHAIN_WORK_RATES', None)
+        self.environment.pop('CHAIN_WORK_DURATION', None)
         self.Save(self.root / 'work-parameters.json', {'confirmed_by_user': True,
             'work_iterations': 3000000, 'work_groups': 4, 'work_group_size': 16,
             'work_election_version': 2})
@@ -52,8 +54,33 @@ class WorkEntrypointTests(unittest.TestCase):
         for option, value in [('--plan', self.profile / 'plan.json'),
                 ('--output', self.root / 'prepared' / 'offline-check'),
                 ('--work-iterations', '3000000'), ('--work-groups', '4'),
-                ('--work-group-size', '16'), ('--work-election-version', '2')]:
+                ('--work-group-size', '16'), ('--work-election-version', '2'),
+                ('--duration', '70'), ('--warmup', '2'), ('--drain-seconds', '5')]:
             self.assertEqual(args[args.index(option) + 1], str(value))
+        self.assertEqual(args[args.index('--rates') + 1:args.index('--duration')], ['10000', '11000'])
+
+    def test_rate_and_duration_overrides_are_separate_arguments(self):
+        result = self.Run('prepare', {'CHAIN_WORK_RATES': ' 9000  10000\t12000 ',
+                                      'CHAIN_WORK_DURATION': '64.5'})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = json.loads(self.record.read_text())
+        self.assertEqual(args[args.index('--rates') + 1:args.index('--duration')],
+                         ['9000', '10000', '12000'])
+        self.assertEqual(args[args.index('--duration') + 1], '64.5')
+
+    def test_invalid_rates_or_duration_stop_before_dispatch(self):
+        overrides = ([{'CHAIN_WORK_RATES': value} for value in
+                      [' ', '0', '-1', '10000 10000', '1.5', '1;true', '10000001',
+                       ' '.join(str(n) for n in range(1, 22))]] +
+                     [{'CHAIN_WORK_DURATION': value} for value in
+                      ['0', '0.09', '3601', 'nan', 'inf', 'abc']] +
+                     [{'CHAIN_WORK_RATES': '10000000', 'CHAIN_WORK_DURATION': '70'}])
+        for override in overrides:
+            with self.subTest(override=override):
+                result = self.Run('prepare', override)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('CHAIN_WORK_RATES requires', result.stderr)
+                self.assertFalse(self.record.exists())
 
     def test_invalid_directory_or_release_stops_before_dispatch(self):
         for override in [{'CHAIN_WORK_ROOT': 'relative'}, {'CHAIN_WORK_ROOT': '/'},
