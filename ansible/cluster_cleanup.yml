@@ -1,0 +1,105 @@
+- name: Audit or remove explicitly selected rebuildable files
+  hosts: chain
+  gather_facts: false
+  become: true
+  vars:
+    cleanup_mode: "{{ chain_cleanup_action | default('audit') }}"
+    cleanup_root: /var/tmp/chain-cleanup
+    cleanup_tools: /opt/chain-cleanup-tools
+    cleanup_python: "{{ chain_python | default('/usr/bin/python3') }}"
+    cleanup_audit_id: "{{ chain_cleanup_audit_id | default(chain_cleanup_run_id) }}"
+    cleanup_case: "{{ cleanup_root }}/{{ chain_cleanup_run_id }}"
+    cleanup_audit: "{{ cleanup_root }}/{{ cleanup_audit_id }}/audit.json"
+    cleanup_plan_source: "{{ (chain_cleanup_plan_files | default({})).get(inventory_hostname, chain_cleanup_plan | default('')) }}"
+  tasks:
+    - name: Require explicit run identifiers and a controller evidence directory
+      ansible.builtin.assert:
+        that:
+          - cleanup_mode in ['audit', 'apply']
+          - chain_cleanup_run_id is match('^[A-Za-z0-9_-]{1,60}$')
+          - cleanup_audit_id is match('^[A-Za-z0-9_-]{1,60}$')
+          - chain_cleanup_result_dir is match('^/.+')
+          - cleanup_mode != 'audit' or chain_cleanup_plan_files is defined or chain_cleanup_plan is defined
+          - cleanup_mode != 'apply' or chain_cleanup_audit_id is defined
+          - cleanup_mode != 'apply' or chain_cleanup_run_id != cleanup_audit_id
+    - name: Create the tool and evidence directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: '0700'
+      loop: ["{{ cleanup_tools }}", "{{ cleanup_case }}"]
+    - name: Install the audited cleanup tool
+      ansible.builtin.copy:
+        src: scripts/cluster_cleanup.py
+        dest: "{{ cleanup_tools }}/cluster_cleanup.py"
+        mode: '0700'
+    - name: Copy the explicit per-host plan for audit
+      ansible.builtin.copy:
+        src: "{{ cleanup_plan_source }}"
+        dest: "{{ cleanup_case }}/plan.json"
+        mode: '0600'
+      when: cleanup_mode == 'audit'
+    - name: Copy an existing controller backup record before auditing
+      when: cleanup_mode == 'audit' and chain_cleanup_backup_record_local is defined
+      block:
+        - name: Validate paths before copying the backup record
+          ansible.builtin.command:
+            argv:
+              - "{{ cleanup_python }}"
+              - -B
+              - -c
+              - "import runpy,sys; m=runpy.run_path(sys.argv[1]); m['CheckPlan'](m['Read'](sys.argv[2]))"
+              - "{{ cleanup_tools }}/cluster_cleanup.py"
+              - "{{ cleanup_case }}/plan.json"
+          changed_when: false
+        - name: Create the declared backup record directory
+          ansible.builtin.file:
+            path: "{{ (lookup('file', cleanup_plan_source) | from_json).backup_record | dirname }}"
+            state: directory
+            mode: '0700'
+        - name: Copy the retained backup manifest
+          ansible.builtin.copy:
+            src: "{{ chain_cleanup_backup_record_local }}"
+            dest: "{{ (lookup('file', cleanup_plan_source) | from_json).backup_record }}"
+            mode: '0600'
+    - name: Audit the selected directories without deleting files
+      ansible.builtin.command:
+        argv: ["{{ cleanup_python }}", -B, "{{ cleanup_tools }}/cluster_cleanup.py", audit,
+               --plan, "{{ cleanup_case }}/plan.json", --output, "{{ cleanup_case }}/audit.json"]
+      register: cleanup_audit_run
+      changed_when: false
+      failed_when: false
+      when: cleanup_mode == 'audit'
+    - name: Apply the previously saved target audit
+      ansible.builtin.command:
+        argv: ["{{ cleanup_python }}", -B, "{{ cleanup_tools }}/cluster_cleanup.py", apply,
+               --audit, "{{ cleanup_audit }}", --output, "{{ cleanup_case }}/result.json"]
+      register: cleanup_apply_run
+      changed_when: cleanup_apply_run.rc == 0
+      failed_when: false
+      when: cleanup_mode == 'apply'
+    - name: Retain the tool exit status on the target
+      ansible.builtin.copy:
+        content: "{{ (cleanup_audit_run if cleanup_mode == 'audit' else cleanup_apply_run) | to_nice_json }}\n"
+        dest: "{{ cleanup_case }}/execution.json"
+        mode: '0600'
+    - name: Find generated evidence files
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ cleanup_audit }}"
+        - "{{ cleanup_case }}/result.json"
+        - "{{ cleanup_case }}/execution.json"
+      register: cleanup_evidence
+    - name: Fetch each host's audit and result without private files
+      ansible.builtin.fetch:
+        src: "{{ item.item }}"
+        dest: "{{ chain_cleanup_result_dir }}/{{ inventory_hostname }}/{{ chain_cleanup_run_id }}/{{ item.item | basename }}"
+        flat: true
+      loop: "{{ cleanup_evidence.results }}"
+      when: item.stat.isreg | default(false)
+    - name: Report failed checks after saving the evidence
+      ansible.builtin.assert:
+        that:
+          - (cleanup_audit_run if cleanup_mode == 'audit' else cleanup_apply_run).rc == 0
+        fail_msg: Cleanup stopped or skipped changed directories; inspect this host's saved audit and result.
