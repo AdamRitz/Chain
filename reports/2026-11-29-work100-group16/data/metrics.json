@@ -1,0 +1,547 @@
+{
+  "date": "2026-11-29",
+  "node_commit": "a0ca5a8fcb0ed75eaba393677a5667562d282a20",
+  "binary_sha256": "5ae7bb7967ffa2e6aac311de1f1374cc1993fc8db6168dd0d585e0881163e884",
+  "parameters": {
+    "nodes": 100,
+    "cores_per_node": 4,
+    "work_iterations": 3000000,
+    "work_groups": 4,
+    "work_group_size": 16,
+    "work_election_version": 2,
+    "precomputed_rounds": 65,
+    "block_ms": 200,
+    "max_block_transactions": 6000,
+    "committee": 5,
+    "consecutive_blocks": 32,
+    "warmup_seconds": 2,
+    "requested_measurement_seconds": 70,
+    "drain_seconds": 5,
+    "wallets": 1024,
+    "injectors": 4
+  },
+  "runs": [
+    {
+      "run": "work100-70s-20261129-002",
+      "rate": 10000,
+      "completed": false,
+      "passed": false,
+      "metrics": {
+        "offered_tps": 10000,
+        "achieved_send_tps": 9997.407312610185,
+        "common_commit_tps": 6498.518436582815,
+        "p50_ms": 611.5037419995133,
+        "measurement_seconds": 25.529819084000337,
+        "measurement_samples": 83,
+        "measurement_reorganizations_sum": 25,
+        "reorganizations_sum": 44,
+        "max_reorg_depth": 28,
+        "sent_unique": 275840,
+        "sent_wire_copies": 275840,
+        "unresolved_samples": 0,
+        "drained": true,
+        "sustainable": false,
+        "tx_sustainable": false,
+        "logical_backlog_end": 91733,
+        "logical_backlog_growth_per_second": 1578.1836262781862,
+        "tx_backlog_growth_per_second": 25583.526163476086,
+        "candidate_backlog_growth_per_second": 25642.203082787168,
+        "metadata_queue_growth_per_second": 35.659019711298455,
+        "early_stop": {
+          "reason": "TPS below threshold and transaction backlog increased in consecutive windows",
+          "threshold_tps": 7000.0,
+          "windows": [
+            {
+              "begin_seconds": 17.258358329999282,
+              "end_seconds": 22.420512731999224,
+              "tps": 2237.2442008952003,
+              "backlog_growth": 40035
+            },
+            {
+              "begin_seconds": 22.420512731999224,
+              "end_seconds": 27.570815598999616,
+              "tps": 1885.3260188279453,
+              "backlog_growth": 41746
+            }
+          ],
+          "seconds": 27.570815598999616,
+          "sent": 275840
+        },
+        "requested_duration_seconds": 70.0,
+        "controller_cpu_core_equivalents": 0.1809366806309778
+      },
+      "cpu_core_equivalents": {
+        "nodes": 100,
+        "median": 2.8320516922579526,
+        "max": 3.4804889289743346
+      },
+      "producer_cpu": [
+        {
+          "node": "node024",
+          "cpu_core_equivalents": 2.669174362683557,
+          "scheduled_seconds": 2.656486988067627,
+          "scheduled_cpu_core_equivalents": 2.61814269418245
+        },
+        {
+          "node": "node071",
+          "cpu_core_equivalents": 3.0371569807260084,
+          "scheduled_seconds": 4.54438591003418,
+          "scheduled_cpu_core_equivalents": 2.4447256945034512
+        },
+        {
+          "node": "node076",
+          "cpu_core_equivalents": 2.3518528987074543,
+          "scheduled_seconds": 5.262635946273804,
+          "scheduled_cpu_core_equivalents": 2.775733520070475
+        },
+        {
+          "node": "node083",
+          "cpu_core_equivalents": 3.3887755659405006,
+          "scheduled_seconds": 7.510674953460693,
+          "scheduled_cpu_core_equivalents": 3.361762711933896
+        },
+        {
+          "node": "node095",
+          "cpu_core_equivalents": 3.477019370855256,
+          "scheduled_seconds": 4.726430892944336,
+          "scheduled_cpu_core_equivalents": 3.8870962923473726
+        }
+      ],
+      "work": {
+        "work_generation_ms": {
+          "median_delta": 0.0,
+          "max_delta": 23834.03615,
+          "min_delta": 0.0
+        },
+        "work_proof_verify_ms": {
+          "median_delta": 4009.4926665000007,
+          "max_delta": 5349.002656,
+          "min_delta": 2316.6405919999997
+        },
+        "proof_checks": {
+          "median_delta": 20.0,
+          "max_delta": 20.0,
+          "min_delta": 12.0
+        },
+        "work_ticket_checks": {
+          "median_delta": 5.0,
+          "max_delta": 5.0,
+          "min_delta": 3.0
+        },
+        "work_ticket_skipped": {
+          "median_delta": 0.0,
+          "max_delta": 0.0,
+          "min_delta": 0.0
+        },
+        "queue_rejected": {
+          "median_delta": 0.0,
+          "max_delta": 0.0,
+          "min_delta": 0.0
+        }
+      },
+      "epoch_range": [
+        67,
+        67
+      ],
+      "epochs_with_different_producer_lists": [],
+      "epochs": [
+        {
+          "epoch": 67,
+          "first_seconds": 0.029138683999917703,
+          "last_seconds": 30.60554001299988,
+          "producer_lists": [
+            {
+              "producers": [
+                "33eced177120a8116b4d094db90713699090555e83250b7c2077c04660e4a528",
+                "1ce8d6c285ae82a9e63d473f1835834027f3d24e4444795143644be88a06f656",
+                "a5968808a1a13e13da89a1c6e525d15c17d35bec768e884f5baba25a4d82831f",
+                "d08e7de29f6746580dc2e0af76b1c3720e69cf1b244e1899b3fe6b5efc91805c",
+                "02bf2d28f35c82f092345177ee34fe348a34edd470f676ce53e341c6ca50b4aa"
+              ],
+              "first_seconds": 0.029138683999917703,
+              "last_seconds": 30.60554001299988,
+              "node_count": 100,
+              "node_examples": [
+                "node001",
+                "node002",
+                "node003",
+                "node004",
+                "node005"
+              ]
+            }
+          ],
+          "changed_from_previous_epoch": null,
+          "different_lists_in_one_sample": 0,
+          "empty_list_samples": 0
+        }
+      ],
+      "sources": [
+        {
+          "file": "benchmark/01-10000/result.json",
+          "bytes": 162161,
+          "sha256": "2dbbe329418867f1e3079fbf743f46e502d2ecb107ccc0d113cc80e9dab4e0f6"
+        },
+        {
+          "file": "benchmark/01-10000/timeline.jsonl",
+          "bytes": 129928403,
+          "sha256": "6ee69b2e28549bfad74275b3110eddfc5c1446147fbe371ea4867665286e067e"
+        },
+        {
+          "file": "benchmark/readiness.json",
+          "bytes": 1689234,
+          "sha256": "c1d17f01927a62746fc4b1d84c94eb1c7961dae35c0eb37db974a8dc35d55a43"
+        },
+        {
+          "file": "benchmark/context.json",
+          "bytes": 46257,
+          "sha256": "a9be28a6a3a939aaa2e3b8464d081f8ba7c322944b0ac9a5cf56b51056420887"
+        },
+        {
+          "file": "cleanup-summary.json",
+          "bytes": 11744,
+          "sha256": "e46b3ce29d088843cfb31b19957120624cda33a59b9a17d6173c9a90108f9513"
+        }
+      ],
+      "cleanup": {
+        "records": 100,
+        "all_stopped_and_databases_removed": true
+      },
+      "work_ticket_check_counts": [
+        {
+          "new_tickets": 3,
+          "nodes": 27
+        },
+        {
+          "new_tickets": 4,
+          "nodes": 17
+        },
+        {
+          "new_tickets": 5,
+          "nodes": 56
+        }
+      ]
+    },
+    {
+      "run": "work100-70s-20261129-003",
+      "rate": 9000,
+      "completed": false,
+      "passed": false,
+      "metrics": {
+        "offered_tps": 9000,
+        "achieved_send_tps": 9001.286752390108,
+        "common_commit_tps": 7565.348367751776,
+        "p50_ms": 1664.2910399996254,
+        "measurement_seconds": 58.16057352700045,
+        "measurement_samples": 199,
+        "measurement_reorganizations_sum": 206,
+        "reorganizations_sum": 246,
+        "max_reorg_depth": 25,
+        "sent_unique": 543872,
+        "sent_wire_copies": 543872,
+        "unresolved_samples": 0,
+        "drained": true,
+        "sustainable": false,
+        "tx_sustainable": false,
+        "logical_backlog_end": 86240,
+        "logical_backlog_growth_per_second": 226.67058508030553,
+        "tx_backlog_growth_per_second": 2848.936489377155,
+        "candidate_backlog_growth_per_second": 1139.2306798193656,
+        "metadata_queue_growth_per_second": 1.7421933800862808,
+        "early_stop": {
+          "reason": "TPS below threshold and transaction backlog increased in consecutive windows",
+          "threshold_tps": 6300.0,
+          "windows": [
+            {
+              "begin_seconds": 47.91771216699999,
+              "end_seconds": 54.470375748999686,
+              "tps": 4062.0122896462226,
+              "backlog_growth": 32263
+            },
+            {
+              "begin_seconds": 54.470375748999686,
+              "end_seconds": 60.406364868999844,
+              "tps": 524.0912570944735,
+              "backlog_growth": 50393
+            }
+          ],
+          "seconds": 60.406364868999844,
+          "sent": 543872
+        },
+        "requested_duration_seconds": 70.0,
+        "controller_cpu_core_equivalents": 0.18825603481368686
+      },
+      "cpu_core_equivalents": {
+        "nodes": 100,
+        "median": 2.6852342465153205,
+        "max": 3.5262405165164226
+      },
+      "producer_cpu": [
+        {
+          "node": "node010",
+          "cpu_core_equivalents": 2.3486687686918053,
+          "scheduled_seconds": 4.810683012008667,
+          "scheduled_cpu_core_equivalents": 1.3886152929479207
+        },
+        {
+          "node": "node041",
+          "cpu_core_equivalents": 3.358190606527927,
+          "scheduled_seconds": 5.945304870605469,
+          "scheduled_cpu_core_equivalents": 3.3460790376548104
+        },
+        {
+          "node": "node048",
+          "cpu_core_equivalents": 3.4244963832585884,
+          "scheduled_seconds": 4.722368001937866,
+          "scheduled_cpu_core_equivalents": 3.1096860714738535
+        },
+        {
+          "node": "node054",
+          "cpu_core_equivalents": 2.9133309859517382,
+          "scheduled_seconds": 5.128061056137085,
+          "scheduled_cpu_core_equivalents": 3.0884950133434272
+        },
+        {
+          "node": "node056",
+          "cpu_core_equivalents": 2.4670656282167345,
+          "scheduled_seconds": 3.512746810913086,
+          "scheduled_cpu_core_equivalents": 2.14021231949985
+        },
+        {
+          "node": "node071",
+          "cpu_core_equivalents": 2.891892298560006,
+          "scheduled_seconds": 6.893683910369873,
+          "scheduled_cpu_core_equivalents": 2.752118351620517
+        },
+        {
+          "node": "node077",
+          "cpu_core_equivalents": 3.45636304201506,
+          "scheduled_seconds": 4.678503036499023,
+          "scheduled_cpu_core_equivalents": 3.2396948087356816
+        },
+        {
+          "node": "node092",
+          "cpu_core_equivalents": 2.394705872534584,
+          "scheduled_seconds": 4.881815195083618,
+          "scheduled_cpu_core_equivalents": 2.083004291158101
+        },
+        {
+          "node": "node097",
+          "cpu_core_equivalents": 3.2165828626566344,
+          "scheduled_seconds": 0,
+          "scheduled_cpu_core_equivalents": null
+        },
+        {
+          "node": "node100",
+          "cpu_core_equivalents": 2.655938885067916,
+          "scheduled_seconds": 0,
+          "scheduled_cpu_core_equivalents": null
+        }
+      ],
+      "work": {
+        "work_generation_ms": {
+          "median_delta": 31991.266848500003,
+          "max_delta": 53016.020576,
+          "min_delta": 27190.855598999995
+        },
+        "work_proof_verify_ms": {
+          "median_delta": 8550.677317999998,
+          "max_delta": 12830.053901000001,
+          "min_delta": 4678.5787390000005
+        },
+        "proof_checks": {
+          "median_delta": 40.0,
+          "max_delta": 40.0,
+          "min_delta": 32.0
+        },
+        "work_ticket_checks": {
+          "median_delta": 10.0,
+          "max_delta": 10.0,
+          "min_delta": 7.0
+        },
+        "work_ticket_skipped": {
+          "median_delta": 0.0,
+          "max_delta": 1.0,
+          "min_delta": 0.0
+        },
+        "queue_rejected": {
+          "median_delta": 0.0,
+          "max_delta": 0.0,
+          "min_delta": 0.0
+        }
+      },
+      "epoch_range": [
+        67,
+        68
+      ],
+      "epochs_with_different_producer_lists": [],
+      "epochs": [
+        {
+          "epoch": 67,
+          "first_seconds": 0.026768516999254643,
+          "last_seconds": 33.82537170499927,
+          "producer_lists": [
+            {
+              "producers": [
+                "2d9306d8c68a4908b978fe7a7b8ce2f7145690fbe35e7c9459dedc98ba1a1454",
+                "2e3f5fcfe9da59e34b688407752c7f5aa91171df3046af5b25ffc087a2a88e63",
+                "8068c77f15ed066cd4989b2c4f5ede10ac93bd3fdeacf9362a1891bca46b91c3",
+                "d53e7606083f4f221e59d66d2c8aac5d219ab960188e163b4d0034d6df8e0b1c",
+                "ef91e34c584df3ad2b211e55f41ee4c3d66fff9cff18f0fec0ad967844d8ed63"
+              ],
+              "first_seconds": 0.026768516999254643,
+              "last_seconds": 33.82537170499927,
+              "node_count": 100,
+              "node_examples": [
+                "node001",
+                "node002",
+                "node003",
+                "node004",
+                "node005"
+              ]
+            }
+          ],
+          "changed_from_previous_epoch": null,
+          "different_lists_in_one_sample": 0,
+          "empty_list_samples": 0
+        },
+        {
+          "epoch": 68,
+          "first_seconds": 32.91899992599974,
+          "last_seconds": 64.29854778899971,
+          "producer_lists": [
+            {
+              "producers": [
+                "ab48b0e7f270871373fb5896c76b3559cba097d7b0a766fddb8b707d5270ded4",
+                "33eced177120a8116b4d094db90713699090555e83250b7c2077c04660e4a528",
+                "289d990b93ee59db39447bb19a03381cd13b252dbe72564ce1ae5460e55fefd7",
+                "9158ba3b92b1750324e88fe83cf5aae11983e47077b7812ef1e634343f86f7b8",
+                "c85e03061467c2ee2eb6a555d5721b760b7b0d1f849e57b6cb327fe22b94dc47"
+              ],
+              "first_seconds": 32.91899992599974,
+              "last_seconds": 64.29854778899971,
+              "node_count": 100,
+              "node_examples": [
+                "node001",
+                "node002",
+                "node003",
+                "node004",
+                "node005"
+              ]
+            }
+          ],
+          "changed_from_previous_epoch": true,
+          "different_lists_in_one_sample": 0,
+          "empty_list_samples": 0
+        }
+      ],
+      "sources": [
+        {
+          "file": "benchmark/01-9000/result.json",
+          "bytes": 164757,
+          "sha256": "52532c5099913f9bca4cb21126b24b83dc1718b3e509a42dc4b2f6489afd8c27"
+        },
+        {
+          "file": "benchmark/01-9000/timeline.jsonl",
+          "bytes": 301743181,
+          "sha256": "9f4af22130cbcf6b7b0e68b5fb34f2539e7d000cf2fd4bd04219c9cf7cc082bc"
+        },
+        {
+          "file": "benchmark/readiness.json",
+          "bytes": 1695868,
+          "sha256": "e7f24d46188a87690a896ef2de78f814422fb28c1d7ebc04d0dac8de2d4ab601"
+        },
+        {
+          "file": "benchmark/context.json",
+          "bytes": 46244,
+          "sha256": "63ec5e129184668166976363d0f3216157205f0ba027b07581870d2858eb14d7"
+        },
+        {
+          "file": "cleanup-summary.json",
+          "bytes": 11744,
+          "sha256": "8f557ec00b33c9ed410b2a560e0423fc49f2f570f1931bf1afddd5fb9f4019c6"
+        }
+      ],
+      "cleanup": {
+        "records": 100,
+        "all_stopped_and_databases_removed": true
+      },
+      "work_ticket_check_counts": [
+        {
+          "new_tickets": 7,
+          "nodes": 3
+        },
+        {
+          "new_tickets": 8,
+          "nodes": 27
+        },
+        {
+          "new_tickets": 9,
+          "nodes": 16
+        },
+        {
+          "new_tickets": 10,
+          "nodes": 54
+        }
+      ]
+    }
+  ],
+  "definitions": {
+    "measurement_reorganizations_sum": "Sum of per-node reorganization counter increases during the measurement interval.",
+    "max_reorg_depth": "Maximum process reorganization depth seen by the test, including warmup and drain.",
+    "cpu_core_equivalents": "Process CPU seconds divided by elapsed seconds. Four cores fully used equals 4.",
+    "work_deltas": "Per-node counter increases during the measurement interval; each valid ticket contains four aggregate proofs, each covering 16 rounds.",
+    "work_proof_verify_ms": "Elapsed time of received-ticket verification and local Work read checks, including waits. Block VerifyDeltaProofs time is recorded separately.",
+    "work_generation_ms": "Elapsed generation time added after a Work computation or aggregate proof finishes.",
+    "pending_block_verify": "Queue counter calculated from message bytes or batch transaction counts."
+  },
+  "archives": [
+    {
+      "run": "work100-70s-20261129-002",
+      "file": "case-evidence.tar.gz",
+      "bytes": 21944845,
+      "sha256": "d0577fca7b4dd31f6eba246b157c30e94821133d6eb7c9f92fd0ac06202935dc"
+    },
+    {
+      "run": "work100-70s-20261129-002",
+      "file": "final-evidence.tar.gz",
+      "bytes": 899686,
+      "sha256": "c467dea825db8a797ae4fa661d5077cf8c2995daedfc9822e76522f82146dd8e"
+    },
+    {
+      "run": "work100-70s-20261129-002",
+      "file": "cleanup-summary.json",
+      "bytes": 11744,
+      "sha256": "e46b3ce29d088843cfb31b19957120624cda33a59b9a17d6173c9a90108f9513"
+    },
+    {
+      "run": "work100-70s-20261129-002",
+      "file": "benchmark/context.json",
+      "bytes": 46257,
+      "sha256": "a9be28a6a3a939aaa2e3b8464d081f8ba7c322944b0ac9a5cf56b51056420887"
+    },
+    {
+      "run": "work100-70s-20261129-003",
+      "file": "case-evidence.tar.gz",
+      "bytes": 51502919,
+      "sha256": "30c4653a0eebb29d8c39768b4962f79b2faa14407207e9872ec71e1eacab7dad"
+    },
+    {
+      "run": "work100-70s-20261129-003",
+      "file": "final-evidence.tar.gz",
+      "bytes": 838111,
+      "sha256": "18c2326f2e738dab65442da14327099b99592ba7222ed1d8b6f6ae6d96ad4df7"
+    },
+    {
+      "run": "work100-70s-20261129-003",
+      "file": "cleanup-summary.json",
+      "bytes": 11744,
+      "sha256": "8f557ec00b33c9ed410b2a560e0423fc49f2f570f1931bf1afddd5fb9f4019c6"
+    },
+    {
+      "run": "work100-70s-20261129-003",
+      "file": "benchmark/context.json",
+      "bytes": 46244,
+      "sha256": "63ec5e129184668166976363d0f3216157205f0ba027b07581870d2858eb14d7"
+    }
+  ]
+}
