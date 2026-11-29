@@ -78,6 +78,70 @@ struct TxPostProcessTime {
     uint64_t started=GetSteadyTime();
     ~TxPostProcessTime() { txPostProcessNs+=GetSteadyTime()-started;txPostProcessTasks++; }
 };
+mutex asyncBlockMutex;
+condition_variable asyncBlockCondition;
+size_t asyncBlockBatches=0;
+void WaitAsyncBlocks() {
+    unique_lock lock(asyncBlockMutex);
+    asyncBlockCondition.wait(lock,[]{return asyncBlockBatches==0;});
+}
+void VerificationWorkerFailed(exception_ptr failure) {
+    try {rethrow_exception(failure);}catch(const exception& error){spdlog::error("Verification worker: {}",error.what());}
+    catch(...){spdlog::error("Verification worker failed");}
+    nodeFailed=true;nodeRunning=false;if(nodeIO)nodeIO->stop();
+}
+// The candidate worker parses and applies results. Signature and Work jobs run
+// in the shared pool; all packet reservations live until the callback finishes.
+struct AsyncBlockBatch : enable_shared_from_this<AsyncBlockBatch> {
+    shared_ptr<Peer> peer;
+    uint8_t type=0;
+    vector<vector<uint8_t>> blocks;
+    size_t index=0;
+    bool queuedBatch=false;
+    shared_ptr<VerifyReservation> reservation;
+    shared_ptr<BlockWork> work;
+    shared_ptr<CompactReceiveReservation> receipt;
+    vector<shared_ptr<CompactReceiveReservation>> receipts;
+    AsyncBlockBatch(){lock_guard lock(asyncBlockMutex);++asyncBlockBatches;}
+    ~AsyncBlockBatch(){
+        reservation.reset();work.reset();receipt.reset();receipts.clear();
+        {lock_guard lock(asyncBlockMutex);--asyncBlockBatches;}
+        asyncBlockCondition.notify_all();WakeMainLoop();
+    }
+    void Result(const array<uint8_t,32>& hash,unique_ptr<VerifiedBlock> verified,exception_ptr failure,bool skipped=false) {
+        if(failure){VerificationWorkerFailed(failure);return;}
+        try {
+            bool relayReady=false;
+            const bool invalid=!skipped&&!verified;
+            const bool accepted=verified&&ProcessVerifiedBlock(std::move(verified),&relayReady,type==43,PeerId(peer));
+            queuedBatch|=type==43&&accepted;
+            const bool known=accepted||KnowsForkBlock(hash);
+            CompleteBlockReceive(hash,known,invalid);
+            if(peer->port&&known){
+                RememberBlockSource(hash,PeerId(peer));if(type==43)syncBlocks++;
+                auto missing=FindMissingParent(hash);
+                if(missing!=array<uint8_t,32>{})SendData(peer,GenerateMessage(21,missing));
+            }
+            if(earlyBlockRelay&&relayReady)if(auto bytes=ReadRelayBlock(hash)){AnnounceBlock(*bytes);earlyRelayedBlocks++;}
+            Next();
+        }catch(...){VerificationWorkerFailed(current_exception());}
+    }
+    void Next() {
+        if(index==blocks.size()){
+            if(queuedBatch){forkReady=true;WakeMainLoop();}
+            return;
+        }
+        auto bytes=std::move(blocks[index++]);array<uint8_t,32> hash;memcpy(hash.data(),bytes.data()+80,32);
+        if(!NewReceivedBlock(bytes)){Result(hash,nullptr,{},true);return;}
+        VerifyBlockAsync(std::move(bytes),[self=shared_from_this(),hash](unique_ptr<VerifiedBlock> verified,exception_ptr failure){
+            try {
+                post(*candidateThreads,[self,hash,verified=std::move(verified),failure]()mutable{
+                    self->Result(hash,std::move(verified),failure);
+                });
+            } catch (...) { VerificationWorkerFailed(current_exception()); }
+        });
+    }
+};
 awaitable<void> ProcessMessage(shared_ptr<Peer> peer,uint8_t type,vector<uint8_t> data,
         shared_ptr<CompactReceiveReservation> compactReceipt) {
     bool blockMessage=type!=1&&type!=10&&type!=17&&type!=18&&type!=44;
@@ -173,13 +237,58 @@ awaitable<void> ProcessMessage(shared_ptr<Peer> peer,uint8_t type,vector<uint8_t
         timer.expires_after(milliseconds(1));
         co_await timer.async_wait(use_awaitable);
     }
-    auto& workers=blockMessage&&candidateThreads?*candidateThreads:*verifyThreads;
-    post(workers,[peer,type,queuedAt,blockMessage,metadata,txBatch=std::move(txBatch),fingerprints=std::move(fingerprints),reservation=std::move(reservation),txBodies=std::move(txBodies),work=std::move(work),compactReceipt=std::move(compactReceipt),compactBatchReceipts=std::move(compactBatchReceipts),data=std::move(data),blocks=std::move(blocks)]() mutable {
+    if(sharedComputeEnabled&&(type==1||type==10||type==44)){
+        // Limit each CPU task to 128 signatures so a large transaction packet
+        // cannot occupy a worker until all 6000 transactions have been checked.
+        auto bytes=make_shared<vector<uint8_t>>(std::move(data));
+        auto hashes=make_shared<vector<array<uint8_t,32>>>(std::move(fingerprints));
+        auto results=make_shared<vector<uint8_t>>(bytes->size()/176,TxInvalid);
+        auto started=make_shared<atomic<bool>>(false);
+        chain::compute::GetPool().Submit((results->size()+127)/128,
+            [bytes,hashes,results,started,queuedAt](size_t part){
+                if(!started->exchange(true)){auto wait=GetSteadyTime()-queuedAt;queueWaitNs+=wait;txQueueWaitNs+=wait;}
+                auto begin=part*128,count=min(size_t(128),results->size()-begin);
+                vector<uint8_t> checked;
+                ProcessTxPackage(span<const uint8_t>(*bytes).subspan(begin*176,count*176),&checked,
+                    span<const array<uint8_t,32>>(*hashes).subspan(begin,count));
+                copy(checked.begin(),checked.end(),results->begin()+begin);return true;
+            },[peer,bytes,results,txBatch=std::move(txBatch),reservation=std::move(reservation),txBodies=std::move(txBodies)]
+            (bool,exception_ptr failure){
+                try{
+                    if(failure){VerificationWorkerFailed(failure);return;}
+                    TxPostProcessTime postTime;
+                    RecordVerifiedNativeTransactions(peer,*bytes,*results);
+                    CompleteTxWorks(txBatch->owners,*results,peer);
+                    if(!produceBlocks||relayTransactions){
+                        vector<uint8_t> accepted;
+                        for(size_t i=0;i<results->size();++i)if((*results)[i]==TxAccepted)
+                            accepted.insert(accepted.end(),bytes->begin()+i*176,bytes->begin()+(i+1)*176);
+                        const auto added=accepted.size()/176;
+                        relayedTransactions+=added;skippedRelayTransactions+=results->size()-added;
+                        if(added)RelayAcceptedTransactions(peer,accepted,false,false);
+                    }
+                    WakeMainLoop();
+                }catch(...){VerificationWorkerFailed(current_exception());}
+            },chain::compute::Priority::Transaction);
+        co_return;
+    }
+    shared_ptr<AsyncBlockBatch> asyncBatch;
+    if(sharedComputeEnabled&&blockMessage&&!metadata){
+        // Count the packet before posting it, including when more than one
+        // candidate worker is configured and shutdown begins during dispatch.
+        asyncBatch=make_shared<AsyncBlockBatch>();asyncBatch->peer=peer;asyncBatch->type=type;
+        if(type!=43)blocks.push_back(std::move(data));
+        asyncBatch->blocks=std::move(blocks);asyncBatch->reservation=std::move(reservation);
+        asyncBatch->work=std::move(work);asyncBatch->receipt=std::move(compactReceipt);
+        asyncBatch->receipts=std::move(compactBatchReceipts);
+    }
+    auto task=[peer,type,queuedAt,blockMessage,metadata,asyncBatch=std::move(asyncBatch),txBatch=std::move(txBatch),fingerprints=std::move(fingerprints),reservation=std::move(reservation),txBodies=std::move(txBodies),work=std::move(work),compactReceipt=std::move(compactReceipt),compactBatchReceipts=std::move(compactBatchReceipts),data=std::move(data),blocks=std::move(blocks)]() mutable {
         (void)work;
         auto wait=GetSteadyTime()-queuedAt; queueWaitNs+=wait;
         (metadata?metadataQueueWaitNs:(blockMessage?blockQueueWaitNs:txQueueWaitNs))+=wait;
         if (metadata) metadataTasks++; else if (blockMessage) blockTasks++;
         try {
+            if(asyncBatch){asyncBatch->Next();return;}
             if (type==1||type==10||type==44) {
                 vector<uint8_t> results;
                 const bool relay=!produceBlocks||relayTransactions;
@@ -263,7 +372,10 @@ awaitable<void> ProcessMessage(shared_ptr<Peer> peer,uint8_t type,vector<uint8_t
         }
         txBodies.reset();reservation.reset(); work.reset();txBatch.reset();
         WakeMainLoop();
-    });
+    };
+    if(blockMessage&&candidateThreads)post(*candidateThreads,std::move(task));
+    else if(sharedComputeEnabled)chain::compute::GetPool().Post(chain::compute::Priority::Transaction,std::move(task));
+    else post(*verifyThreads,std::move(task));
 }
 #include "ClassroomQuery.h"
 vector<uint8_t> ReadQueryResponse(uint8_t type,const vector<uint8_t>& data) {

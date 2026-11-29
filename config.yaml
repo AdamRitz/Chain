@@ -4,8 +4,11 @@ node:
   id: 1
   name: Watson
   data: data/accounts-v7
-  io_threads: 4
-  verify_threads: 8
+  io_threads: 2
+  shared_compute: true
+  compute_threads: 2
+  candidate_threads: 1
+  query_threads: 1
   block_ms: 50
   sync: true
   produce: true

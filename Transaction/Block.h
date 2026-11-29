@@ -2,6 +2,7 @@
 #define CHAIN_BLOCK_H
 #include "Transaction.h"
 #include "../Crypto/MerkleTree.h"
+#include "../Crypto/ComputePool.h"
 #include <boost/asio/thread_pool.hpp>
 #include <boost/asio/post.hpp>
 #include <functional>
@@ -32,6 +33,7 @@ atomic<uint64_t> blockCommitNs{0};
 atomic<uint64_t> duplicateBlocks{0};
 atomic<bool> blockReady{false};
 unique_ptr<boost::asio::thread_pool> blockVerifyThreads;
+bool sharedComputeEnabled=false;
 size_t blockVerifyNum=1;
 atomic<size_t> blockVerifyJobs{0},peakBlockVerifyJobs{0};
 atomic<uint64_t> coldSignatureNs{0},parallelSignatureBlocks{0};
@@ -51,6 +53,15 @@ bool VerifyBlockTransactions(const Block& block,const vector<bool>& verified) {
             }
         } catch (...) { lock_guard lock(failureMutex); failure=current_exception(); valid=false; }
     };
+    if (sharedComputeEnabled) {
+        const auto parts=(cold.size()+63)/64;
+        const bool ok=chain::compute::GetPool().Run(parts,[&](size_t part) {
+            verify(part*64,min((part+1)*64,cold.size()));return valid.load();
+        },chain::compute::Priority::Block);
+        coldSignatureNs+=GetSteadyTime()-start;if(parts>1)parallelSignatureBlocks++;
+        if(failure)rethrow_exception(failure);
+        return ok&&valid.load();
+    }
     size_t parts=blockVerifyThreads&&cold.size()>=128?min(blockVerifyNum,cold.size()/64):1;
     latch done(ptrdiff_t(parts-1));
     auto chunk=(cold.size()+parts-1)/parts;
@@ -204,9 +215,8 @@ vector<uint8_t> GenerateBlock() {
     blockBuildNs+=GetSteadyTime()-start;
     return data;
 }
-bool VerifyBlock(const vector<uint8_t>& data,Block* result=nullptr) {
-    auto start=GetSteadyTime();
-    Block block;
+bool PrepareBlockVerification(const vector<uint8_t>& data,Block& block,vector<bool>& verified,
+        shared_ptr<chain::work_consensus::Delta>& delta) {
     if (!UnSerializeBlock(data,block)) return false;
     auto header=SerializeBlockHeader(block);
     array<uint8_t,32> hash;
@@ -222,7 +232,7 @@ bool VerifyBlock(const vector<uint8_t>& data,Block* result=nullptr) {
     hashes.reserve(block.txNum);
     unordered_set<array<uint8_t,32>,GetMapHash> unique;
     unique.reserve(block.txNum);
-    vector<bool> verified(block.txNum,false);
+    verified.assign(block.txNum,false);
     {
         lock_guard lock(txpoolMutex);
         for (size_t i=0;i<block.txNum;i++) {
@@ -235,7 +245,6 @@ bool VerifyBlock(const vector<uint8_t>& data,Block* result=nullptr) {
             else verified[i]=verified[i]&&!evmPool.count(txHash);
         }
     }
-    if (!VerifyBlockTransactions(block,verified)) return false;
     for (size_t i=0;i<block.txNum;i++) {
         const auto& tx=block.txs[i];
         auto txHash=GetTransactionHash(tx);
@@ -251,21 +260,85 @@ bool VerifyBlock(const vector<uint8_t>& data,Block* result=nullptr) {
         if (expectedRoot!=block.merkleRoot) return false;
     }
     if (block.vdf && chain::vdf_consensus::config.workElection) {
-        chain::work_consensus::Delta delta;
-        if (!block.vdf->work || !chain::work_consensus::DecodeDelta(*block.vdf->work,delta)) return false;
+        delta=make_shared<chain::work_consensus::Delta>();
+        if (!block.vdf->work || !chain::work_consensus::DecodeDelta(*block.vdf->work,*delta)) return false;
         const auto round=chain::vdf_consensus::Epoch(block.height);
         if (round==UINT64_MAX) return false;
-        for (const auto& ticket:delta.tickets) {
+        for (const auto& ticket:delta->tickets) {
             if (ticket.context.chainId!=genesisRoot || ticket.context.targetEpoch!=round+1 ||
                 ticket.context.matureRounds!=(round?round-1:0)) return false;
         }
-        if (!chain::work_consensus::VerifyDeltaProofs(delta,chain::vdf_consensus::config)) return false;
+        if (!chain::work_consensus::CheckDeltaProofShape(*delta,chain::vdf_consensus::config)) return false;
         // ProcessBlock runs this before acquiring dbCommitMutex. Advance later
         // checks the ticket context and every anchor against the actual branch.
     }
+    return true;
+}
+bool VerifyBlock(const vector<uint8_t>& data,Block* result=nullptr) {
+    const auto start=GetSteadyTime();
+    Block block; vector<bool> verified; shared_ptr<chain::work_consensus::Delta> delta;
+    if (!PrepareBlockVerification(data,block,verified,delta)||!VerifyBlockTransactions(block,verified)) return false;
+    if (delta&&!chain::work_consensus::VerifyDeltaProofs(*delta,chain::vdf_consensus::config)) return false;
     if (result) *result=std::move(block);
     blockVerifyNs+=GetSteadyTime()-start;
     return true;
+}
+
+// Construction is restricted to successful verification. Chain/account checks
+// still run against the current parent when the result reaches the coordinator.
+class VerifiedBlock {
+    Block block;
+    vector<uint8_t> data;
+    VerifiedBlock(Block parsed,vector<uint8_t> bytes):block(std::move(parsed)),data(std::move(bytes)) {}
+    friend bool ProcessBlock(vector<uint8_t>,bool*,bool*,uint64_t);
+    friend bool ProcessVerifiedBlock(unique_ptr<VerifiedBlock>,bool*,bool,uint64_t);
+    friend void VerifyBlockAsync(vector<uint8_t>,function<void(unique_ptr<VerifiedBlock>,exception_ptr)>);
+};
+
+void VerifyBlockAsync(vector<uint8_t> data,function<void(unique_ptr<VerifiedBlock>,exception_ptr)> complete) {
+    struct Pending {
+        vector<uint8_t> data;
+        Block block;
+        vector<size_t> cold;
+        shared_ptr<chain::work_consensus::Delta> delta;
+        function<void(unique_ptr<VerifiedBlock>,exception_ptr)> complete;
+        uint64_t started=GetSteadyTime(),signaturesStarted=0;
+        atomic<bool> finished{false};
+    };
+    auto pending=make_shared<Pending>(); pending->data=std::move(data); pending->complete=std::move(complete);
+    auto finish=[pending](bool valid,exception_ptr error={}) {
+        if (pending->finished.exchange(true)) return;
+        unique_ptr<VerifiedBlock> result;
+        try {if (valid&&!error) {
+            result.reset(new VerifiedBlock(std::move(pending->block),std::move(pending->data)));
+            blockVerifyNs+=GetSteadyTime()-pending->started;
+        }}catch(...){error=current_exception();}
+        pending->complete(std::move(result),error);
+    };
+    try {
+        vector<bool> verified;
+        if (!PrepareBlockVerification(pending->data,pending->block,verified,pending->delta)) { finish(false); return; }
+        for(size_t i=0;i<verified.size();++i) if(!verified[i])pending->cold.push_back(i);
+        const auto parts=(pending->cold.size()+63)/64;
+        if(parts>1)parallelSignatureBlocks++;
+        pending->signaturesStarted=GetSteadyTime();
+        chain::compute::GetPool().Submit(parts,[pending](size_t part) {
+            const auto& block=pending->block;
+            for(size_t j=part*64;j<min((part+1)*64,pending->cold.size());++j) {
+                const auto i=pending->cold[j];const auto input=block.evm.find(i);
+                if(!VerifyTransaction(block.txs[i],input==block.evm.end()?span<const uint8_t>{}:span<const uint8_t>{input->second}))return false;
+            }
+            return true;
+        },[pending,finish](bool valid,exception_ptr error) {
+            if(!pending->cold.empty())coldSignatureNs+=GetSteadyTime()-pending->signaturesStarted;
+            if(!valid||error){finish(false,error);return;}
+            try {
+                if(pending->delta)chain::work_consensus::VerifyDeltaProofsAsync(pending->delta,chain::vdf_consensus::config,
+                    [finish](bool ok){finish(ok);});
+                else finish(true);
+            } catch (...) {finish(false,current_exception());}
+        },chain::compute::Priority::Block);
+    } catch (...) {finish(false,current_exception());}
 }
 void GenerateGenesisBlock() {
     lock_guard commitLock(dbCommitMutex);
@@ -333,9 +406,7 @@ bool FutureRotationBlock(const Block& block) {
     return chain::vdf_consensus::config.enabled&&chain::vdf_consensus::config.producerRotation&&
         block.vdf&&block.vdf->slot>chain::vdf_consensus::CurrentSlot();
 }
-bool ProcessBlock(vector<uint8_t> data,bool* relayReady=nullptr,bool* invalidEncoding=nullptr,uint64_t source=0) {
-    if (relayReady) *relayReady=false;
-    if (invalidEncoding) *invalidEncoding=false;
+bool NewReceivedBlock(const vector<uint8_t>& data) {
     if (data.size()<112) return false;
     auto height=ReadU64(data.data()+64);
     uint64_t current;
@@ -354,12 +425,17 @@ bool ProcessBlock(vector<uint8_t> data,bool* relayReady=nullptr,bool* invalidEnc
     }
     array<uint8_t,32> hash;memcpy(hash.data(),data.data()+80,32);
     if (HasForkBlock(hash,data)) { duplicateBlocks++; return false; }
-    Block block;
-    if (!VerifyBlock(data,&block)) {
-        if (invalidEncoding) *invalidEncoding=true;
-        return false;
-    }
+    return true;
+}
+bool ProcessVerifiedBlock(unique_ptr<VerifiedBlock> checkedBlock,bool* relayReady,bool batch,uint64_t source) {
+    if(relayReady)*relayReady=false;
+    auto& data=checkedBlock->data;auto& block=checkedBlock->block;
+    if(!NewReceivedBlock(data))return false;
+    const auto height=block.height;
+    uint64_t current;array<uint8_t,32> head;
+    {shared_lock lock(dbCommitMutex);current=DBReadBlockHeight();head=DBReadCurrentBlock();}
     if (!CheckReceivedBlockTime(block)) return false;
+    if(batch)return QueueForkBlock(std::move(block),std::move(data),false);
     // Keep tolerated future blocks in the bounded fork cache. They must not
     // replace a current-slot candidate or be committed before their own slot.
     if (FutureRotationBlock(block)) return QueueForkBlock(std::move(block),std::move(data),true);
@@ -396,6 +472,15 @@ bool ProcessBlock(vector<uint8_t> data,bool* relayReady=nullptr,bool* invalidEnc
     WakeMainLoop();
     return true;
 }
+bool ProcessBlock(vector<uint8_t> data,bool* relayReady=nullptr,bool* invalidEncoding=nullptr,uint64_t source=0) {
+    if(relayReady)*relayReady=false;
+    if(invalidEncoding)*invalidEncoding=false;
+    if(!NewReceivedBlock(data))return false;
+    Block block;
+    if(!VerifyBlock(data,&block)){if(invalidEncoding)*invalidEncoding=true;return false;}
+    return ProcessVerifiedBlock(unique_ptr<VerifiedBlock>(new VerifiedBlock(std::move(block),std::move(data))),relayReady,false,source);
+}
+
 bool CommitBlock(const Block& block,const vector<uint8_t>& data) {
     auto start=GetSteadyTime();
     if (!DBCommitBlock(block.hash,data)) return false;

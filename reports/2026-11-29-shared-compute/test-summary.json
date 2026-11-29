@@ -1,0 +1,560 @@
+{
+  "build": "WSL Ubuntu, Release -O2 -DNDEBUG",
+  "unique_tests_passed": 44,
+  "initial_environment_failures": "Nine network tests needed PyNaCl/psutil; installed locally and rerun.",
+  "tests": [
+    {
+      "name": "AccountCorrectness",
+      "seconds": 0.425536,
+      "passed": true
+    },
+    {
+      "name": "AccountNetwork",
+      "seconds": 0.463017,
+      "passed": true
+    },
+    {
+      "name": "AdmissionNetwork",
+      "seconds": 6.20887,
+      "passed": true
+    },
+    {
+      "name": "AsyncBlockCorrectness",
+      "seconds": 1.52994,
+      "passed": true
+    },
+    {
+      "name": "BlockPackingCorrectness",
+      "seconds": 1.41889,
+      "passed": true
+    },
+    {
+      "name": "BlockPackingNetwork",
+      "seconds": 23.3026,
+      "passed": true
+    },
+    {
+      "name": "ChainCorrectness",
+      "seconds": 0.511704,
+      "passed": true
+    },
+    {
+      "name": "ChainNetwork",
+      "seconds": 4.01873,
+      "passed": true
+    },
+    {
+      "name": "CompactRelayCorrectness",
+      "seconds": 0.143272,
+      "passed": true
+    },
+    {
+      "name": "ComputePoolCorrectness",
+      "seconds": 0.00753766,
+      "passed": true
+    },
+    {
+      "name": "EvmNetwork",
+      "seconds": 0.879298,
+      "passed": true
+    },
+    {
+      "name": "ExecutionReuseCorrectness",
+      "seconds": 0.358196,
+      "passed": true
+    },
+    {
+      "name": "ExperimentNetwork",
+      "seconds": 4.66229,
+      "passed": true
+    },
+    {
+      "name": "FlowCorrectness",
+      "seconds": 0.457613,
+      "passed": true
+    },
+    {
+      "name": "ForkNetwork",
+      "seconds": 0.915958,
+      "passed": true
+    },
+    {
+      "name": "ForkStateCorrectness",
+      "seconds": 23.0447,
+      "passed": true
+    },
+    {
+      "name": "IPv6Network",
+      "seconds": 0.729615,
+      "passed": true
+    },
+    {
+      "name": "PropagationNetwork",
+      "seconds": 2.30693,
+      "passed": true
+    },
+    {
+      "name": "PropagationTopology",
+      "seconds": 2.05179,
+      "passed": true
+    },
+    {
+      "name": "RelayOptimizationNetwork",
+      "seconds": 6.57936,
+      "passed": true
+    },
+    {
+      "name": "RelayTransportCorrectness",
+      "seconds": 0.0651457,
+      "passed": true
+    },
+    {
+      "name": "SendBudgetCorrectness",
+      "seconds": 0.0288977,
+      "passed": true
+    },
+    {
+      "name": "ThroughputCorrectness",
+      "seconds": 0.0541647,
+      "passed": true
+    },
+    {
+      "name": "TransactionRelayCorrectness",
+      "seconds": 0.199959,
+      "passed": true
+    },
+    {
+      "name": "VdfBlockCorrectness",
+      "seconds": 1.07308,
+      "passed": true
+    },
+    {
+      "name": "VdfContinuousNetwork",
+      "seconds": 42.2928,
+      "passed": true
+    },
+    {
+      "name": "VdfCorrectness",
+      "seconds": 1.2552,
+      "passed": true
+    },
+    {
+      "name": "VdfElectionCorrectness",
+      "seconds": 2.62286,
+      "passed": true
+    },
+    {
+      "name": "VdfNetwork",
+      "seconds": 39.2826,
+      "passed": true
+    },
+    {
+      "name": "VdfPeerProtocolCorrectness",
+      "seconds": 0.00407799,
+      "passed": true
+    },
+    {
+      "name": "VdfProducerPeersNetwork",
+      "seconds": 13.8249,
+      "passed": true
+    },
+    {
+      "name": "VdfRotationNetwork",
+      "seconds": 22.0234,
+      "passed": true
+    },
+    {
+      "name": "VdfRulesCorrectness",
+      "seconds": 1.18902,
+      "passed": true
+    },
+    {
+      "name": "VdfStateCorrectness",
+      "seconds": 1.35924,
+      "passed": true
+    },
+    {
+      "name": "WorkBatchVdfCorrectness",
+      "seconds": 10.7676,
+      "passed": true
+    },
+    {
+      "name": "WorkComputeControlCorrectness",
+      "seconds": 0.03,
+      "passed": true
+    },
+    {
+      "name": "WorkElectionCorrectness",
+      "seconds": 17.3787,
+      "passed": true
+    },
+    {
+      "name": "WorkGroupNetwork",
+      "seconds": 277.227,
+      "passed": true
+    },
+    {
+      "name": "WorkNetwork",
+      "seconds": 39.5895,
+      "passed": true
+    },
+    {
+      "name": "WorkPreparation",
+      "seconds": 1.7676,
+      "passed": true
+    },
+    {
+      "name": "WorkRulesCorrectness",
+      "seconds": 1.17451,
+      "passed": true
+    },
+    {
+      "name": "WorkStateCorrectness",
+      "seconds": 4.12129,
+      "passed": true
+    },
+    {
+      "name": "WorkTicketQueueCorrectness",
+      "seconds": 0.19,
+      "passed": true
+    },
+    {
+      "name": "WorkTicketRelayCorrectness",
+      "seconds": 0.00449163,
+      "passed": true
+    }
+  ],
+  "runs": [
+    {
+      "file": "tests.xml",
+      "results": [
+        {
+          "name": "ChainCorrectness",
+          "seconds": 0.511704,
+          "passed": true
+        },
+        {
+          "name": "AccountCorrectness",
+          "seconds": 0.425536,
+          "passed": true
+        },
+        {
+          "name": "ForkStateCorrectness",
+          "seconds": 23.0447,
+          "passed": true
+        },
+        {
+          "name": "ThroughputCorrectness",
+          "seconds": 0.0541647,
+          "passed": true
+        },
+        {
+          "name": "FlowCorrectness",
+          "seconds": 0.457613,
+          "passed": true
+        },
+        {
+          "name": "SendBudgetCorrectness",
+          "seconds": 0.0288977,
+          "passed": true
+        },
+        {
+          "name": "CompactRelayCorrectness",
+          "seconds": 0.143272,
+          "passed": true
+        },
+        {
+          "name": "TransactionRelayCorrectness",
+          "seconds": 0.199959,
+          "passed": true
+        },
+        {
+          "name": "ExecutionReuseCorrectness",
+          "seconds": 0.358196,
+          "passed": true
+        },
+        {
+          "name": "RelayTransportCorrectness",
+          "seconds": 0.0651457,
+          "passed": true
+        },
+        {
+          "name": "BlockPackingCorrectness",
+          "seconds": 1.41889,
+          "passed": true
+        },
+        {
+          "name": "VdfCorrectness",
+          "seconds": 1.2552,
+          "passed": true
+        },
+        {
+          "name": "VdfElectionCorrectness",
+          "seconds": 2.62286,
+          "passed": true
+        },
+        {
+          "name": "AsyncBlockCorrectness",
+          "seconds": 1.3125,
+          "passed": true
+        },
+        {
+          "name": "WorkTicketRelayCorrectness",
+          "seconds": 0.00449163,
+          "passed": true
+        },
+        {
+          "name": "WorkBatchVdfCorrectness",
+          "seconds": 10.7676,
+          "passed": true
+        },
+        {
+          "name": "VdfPeerProtocolCorrectness",
+          "seconds": 0.00407799,
+          "passed": true
+        },
+        {
+          "name": "VdfRulesCorrectness",
+          "seconds": 1.18902,
+          "passed": true
+        },
+        {
+          "name": "VdfBlockCorrectness",
+          "seconds": 1.07308,
+          "passed": true
+        },
+        {
+          "name": "VdfStateCorrectness",
+          "seconds": 1.35924,
+          "passed": true
+        },
+        {
+          "name": "WorkStateCorrectness",
+          "seconds": 4.12129,
+          "passed": true
+        },
+        {
+          "name": "WorkPreparation",
+          "seconds": 1.7676,
+          "passed": true
+        },
+        {
+          "name": "RelayOptimizationNetwork",
+          "seconds": 6.57936,
+          "passed": true
+        },
+        {
+          "name": "PropagationNetwork",
+          "seconds": 2.30693,
+          "passed": true
+        },
+        {
+          "name": "PropagationTopology",
+          "seconds": 2.05179,
+          "passed": true
+        },
+        {
+          "name": "VdfNetwork",
+          "seconds": 0.131184,
+          "passed": false
+        },
+        {
+          "name": "VdfRotationNetwork",
+          "seconds": 0.1186,
+          "passed": false
+        },
+        {
+          "name": "VdfProducerPeersNetwork",
+          "seconds": 0.109569,
+          "passed": false
+        },
+        {
+          "name": "VdfContinuousNetwork",
+          "seconds": 0.107453,
+          "passed": false
+        },
+        {
+          "name": "WorkNetwork",
+          "seconds": 0.111815,
+          "passed": false
+        },
+        {
+          "name": "WorkGroupNetwork",
+          "seconds": 0.112295,
+          "passed": false
+        },
+        {
+          "name": "BlockPackingNetwork",
+          "seconds": 0.124148,
+          "passed": false
+        },
+        {
+          "name": "ChainNetwork",
+          "seconds": 4.01873,
+          "passed": true
+        },
+        {
+          "name": "AccountNetwork",
+          "seconds": 0.463017,
+          "passed": true
+        },
+        {
+          "name": "ForkNetwork",
+          "seconds": 0.763805,
+          "passed": true
+        },
+        {
+          "name": "EvmNetwork",
+          "seconds": 0.879298,
+          "passed": true
+        },
+        {
+          "name": "ExperimentNetwork",
+          "seconds": 0.125523,
+          "passed": false
+        },
+        {
+          "name": "AdmissionNetwork",
+          "seconds": 5.79245,
+          "passed": true
+        },
+        {
+          "name": "IPv6Network",
+          "seconds": 0.148797,
+          "passed": false
+        }
+      ]
+    },
+    {
+      "file": "final-tests.xml",
+      "results": [
+        {
+          "name": "WorkElectionCorrectness",
+          "seconds": 17.3787,
+          "passed": true
+        },
+        {
+          "name": "ComputePoolCorrectness",
+          "seconds": 0.00608988,
+          "passed": true
+        },
+        {
+          "name": "AsyncBlockCorrectness",
+          "seconds": 1.26382,
+          "passed": true
+        },
+        {
+          "name": "VdfNetwork",
+          "seconds": 39.2826,
+          "passed": true
+        },
+        {
+          "name": "VdfRotationNetwork",
+          "seconds": 22.0234,
+          "passed": true
+        },
+        {
+          "name": "VdfProducerPeersNetwork",
+          "seconds": 13.8249,
+          "passed": true
+        },
+        {
+          "name": "VdfContinuousNetwork",
+          "seconds": 42.2928,
+          "passed": true
+        },
+        {
+          "name": "WorkNetwork",
+          "seconds": 39.7117,
+          "passed": true
+        },
+        {
+          "name": "WorkGroupNetwork",
+          "seconds": 277.227,
+          "passed": true
+        },
+        {
+          "name": "BlockPackingNetwork",
+          "seconds": 23.3026,
+          "passed": true
+        },
+        {
+          "name": "ForkNetwork",
+          "seconds": 0.720361,
+          "passed": true
+        },
+        {
+          "name": "ExperimentNetwork",
+          "seconds": 4.66229,
+          "passed": true
+        },
+        {
+          "name": "AdmissionNetwork",
+          "seconds": 6.65939,
+          "passed": true
+        },
+        {
+          "name": "IPv6Network",
+          "seconds": 0.729615,
+          "passed": true
+        }
+      ]
+    },
+    {
+      "file": "exception-tests.xml",
+      "results": [
+        {
+          "name": "ComputePoolCorrectness",
+          "seconds": 0.00753766,
+          "passed": true
+        },
+        {
+          "name": "AsyncBlockCorrectness",
+          "seconds": 1.52994,
+          "passed": true
+        },
+        {
+          "name": "WorkRulesCorrectness",
+          "seconds": 1.17451,
+          "passed": true
+        },
+        {
+          "name": "WorkNetwork",
+          "seconds": 39.5895,
+          "passed": true
+        },
+        {
+          "name": "ForkNetwork",
+          "seconds": 0.915958,
+          "passed": true
+        },
+        {
+          "name": "AdmissionNetwork",
+          "seconds": 6.20887,
+          "passed": true
+        }
+      ]
+    }
+  ],
+  "build_source_sha256": {
+    "CMakeLists.txt": "5159282bf3572446a16c318f813e520ff24b6cea637e848ccddf5d66d9ccf19f",
+    "Consensus/WorkRules.h": "dc8238fc714257ee429bfee4cceba648c5edfe1e783bffef06d64db888d49f10",
+    "Crypto/VDF.cpp": "84fca1544ad648392256fac073c4f4267c0a06337ae0664191263239c1840782",
+    "Crypto/WorkElection.h": "5549ca28e534282ff50e7b36c811ce8b7b7e175ce2c4de684449aacd91723029",
+    "Crypto/WorkProofVerifier.h": "47b300283d25b2339dd1e318abf3553b4957651ecfc73a5428b5e28394a24d4a",
+    "Network/Client.h": "a05b3282bf047c1facd006b17be6da47dbcf003ee101971ba7bc6f12328316fd",
+    "Network/Server.h": "06576fc302fdecf7b9c45b0738de7d107944312dbcbc27d286797b497d8ac895",
+    "Network/Vdf.h": "0d7e93bcb9f1a80bc0d14da283c549923187f8d5630fabac718a58e511576413",
+    "Network/WorkElection.h": "adb026408d342641f5691b5f09f0270c17102adb7a3bb7083e0ce7e3a70ad944",
+    "Test/WorkBatchVdfBenchmark.cpp": "7adff2c878da3e9159ffb999748f45c3bdf1e3d5021c7a4c391fc0cc81ba3c82",
+    "Test/WorkElectionTest.cpp": "0527b637823d21f6a6fa4871dbf3601a31cbb0f3580a94c4aad50befe1474e47",
+    "ThirdParty/chiavdf/src/proof_common.h": "b2f5c0bcd4869a45169f849a103558e3992391e3ccb53633101fee678c0e5408",
+    "Transaction/Block.h": "b93cd0b563e29110aabe7952cf62f64bb38c81afe38610cea1282f26acdc78cd",
+    "main.cpp": "fa727471d711c3e2452e472e94104af507fe383b5bd3ad1e7beab0ac28ce6a12",
+    "Crypto/ComputePool.h": "2ab2dbdc9185f61dd057eb6c9dc89693e0088892c893391dbcdf034706b08f55",
+    "Crypto/WorkComputeControl.h": "bed316663f7d762b6218f3b1a239b4cc07b4262a67aa5b52e98be091832c6151",
+    "Test/AsyncBlockTest.cpp": "74630daac2e538e5fe091b74d08a1a06a13936365ee3ba0d416cd50d840c04b2",
+    "Test/ComputePoolTest.cpp": "d8b943e3bab58f0396afb9902a9007a56d39998cda07491903a96a70f0310857",
+    "Test/WorkComputeControlTest.cpp": "299ec697deafc7bda1d71fdcc5c4cd2513424e09e99783d21fdc58b2c8911ae3"
+  }
+}

@@ -1,6 +1,7 @@
 // Independent comparison; no node, database or production consensus is started.
 #include "../Crypto/WorkBatchVdf.h"
 #include "../Crypto/WorkElection.h"
+#include "../Crypto/WorkComputeControl.h"
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -148,6 +149,23 @@ Json SelfTest() {
         ++assertions; Require(condition, message);
     };
     Check(batch::testing::CheckMultiExponentiation(), "Multi-exponentiation differs from independent powers");
+    {
+        // Fixed vectors from the implementation before parameter precomputation
+        // and the Jacobi prefilter. These bind the complete prime-ideal map.
+        batch::Context fixed;
+        fixed.chainId[0] = 51; fixed.publicKey[0] = 86;
+        fixed.iterations = 3'000'000; fixed.groupSize = 16;
+        batch::Engine mapping(fixed);
+        const auto predecessor = mapping.HashToGroup({0, {}, {}});
+        batch::Input first{1, {}, predecessor}, last{256, {}, predecessor};
+        first.anchor[0] = 1; last.anchor[1] = 1;
+        Check(Hex(mapping.HashToGroup(first)) ==
+              "010047e2f3b76cfaaf2e68e28da09ff8e4dedd04c6c56f24d7a9b19e67c08aa2644a929440cd178baec1d3a7a650ca51d887cf932278071575b62bef817ee90ca91f25f62c53ec9a55d61d591eb415209dfd07fda958edc00737092e341d04a1c00b0100",
+              "First fixed HashToGroup vector changed");
+        Check(Hex(mapping.HashToGroup(last)) ==
+              "00004b4d34e4c1915f328a00135ccc170b8bacaf5cc5908296d2da479a2056f682631d213df77c1d3cf4873630dd4f05aea65f0c96e1256ad2b97d864a61bb3b0406c339729d40ba794a11ccd4407f5d3f38a40b1344061ca1ca7ac352f1a0c398140100",
+              "Last fixed HashToGroup vector changed");
+    }
     const auto seed = Fixture("Chain/BatchBenchmark/ElectionSeed/v1");
     for (const auto rounds : {std::uint64_t(0), std::uint64_t(7), std::uint64_t(8), std::uint64_t(9),
                              std::uint64_t(15), std::uint64_t(16), std::uint64_t(31), std::uint64_t(32), std::uint64_t(100)}) {
@@ -174,6 +192,58 @@ Json SelfTest() {
         previous = record.output; records.push_back(record); proofs.push_back(proof);
     }
     const auto Window = [&](std::size_t first) { return std::span<const batch::Record>(records).subspan(first, 8); };
+    {
+        auto wideContext = context; wideContext.groupSize = 16;
+        batch::Engine wide(wideContext);
+        const auto group = std::span<const batch::Record>(records).first(16);
+        const auto proof = wide.ProveGroup(0, group);
+        Check(wide.VerifyGroup(0, group, proof), "Valid sixteen-round group rejected");
+        auto changed = std::vector<batch::Record>(group.begin(), group.end());
+        changed[7].output.fill(0xff);
+        changed[8].input.previousOutput = changed[7].output;
+        Check(!wide.VerifyGroup(0, changed, proof), "Malformed shared predecessor bypassed strict decoding");
+        const auto second = std::span<const batch::Record>(records).subspan(16, 16);
+        const auto secondProof = wide.ProveGroup(1, second);
+        Check(wide.VerifyGroup(1, second, secondProof), "Valid second sixteen-round group rejected");
+        changed.assign(second.begin(), second.end()); changed.front().input.previousOutput.fill(0xff);
+        Check(!wide.VerifyGroup(1, changed, secondProof), "Malformed first predecessor accepted");
+        std::size_t checkpoints = 0;
+        {
+            chain::work_compute::ScopedCheckpoint checkpoint([&] { ++checkpoints; });
+            Check(engine.Eval(records[0].input) == records[0], "Checkpoint changed VDF output");
+            Check(checkpoints > 0, "VDF evaluation skipped computation checkpoint");
+            checkpoints = 0;
+            Check(wide.ProveGroup(0, group) == proof, "Checkpoint changed aggregate proof");
+            Check(checkpoints > 0, "Aggregate proof skipped computation checkpoint");
+            checkpoints = 0;
+            Check(wide.VerifyGroup(0, group, proof) && checkpoints == 0,
+                  "Proof verification invoked generator checkpoint");
+        }
+        for (bool aggregate : {false, true}) {
+            bool cancelled = false;
+            chain::work_compute::ScopedCheckpoint checkpoint([] { throw chain::work_compute::Cancelled(); });
+            try {
+                if (aggregate) (void)wide.ProveGroup(0, group);
+                else (void)engine.Eval(records[0].input);
+            } catch (const chain::work_compute::Cancelled&) { cancelled = true; }
+            Check(cancelled, "Generator checkpoint cancellation was not propagated");
+        }
+        auto checkpointContext = context; checkpointContext.iterations = 8192;
+        batch::Engine cooperative(checkpointContext);
+        const auto output = cooperative.Eval(records[0].input);
+        const auto witness = cooperative.Prove(output);
+        {
+            checkpoints = 0;
+            chain::work_compute::ScopedCheckpoint checkpoint([&] {
+                ++checkpoints; std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            });
+            Check(cooperative.Eval(output.input) == output && checkpoints >= 2,
+                  "Evaluation did not resume unchanged after multiple checkpoints");
+            checkpoints = 0;
+            Check(cooperative.Prove(output) == witness && checkpoints >= 2,
+                  "Proof construction did not resume unchanged after multiple checkpoints");
+        }
+    }
     const auto valid = engine.BatchProve(Window(0));
     Check(engine.BatchVerify(Window(0), valid), "Valid batch rejected");
     const auto fixedProof = engine.ProveGroup(0, Window(0));

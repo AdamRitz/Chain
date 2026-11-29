@@ -1,5 +1,6 @@
 #include "VDF.h"
 #include "WorkBatchVdf.h"
+#include "WorkComputeControl.h"
 
 #include <algorithm>
 #include <chrono>
@@ -154,6 +155,22 @@ void CheckInput(const Input& input, const integer& discriminant) {
     }
 }
 
+struct PreparedParameters {
+    Bytes contextBytes;
+    integer count, limit;
+    unsigned bits = 0, length = 0;
+    PreparedParameters() = default;
+    PreparedParameters(const Context& context, const integer& discriminant)
+        : contextBytes(ContextBytes(context, discriminant)), limit(root(-discriminant, 4)) {
+        integer magnitude = -discriminant, upper;
+        mpz_sqrt(upper.impl, magnitude.impl); mpz_fdiv_q_2exp(upper.impl, upper.impl, 1);
+        count = (upper - integer(2)) / integer(2);
+        integer last = count - integer(1);
+        bits = static_cast<unsigned>(last.num_bits());
+        length = (bits + 7) / 8;
+    }
+};
+
 // Tonelli-Shanks for an odd prime and a nonzero quadratic residue.
 integer SquareRoot(const integer& value, const integer& prime) {
     integer q = prime - integer(1);
@@ -193,17 +210,12 @@ integer SquareRoot(const integer& value, const integer& prime) {
 // the accepted split-prime forms, not over all class-group elements. See
 // https://eprint.iacr.org/2024/034, Section 4.2/Figure 5, and
 // https://eprint.iacr.org/2024/295, Section 4.1 and Lemma 1.
-form MapInput(const Context& context, const integer& discriminant, const Input& input) {
-    CheckInput(input, discriminant);
+form MapCheckedInput(const PreparedParameters& parameters, const integer& discriminant, const Input& input) {
     auto seed = Domain("Chain/WorkBatch/HashToClassGroup/v1");
-    Append(seed, ContextBytes(context, discriminant)); AppendInput(seed, input);
+    Append(seed, parameters.contextBytes); AppendInput(seed, input);
     const auto digest = Hash(seed);
-    integer magnitude = -discriminant, upper, count;
-    mpz_sqrt(upper.impl, magnitude.impl); mpz_fdiv_q_2exp(upper.impl, upper.impl, 1);
-    count = (upper - integer(2)) / integer(2); // a=2*j+3, 0<=j<count, hence 3<=a<upper.
-    integer last = count - integer(1);
-    const auto bits = static_cast<unsigned>(last.num_bits());
-    const auto length = (bits + 7) / 8;
+    const auto& count = parameters.count; // a=2*j+3, 0<=j<count, hence 3<=a<sqrt(|D|)/2.
+    const auto bits = parameters.bits, length = parameters.length;
     for (std::uint64_t attempt = 0;; ++attempt) {
         if (attempt == std::numeric_limits<std::uint64_t>::max())
             throw std::runtime_error("Work batch hash counter exhausted");
@@ -218,7 +230,7 @@ form MapInput(const Context& context, const integer& discriminant, const Input& 
         integer index(expanded.data(), expanded.size());
         if (index >= count) continue;
         integer a = index * integer(2) + integer(3);
-        if (!mpz_probab_prime_p(a.impl, 64) || mpz_jacobi(discriminant.impl, a.impl) != 1) continue;
+        if (mpz_jacobi(discriminant.impl, a.impl) != 1 || !mpz_probab_prime_p(a.impl, 64)) continue;
         integer residue; mpz_mod(residue.impl, discriminant.impl, a.impl);
         integer b = SquareRoot(residue, a);
         if (mpz_even_p(b.impl)) b = a - b;
@@ -231,10 +243,16 @@ form MapInput(const Context& context, const integer& discriminant, const Input& 
     }
 }
 
-form Evaluate(form x, integer& discriminant, std::uint64_t iterations) {
-    integer limit = root(-discriminant, 4);
+form MapInput(const PreparedParameters& parameters, const integer& discriminant, const Input& input) {
+    CheckInput(input, discriminant);
+    return MapCheckedInput(parameters, discriminant, input);
+}
+
+form Evaluate(form x, integer& discriminant, std::uint64_t iterations, const integer* preparedLimit = nullptr) {
+    integer limit = preparedLimit ? *preparedLimit : root(-discriminant, 4);
     PulmarkReducer reducer;
     for (std::uint64_t i = 0; i < iterations; ++i) {
+        if ((i & 4095) == 0) work_compute::Checkpoint();
         nudupl_form(x, x, discriminant, limit); reducer.reduce(x);
     }
     return x;
@@ -244,12 +262,12 @@ struct Statement {
     form x, y;
     Bytes transcript;
 };
-Statement SingleStatement(const Context& context, integer& discriminant,
+Statement SingleStatement(const PreparedParameters& parameters, integer& discriminant,
                           const Record& record, Timings* timings) {
     Measure timer{timings ? &timings->hash_ms : nullptr};
-    Statement result{MapInput(context, discriminant, record.input), Decode(record.output, discriminant),
+    Statement result{MapInput(parameters, discriminant, record.input), Decode(record.output, discriminant),
                      Domain("Chain/WorkBatch/SingleStatement/v1")};
-    Append(result.transcript, ContextBytes(context, discriminant)); AppendInput(result.transcript, record.input);
+    Append(result.transcript, parameters.contextBytes); AppendInput(result.transcript, record.input);
     Append(result.transcript, Encode(result.x, discriminant)); Append(result.transcript, record.output);
     return result;
 }
@@ -313,7 +331,7 @@ form MultiExponentiate(std::span<const form> bases,
     }
     return result;
 }
-Statement BatchStatement(const Context& context, integer& discriminant,
+Statement BatchStatement(const Context& context, const PreparedParameters& parameters, integer& discriminant,
                          std::span<const Record> records, Timings* timings) {
     if (!context.groupSize || context.groupSize > kMaxGroupSize || records.size() != context.groupSize)
         throw std::invalid_argument("Work batch length must match the configured group size (1..64)");
@@ -326,12 +344,15 @@ Statement BatchStatement(const Context& context, integer& discriminant,
             (i && records[i].input.previousOutput != records[i - 1].output))
             throw std::invalid_argument("Work batch rounds are not continuous");
         Measure timer{timings ? &timings->hash_ms : nullptr};
-        xs.push_back(MapInput(context, discriminant, records[i].input));
+        // Subsequent predecessors equal the previous output, already strictly
+        // decoded below. Only the group's first predecessor needs its own decode.
+        if (i == 0) CheckInput(records[i].input, discriminant);
+        xs.push_back(MapCheckedInput(parameters, discriminant, records[i].input));
         ys.push_back(Decode(records[i].output, discriminant));
     }
     Measure timer{timings ? &timings->aggregate_ms : nullptr};
     auto transcript = Domain("Chain/WorkBatch/BatchStatement/v1");
-    Append(transcript, ContextBytes(context, discriminant));
+    Append(transcript, parameters.contextBytes);
     U64(transcript, records.front().input.round); U64(transcript, records.size());
     for (std::size_t i = 0; i < records.size(); ++i) {
         AppendInput(transcript, records[i].input);
@@ -339,7 +360,7 @@ Statement BatchStatement(const Context& context, integer& discriminant,
     }
     const auto digest = Hash(transcript);
     Statement result{form::identity(discriminant), form::identity(discriminant), std::move(transcript)};
-    integer limit = root(-discriminant, 4);
+    integer limit = parameters.limit;
     PulmarkReducer reducer;
     std::vector<integer> coefficients(records.size());
     for (std::size_t i = 0; i < records.size(); ++i) {
@@ -359,22 +380,23 @@ integer ProofPrime(const Statement& statement, integer& discriminant) {
     const auto digest = Hash(seed);
     return HashPrime(Bytes(digest.begin(), digest.end()), B_bits, {B_bits - 1});
 }
-Proof ProveStatement(Statement& statement, integer& discriminant, std::uint64_t iterations) {
+Proof ProveStatement(Statement& statement, integer& discriminant, const PreparedParameters& parameters, std::uint64_t iterations) {
     const auto prime = ProofPrime(statement, discriminant);
     integer exponent(1), quotient;
     mpz_mul_2exp(exponent.impl, exponent.impl, static_cast<mp_bitcnt_t>(iterations));
     mpz_fdiv_q(quotient.impl, exponent.impl, prime.impl);
-    integer limit = root(-discriminant, 4);
+    integer limit = parameters.limit;
     PulmarkReducer reducer;
-    auto proof = FastPowFormNucomp(statement.x, discriminant, quotient, limit, reducer);
+    auto proof = FastPowFormNucomp(statement.x, discriminant, quotient, limit, reducer,
+                                 work_compute::CurrentCheckpoint() ? &work_compute::Checkpoint : nullptr);
     return Encode(proof, discriminant);
 }
 bool VerifyStatement(Statement& statement, integer& discriminant,
-                     std::uint64_t iterations, const Proof& proof) {
+                     const PreparedParameters& parameters, std::uint64_t iterations, const Proof& proof) {
     auto witness = Decode(proof, discriminant);
     auto prime = ProofPrime(statement, discriminant);
     auto remainder = FastPow(2, iterations, prime);
-    integer limit = root(-discriminant, 4);
+    integer limit = parameters.limit;
     PulmarkReducer reducer;
     auto left = FastPowFormNucomp(witness, discriminant, prime, limit, reducer);
     auto right = FastPowFormNucomp(statement.x, discriminant, remainder, limit, reducer);
@@ -448,11 +470,13 @@ std::vector<std::uint64_t> SampleGroups(
 struct Engine::Impl {
     Context context;
     integer discriminant;
+    PreparedParameters parameters;
     explicit Impl(const Context& value) : context(value) {
         if (!vdf::ValidIterations(context.iterations)) throw std::invalid_argument("Invalid Work batch iterations");
         if (!context.groupSize || context.groupSize > kMaxGroupSize)
             throw std::invalid_argument("Work group size must be in [1, 64]");
         discriminant = SharedDiscriminant(context.chainId);
+        parameters = PreparedParameters(context, discriminant);
     }
 };
 
@@ -474,7 +498,7 @@ const Context& Engine::Parameters() const noexcept { return impl_->context; }
 Element Engine::HashToGroup(const Input& input, Timings* timings) const {
     [[maybe_unused]] vdf::ScratchForCall scratch;
     Measure timer{timings ? &timings->hash_ms : nullptr};
-    return Encode(MapInput(impl_->context, impl_->discriminant, input), impl_->discriminant);
+    return Encode(MapInput(impl_->parameters, impl_->discriminant, input), impl_->discriminant);
 }
 Record Engine::Eval(const Input& input, Timings* timings) const {
     [[maybe_unused]] vdf::ScratchForCall scratch;
@@ -482,41 +506,41 @@ Record Engine::Eval(const Input& input, Timings* timings) const {
     form x;
     {
         Measure timer{timings ? &timings->hash_ms : nullptr};
-        x = MapInput(impl_->context, discriminant, input);
+        x = MapInput(impl_->parameters, discriminant, input);
     }
     Measure timer{timings ? &timings->eval_ms : nullptr};
-    return {input, Encode(Evaluate(x, discriminant, impl_->context.iterations), discriminant)};
+    return {input, Encode(Evaluate(x, discriminant, impl_->context.iterations, &impl_->parameters.limit), discriminant)};
 }
 Proof Engine::Prove(const Record& record, Timings* timings) const {
     [[maybe_unused]] vdf::ScratchForCall scratch;
     integer discriminant = impl_->discriminant;
-    auto statement = SingleStatement(impl_->context, discriminant, record, timings);
+    auto statement = SingleStatement(impl_->parameters, discriminant, record, timings);
     Measure timer{timings ? &timings->proof_ms : nullptr};
-    return ProveStatement(statement, discriminant, impl_->context.iterations);
+    return ProveStatement(statement, discriminant, impl_->parameters, impl_->context.iterations);
 }
 bool Engine::Verify(const Record& record, const Proof& proof, Timings* timings) const noexcept {
     try {
         [[maybe_unused]] vdf::ScratchForCall scratch;
         integer discriminant = impl_->discriminant;
-        auto statement = SingleStatement(impl_->context, discriminant, record, timings);
+        auto statement = SingleStatement(impl_->parameters, discriminant, record, timings);
         Measure timer{timings ? &timings->verify_ms : nullptr};
-        return VerifyStatement(statement, discriminant, impl_->context.iterations, proof);
+        return VerifyStatement(statement, discriminant, impl_->parameters, impl_->context.iterations, proof);
     } catch (...) { return false; }
 }
 Proof Engine::BatchProve(std::span<const Record> records, Timings* timings) const {
     [[maybe_unused]] vdf::ScratchForCall scratch;
     integer discriminant = impl_->discriminant;
-    auto statement = BatchStatement(impl_->context, discriminant, records, timings);
+    auto statement = BatchStatement(impl_->context, impl_->parameters, discriminant, records, timings);
     Measure timer{timings ? &timings->proof_ms : nullptr};
-    return ProveStatement(statement, discriminant, impl_->context.iterations);
+    return ProveStatement(statement, discriminant, impl_->parameters, impl_->context.iterations);
 }
 bool Engine::BatchVerify(std::span<const Record> records, const Proof& proof, Timings* timings) const noexcept {
     try {
         [[maybe_unused]] vdf::ScratchForCall scratch;
         integer discriminant = impl_->discriminant;
-        auto statement = BatchStatement(impl_->context, discriminant, records, timings);
+        auto statement = BatchStatement(impl_->context, impl_->parameters, discriminant, records, timings);
         Measure timer{timings ? &timings->verify_ms : nullptr};
-        return VerifyStatement(statement, discriminant, impl_->context.iterations, proof);
+        return VerifyStatement(statement, discriminant, impl_->parameters, impl_->context.iterations, proof);
     } catch (...) { return false; }
 }
 Proof Engine::ProveGroup(std::uint64_t group, std::span<const Record> records, Timings* timings) const {
@@ -546,13 +570,14 @@ bool testing::CheckMultiExponentiation() noexcept {
         const auto digest = Hash(seed);
         Bytes groupSeed(digest.begin(), digest.end());
         auto discriminant = CreateDiscriminant(groupSeed, kDiscriminantBits);
+        const PreparedParameters parameters(context, discriminant);
         integer limit = root(-discriminant, 4);
         PulmarkReducer reducer;
         std::array<form, kWindowSize> bases;
         for (std::size_t i = 0; i < bases.size(); ++i) {
             Input input;
             input.anchor[0] = static_cast<std::uint8_t>(i + 1);
-            bases[i] = MapInput(context, discriminant, input);
+            bases[i] = MapInput(parameters, discriminant, input);
         }
         std::array<integer, kWindowSize> coefficients;
         auto check = [&](const auto& values) {

@@ -54,6 +54,13 @@ redistribution requirements apply to that dependency. CMake also accepts MPIR
 and MPIRXX library names with their matching headers. Windows uses native
 128-bit integers when the compiler supports them, otherwise upstream's fallback.
 
+`proof_common.h::FastPowFormNucomp` accepts an optional checkpoint callback.
+Background Work generation uses it to pause between batches of squarings while
+ticket verification is pending, or to cancel on shutdown. The callback defaults
+to null; verification never installs it. Resuming retains intermediate values
+and produces the same proof bytes. `WorkBatchVdfCorrectness` covers pause/resume,
+cancellation, and verification independent of the generation checkpoint.
+
 `Crypto/VDF.cpp` is the sole translation unit including the upstream headers.
 It fixes the challenge at 32 bytes, discriminant at 1024 bits, initial element
 at `{0x08, 0, ...}`, and proof encoding at 200 bytes (100-byte Y followed by the

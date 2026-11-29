@@ -14,7 +14,7 @@ C++20 区块链原型，使用 Boost.Asio、libsodium、默克尔树、RocksDB �
 
 ## 构建与测试
 
-历史 Work、委员会公开承诺和揭露、五人连续出块的新模式见 [WORK_ELECTION_GUIDE.md](WORK_ELECTION_GUIDE.md)。该模式需要新创世配置；本轮源码尚未编译或运行，Work 迭代次数暂设 65536。
+历史 Work、委员会公开承诺和揭露、五人连续出块的新模式见 [WORK_ELECTION_GUIDE.md](WORK_ELECTION_GUIDE.md)。新建链的 Work 迭代次数为 3000000，默认抽查 4 组、每组连续 16 周期；参数由创世配置保存。
 
 新链可在创世配置中启用基于类群 VDF 的五节点出块选择，参数、证明编码、运行规则及 Ansible 部署步骤见 [VDF_GUIDE.md](VDF_GUIDE.md)。未启用 VDF 的已有链继续使用原有规则。构建新增 GMP/GMPXX 依赖；Windows MSYS2 UCRT 安装 `mingw-w64-ucrt-x86_64-gmp`，Ubuntu 安装 `libgmp-dev`。
 
@@ -69,7 +69,7 @@ build/sender.exe --prepare bench-results/transactions.bin --count 500000
 
 ```powershell
 build/boost.exe --data data/accounts-leader --genesis bench-results/transactions.bin.genesis.json `
-  --bind 127.0.0.1 --port 8089 --io-threads 4 --verify-threads 8 --block-ms 50 --sync 1
+  --bind 127.0.0.1 --port 8089 --io-threads 2 --shared-compute 1 --compute-threads 2 --block-ms 50 --sync 1
 ```
 
 另一个终端发包：
@@ -124,10 +124,12 @@ build/sender.exe --wallet secrets/alice.wallet.json --receiver <Bob公钥> --amo
 |---|---:|---|
 | `--data` | `data/accounts-v7` | 账户和合约数据库目录 |
 | `--genesis` | 已有库读取保存的配置；新库空分配 | 初始资金和基础费 |
-| `--io-threads` | 4 | 网络输入输出（Input/Output，I/O）线程 |
-| `--verify-threads` | 8 | 交易签名验证线程 |
-| `--candidate-threads` | min(4, verify) | 候选和摘要处理线程 |
-| `--block-verify-threads` | min(4, verify) | 冷交易分片验签线程 |
+| `--io-threads` | 2 | 网络输入输出（Input/Output，I/O）线程 |
+| `--shared-compute` | 1 | 交易验签、区块交易验签和 Work 数学验证使用共享计算池 |
+| `--compute-threads` | 2 | 共享计算池线程数 |
+| `--verify-threads` | 2 | `--shared-compute 0` 时的交易签名验证线程数 |
+| `--candidate-threads` | 1 | 区块、候选和摘要处理线程 |
+| `--block-verify-threads` | 2 | `--shared-compute 0` 时的区块交易分片验签线程数 |
 | `--query-threads` | 1 | 有界查询线程池 |
 | `--signature-cache` | 524288 | 验签摘要容量，按 16 桶向上取整 |
 | `--recent-tx-cache` | 131072 | 近期完整交易数量，自动扩展原生交易字节预算 |
@@ -145,6 +147,29 @@ build/sender.exe --wallet secrets/alice.wallet.json --receiver <Bob公钥> --amo
 | `--metrics` | 空 | 保存退出统计 |
 
 先加载 `config.yaml`，再由命令行覆盖。默认监听本机回环地址。
+
+### 计算线程与 Work 验证
+
+启用 Work 选举并参与出块时，默认有 9 个应用工作线程：
+
+| 工作 | 线程数 |
+|---|---:|
+| 网络收发 | 2 |
+| 区块和摘要处理 | 1 |
+| 查询 | 1 |
+| 出块与链状态主循环 | 1 |
+| Work 生成和聚合 | 1 |
+| 选举事件处理 | 1 |
+| 共享计算池 | 2 |
+| 合计 | 9 |
+
+进程主线程以及 RocksDB 等库的内部线程另计。交易验签、区块内未验签交易和 Work 证明共用计算池；`--shared-compute 0` 恢复两个独立交易验签池，Work 数学验证继续使用计算池。
+
+普通交易每个计算任务最多处理 128 笔，区块内未验签交易每个任务最多处理 64 笔，Work 每个任务验证一组证明。区块任务优先；连续执行 8 个区块任务后，执行一个普通任务，交易任务和选举任务轮转。区块引用正在验证的选举票时，提高该票尚未执行的证明组的优先级，并复用同一次验证结果。
+
+Work 验证排队及执行期间，后台 Work 生成在计算检查点暂停，保留已计算的中间结果，验证结束后继续。区块和选举事件通过回调接收验证结果，计算线程不等待同一池中的子任务。
+
+Ansible 配置见 [work_compute.example.yml](ansible/work_compute.example.yml)。把其中的键合并到本轮测试变量的 `chain_cluster_node_settings`，保留已有的交易、区块和时钟设置。历史测试脚本的默认参数保留原样，复现旧版本时使用对应的部署包和参数。
 
 ### 交易打包与发块时间
 

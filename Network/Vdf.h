@@ -326,10 +326,14 @@ void RunVdfBlockLoop() {
             commitTime.reset();
             if (!selected.second.empty()&&CommitBlock(selected.first,selected.second)) {
                 AnnounceBlock(selected.second);forkReady=true;
+                if (VdfConsensus::config.workElection) WakeWorkControl();
             }
         };
         while (nodeRunning||blockReady||forkReady) {
-            if (ProcessForks()) { AnnounceBlock(DBReadBlockByHash(DBReadCurrentBlock())); commitTime.reset(); }
+            if (ProcessForks()) {
+                AnnounceBlock(DBReadBlockByHash(DBReadCurrentBlock()));commitTime.reset();
+                if (VdfConsensus::config.workElection) WakeWorkControl();
+            }
             // Adopt an already received parent before selecting transactions
             // and signing a new block for the continuous producer's turn.
             if (VdfConsensus::config.consecutiveBlocks) commitReady();

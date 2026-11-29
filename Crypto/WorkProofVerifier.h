@@ -1,128 +1,129 @@
 #pragma once
 
+#include "ComputePool.h"
+#include "WorkComputeControl.h"
 #include <array>
+#include <atomic>
 #include <condition_variable>
 #include <cstddef>
 #include <functional>
+#include <future>
+#include <memory>
 #include <mutex>
-#include <thread>
 
 namespace chain::work_election {
 
 enum class ProofPriority { Normal, Block };
 
-// Share one executor between network tickets and block verification. A caller
-// submits one ticket's groups and waits for both workers to finish. Concurrent
-// callers wait before submitting; waiting blocks run before ordinary tickets.
+// Mathematical groups share the transaction executor. Scheduling between
+// groups lets a newly arrived block run before the rest of an ordinary ticket.
 class ProofVerifier {
-    struct Batch {
-        const std::function<bool(std::size_t)>& verify;
-        std::size_t count;
-        std::size_t next = 0;
-        std::size_t remaining;
-        bool valid = true;
+    struct State {
+        std::mutex mutex;
+        std::condition_variable done;
+        std::array<std::size_t, 2> pending{};
+        std::size_t outstanding = 0;
+        bool stopping = false;
     };
-
-    std::mutex callers_;
-    std::condition_variable callersReady_;
-    std::array<std::size_t, 2> waiting_{};
-    bool active_ = false;
-    std::mutex mutex_;
-    std::condition_variable ready_;
-    std::condition_variable done_;
-    Batch* batch_ = nullptr;
-    bool stopping_ = false;
-    std::array<std::thread, 2> workers_;
-    inline static thread_local ProofVerifier* current_ = nullptr;
-
-    void FinishCall() noexcept {
-        {
-            std::lock_guard lock(callers_);
-            active_ = false;
+    struct Call {
+        std::shared_ptr<State> state;
+        std::shared_ptr<work_compute::ProofActivity> activity;
+        std::size_t kind;
+        std::atomic<bool> started{false};
+        std::atomic<bool> finished{false};
+        Call(std::shared_ptr<State> s, std::size_t k) : state(std::move(s)), kind(k) {
+            activity = std::make_shared<work_compute::ProofActivity>();
         }
-        callersReady_.notify_all();
-    }
-
-    void Run() {
-        current_ = this;
-        std::unique_lock lock(mutex_);
-        for (;;) {
-            ready_.wait(lock, [&] { return stopping_ || (batch_ && batch_->next < batch_->count); });
-            if (stopping_) break;
-            auto& batch = *batch_;
-            const auto group = batch.next++;
-            lock.unlock();
-            bool valid = false;
-            try { valid = batch.verify(group); } catch (...) { valid = false; }
-            lock.lock();
-            batch.valid = batch.valid && valid;
-            if (--batch.remaining == 0) done_.notify_one();
+        void Start() {
+            if (!started.exchange(true)) {
+                std::lock_guard lock(state->mutex);
+                --state->pending[kind];
+            }
         }
-        current_ = nullptr;
-    }
-
-    void Stop() noexcept {
-        {
-            std::lock_guard lock(mutex_);
-            stopping_ = true;
+        void Finish() {
+            if (finished.exchange(true)) return;
+            {
+                std::lock_guard lock(state->mutex);
+                if (!started.load()) --state->pending[kind];
+                --state->outstanding;
+            }
+            activity.reset();
+            state->done.notify_all();
         }
-        ready_.notify_all();
-        for (auto& worker : workers_) if (worker.joinable()) worker.join();
+    };
+    std::shared_ptr<State> state_ = std::make_shared<State>();
+
+    static compute::Priority Priority(ProofPriority priority) {
+        return priority == ProofPriority::Block ? compute::Priority::Block : compute::Priority::Election;
     }
 
 public:
-    ProofVerifier() {
-        try { for (auto& worker : workers_) worker = std::thread([this] { Run(); }); }
-        catch (...) { Stop(); throw; }
-    }
+    ProofVerifier() = default;
     ProofVerifier(const ProofVerifier&) = delete;
     ProofVerifier& operator=(const ProofVerifier&) = delete;
     ~ProofVerifier() {
-        // Owners must stop their callers before destroying the shared executor.
-        std::unique_lock callLock(callers_);
-        callersReady_.wait(callLock, [&] { return !active_ && waiting_[0] == 0 && waiting_[1] == 0; });
-        Stop();
+        std::unique_lock lock(state_->mutex);
+        state_->stopping = true;
+        state_->done.wait(lock, [&] { return !state_->outstanding; });
     }
 
+    // Number of submitted tickets for which no mathematical group has started.
     [[nodiscard]] std::size_t Pending(ProofPriority priority) {
-        std::lock_guard lock(callers_);
-        return waiting_[priority == ProofPriority::Block ? 1 : 0];
+        std::lock_guard lock(state_->mutex);
+        return state_->pending[priority == ProofPriority::Block ? 1 : 0];
+    }
+
+    void VerifyGroupsAsync(std::size_t count, std::function<bool(std::size_t)> verify,
+                           std::function<void(bool)> complete,
+                           ProofPriority priority = ProofPriority::Normal,
+                           std::shared_ptr<compute::PriorityToken> token = {}) {
+        if (!complete) return;
+        if (!count) { complete(true); return; }
+        if (!verify) { complete(false); return; }
+        const auto kind = priority == ProofPriority::Block ? 1u : 0u;
+        std::shared_ptr<Call> call;
+        try { call = std::make_shared<Call>(state_, kind); }
+        catch (...) { complete(false); return; }
+        bool stopped;
+        {
+            std::lock_guard lock(state_->mutex);
+            stopped = state_->stopping;
+            if (!stopped) { ++state_->pending[kind]; ++state_->outstanding; }
+        }
+        if (stopped) { complete(false); return; }
+        // Keep a callable copy for submission failures. Submit enqueues all
+        // groups atomically, so no callback can race that failure path.
+        try {
+            compute::GetPool().Submit(count,
+                [call, verify = std::move(verify)](std::size_t group) {
+                    call->Start();
+                    return verify(group);
+                },
+                [call, complete](bool valid, std::exception_ptr error) {
+                    call->Finish();
+                    complete(valid && !error);
+                }, Priority(priority), std::move(token));
+        } catch (...) {
+            call->Finish();
+            complete(false);
+        }
     }
 
     [[nodiscard]] bool VerifyGroups(std::size_t count, const std::function<bool(std::size_t)>& verify,
-                                    ProofPriority priority = ProofPriority::Normal) {
-        if (count == 0) return true;
+                                    ProofPriority priority = ProofPriority::Normal,
+                                    std::shared_ptr<compute::PriorityToken> token = {}) {
+        if (!count) return true;
         if (!verify) return false;
-        // Keep nested calls safe without waiting for the worker executing them.
-        if (current_ == this) {
-            try {
-                for (std::size_t i = 0; i < count; ++i) if (!verify(i)) return false;
-                return true;
-            } catch (...) { return false; }
+        if (compute::GetPool().IsWorker()) {
+            // No pool worker may wait for groups queued to the same pool.
+            work_compute::ProofActivity activity;
+            try { return compute::GetPool().Run(count, verify, Priority(priority), std::move(token)); }
+            catch (...) { return false; }
         }
-        {
-            std::unique_lock callLock(callers_);
-            const auto kind = priority == ProofPriority::Block ? 1 : 0;
-            ++waiting_[kind];
-            try {
-                callersReady_.wait(callLock, [&] { return !active_ && (kind == 1 || waiting_[1] == 0); });
-            } catch (...) {
-                --waiting_[kind];
-                callersReady_.notify_all();
-                throw;
-            }
-            --waiting_[kind];
-            active_ = true;
-        }
-        struct Finish { ProofVerifier& owner; ~Finish() { owner.FinishCall(); } } finish{*this};
-        Batch batch{verify, count, 0, count};
-        std::unique_lock lock(mutex_);
-        if (stopping_) return false;
-        batch_ = &batch;
-        ready_.notify_all();
-        done_.wait(lock, [&] { return batch.remaining == 0; });
-        batch_ = nullptr;
-        return batch.valid;
+        auto result = std::make_shared<std::promise<bool>>();
+        auto future = result->get_future();
+        VerifyGroupsAsync(count, verify, [result](bool valid) { result->set_value(valid); }, priority, std::move(token));
+        return future.get();
     }
 };
 

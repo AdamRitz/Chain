@@ -117,7 +117,8 @@ class PulmarkReducer {
 // Exponent 0 is the identity. GMP reports that zero has bit length 1, so a
 // length check alone would reduce the input instead of returning the identity.
 template <int Width>
-form FastPowFormNucompWidth(form x, integer &D, integer num_iterations, integer &L, PulmarkReducer& reducer)
+form FastPowFormNucompWidth(form x, integer &D, integer num_iterations, integer &L, PulmarkReducer& reducer,
+                           void (*checkpoint)() = nullptr)
 {
     static_assert(Width == 1 || Width == 4, "only the one-bit and four-bit walks are used");
     if (mpz_sgn(num_iterations.impl) < 0) {
@@ -146,6 +147,7 @@ form FastPowFormNucompWidth(form x, integer &D, integer num_iterations, integer 
     }
 
     const int nbits = num_iterations.num_bits();
+    if (checkpoint) checkpoint();
     int index = nbits - 1;
     auto take_bits = [&](int count) {
         unsigned digit = 0;
@@ -161,6 +163,7 @@ form FastPowFormNucompWidth(form x, integer &D, integer num_iterations, integer 
     assert(first_digit != 0);
     form res = table[first_digit];
 
+    unsigned checkpoint_squarings = 0;
     while (index >= 0) {
         for (int i = 0; i < Width; ++i) {
             nudupl_form(res, res, D, L);
@@ -172,6 +175,11 @@ form FastPowFormNucompWidth(form x, integer &D, integer num_iterations, integer 
             nucomp_form(res, res, table[digit], D, L);
             reduce_if_large(res);
         }
+        checkpoint_squarings += Width;
+        if (checkpoint && checkpoint_squarings >= 4096) {
+            checkpoint();
+            checkpoint_squarings = 0;
+        }
     }
 
     reducer.reduce(res);
@@ -181,7 +189,8 @@ form FastPowFormNucompWidth(form x, integer &D, integer num_iterations, integer 
 // Header checks use a 264-bit exponent. Proof construction stays under about 2^13.
 // A dense exponent pays back the 14-entry table at roughly 56 bits, so 64 sits
 // above every proof-builder call and on the fast side of the header check.
-form FastPowFormNucomp(form x, integer &D, integer num_iterations, integer &L, PulmarkReducer& reducer)
+form FastPowFormNucomp(form x, integer &D, integer num_iterations, integer &L, PulmarkReducer& reducer,
+                      void (*checkpoint)() = nullptr)
 {
     if (mpz_sgn(num_iterations.impl) < 0) {
         throw std::invalid_argument("FastPowFormNucomp exponent must be non-negative");
@@ -190,9 +199,9 @@ form FastPowFormNucomp(form x, integer &D, integer num_iterations, integer &L, P
         return form::identity(D);
     }
     if (num_iterations.num_bits() < 64) {
-        return FastPowFormNucompWidth<1>(x, D, num_iterations, L, reducer);
+        return FastPowFormNucompWidth<1>(x, D, num_iterations, L, reducer, checkpoint);
     }
-    return FastPowFormNucompWidth<4>(x, D, num_iterations, L, reducer);
+    return FastPowFormNucompWidth<4>(x, D, num_iterations, L, reducer, checkpoint);
 }
 
 # endif // PROOF_COMMON_H

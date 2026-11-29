@@ -5,6 +5,7 @@
 #include "WorkProofVerifier.h"
 
 #include <functional>
+#include <atomic>
 #include <future>
 #include <limits>
 #include <memory>
@@ -550,9 +551,10 @@ class VerificationCache {
         }
     };
     struct Entry {
-        std::promise<bool> promise;
-        std::shared_future<bool> result = promise.get_future().share();
         bool done = false;
+        bool valid = false;
+        std::vector<std::function<void(bool)>> waiting;
+        std::shared_ptr<compute::PriorityToken> priority;
     };
     std::mutex mutex_;
     std::unordered_map<Digest, std::shared_ptr<Entry>, Hash> entries_;
@@ -562,10 +564,13 @@ public:
     VerificationCache(const VerificationCache&) = delete;
     VerificationCache& operator=(const VerificationCache&) = delete;
 
-    template<class Verify>
-    bool Check(const Digest& key, Verify&& verify) {
+    void CheckAsync(const Digest& key,
+                    const std::function<void(std::function<void(bool)>)>& start,
+                    std::function<void(bool)> complete,
+                    std::shared_ptr<compute::PriorityToken> priority = {}) {
         std::shared_ptr<Entry> entry;
-        bool owner = false;
+        std::shared_ptr<compute::PriorityToken> promote;
+        bool owner = false, done = false, valid = false;
         {
             std::lock_guard lock(mutex_);
             const auto found = entries_.find(key);
@@ -576,24 +581,49 @@ public:
                     if (completed != entries_.end()) entries_.erase(completed);
                 }
                 if (entries_.size() < capacity_) {
-                    entry = std::make_shared<Entry>(); entries_.emplace(key, entry); owner = true;
+                    entry = std::make_shared<Entry>();entry->priority=priority; entries_.emplace(key, entry); owner = true;
                 }
             }
-        }
-        if (!entry) return verify();
-        if (!owner) return entry->result.get();
-        bool valid = false;
-        try { valid = verify(); } catch (...) { valid = false; }
-        entry->promise.set_value(valid);
-        {
-            std::lock_guard lock(mutex_);
-            entry->done = true;
-            if (!valid) {
-                const auto found = entries_.find(key);
-                if (found != entries_.end() && found->second == entry) entries_.erase(found);
+            if (entry) {
+                done = entry->done; valid = entry->valid;
+                if (!done) entry->waiting.push_back(std::move(complete));
+                if (!done&&priority&&priority->Get()==compute::Priority::Block) promote=entry->priority;
             }
         }
-        return valid;
+        // A scheduling allocation failure must not strand an already registered
+        // duplicate or prevent the owner from starting mathematical verification.
+        if (promote) try {compute::GetPool().Promote(promote,compute::Priority::Block);} catch (...) {}
+        if (done) { complete(valid); return; }
+        if (entry && !owner) return;
+        auto once = std::make_shared<std::atomic<bool>>(false);
+        auto finish = [this,key,entry,once,complete=std::move(complete)](bool result) mutable {
+            if (once->exchange(true)) return;
+            if (!entry) { complete(result); return; }
+            std::vector<std::function<void(bool)>> waiting;
+            {
+                std::lock_guard lock(mutex_);
+                entry->done = true; entry->valid = result;
+                waiting.swap(entry->waiting);
+                if (!result) {
+                    const auto found = entries_.find(key);
+                    if (found != entries_.end() && found->second == entry) entries_.erase(found);
+                }
+            }
+            for (auto& callback : waiting) try { callback(result); } catch (...) {}
+        };
+        try { start(finish); } catch (...) { finish(false); }
+    }
+
+    template<class Verify>
+    bool Check(const Digest& key, Verify&& verify,std::shared_ptr<compute::PriorityToken> priority = {}) {
+        std::promise<bool> promise;
+        auto result = promise.get_future();
+        CheckAsync(key, [&](auto complete) {
+            bool valid = false;
+            try { valid = verify(); } catch (...) {}
+            complete(valid);
+        }, [&](bool valid) { promise.set_value(valid); },std::move(priority));
+        return result.get();
     }
 
     std::size_t Size() { std::lock_guard lock(mutex_); return entries_.size(); }
@@ -642,6 +672,8 @@ public:
                 }
             }
         }
+        const auto priorityToken=std::make_shared<compute::PriorityToken>(
+            priority==ProofPriority::Block?compute::Priority::Block:compute::Priority::Election);
         const auto verify = [&] {
             if (!VerifyTicketSignature(ticket)) return false;
             if (grouped) {
@@ -651,7 +683,7 @@ public:
                     const auto records = detail::GroupRecords(group);
                     return engine.VerifyGroup(group.index, records, group.proof);
                 };
-                if (verifier) return verifier->VerifyGroups(groups.size(), verifyGroup, priority);
+                if (verifier) return verifier->VerifyGroups(groups.size(), verifyGroup, priority,priorityToken);
                 for (std::size_t i = 0; i < groups.size(); ++i) if (!verifyGroup(i)) return false;
                 return true;
             }
@@ -667,7 +699,7 @@ public:
                 }
                 return true;
             };
-            if (verifier) return verifier->VerifyGroups(groups.size(), verifyGroup, priority);
+            if (verifier) return verifier->VerifyGroups(groups.size(), verifyGroup, priority,priorityToken);
             for (std::size_t i = 0; i < groups.size(); ++i) if (!verifyGroup(i)) return false;
             return true;
         };
@@ -675,12 +707,108 @@ public:
         if (cache) {
             const auto encoded = detail::Encode(ticket);
             const auto key = detail::Hash("Chain/WorkElection/VerifiedTicket/v1", {encoded});
-            valid = cache->Check(key, verify);
+            valid = cache->Check(key, verify,priorityToken);
         } else valid = verify();
         if (!valid) return false;
         if (verifiedScore) *verifiedScore = DeriveScore(expected, ticket.publicKey);
         return true;
     } catch (...) { return false; }
+}
+
+// Cheap context/anchor checks happen before looking up a shared proof result.
+// The mathematical groups execute asynchronously; an in-flight duplicate adds
+// a completion callback instead of occupying a worker waiting on its future.
+inline void VerifyTicketAsync(std::shared_ptr<const Ticket> ticket, Context expected,
+                              AnchorLookup lookup, std::function<void(bool)> complete,
+                              VerificationCache* cache = nullptr, ProofVerifier* verifier = nullptr,
+                              ProofPriority priority = ProofPriority::Normal) noexcept {
+    auto once = std::make_shared<std::atomic<bool>>(false);
+    auto finish = [once,complete=std::move(complete)](bool valid) {
+        if (once->exchange(true)) return;
+        try { complete(valid); } catch (...) {}
+    };
+    try {
+        if (!ticket || ticket->context != expected || !detail::ValidContext(expected) ||
+                expected.matureRounds == 0 || !lookup) { finish(false); return; }
+        const bool grouped = expected.proofVersion == kGroupVersion;
+        if (grouped ? (!ticket->works.empty() || ticket->groups.empty() || ticket->groups.size() > kMaxGroups) :
+                      (!ticket->groups.empty() || ticket->works.empty() || ticket->works.size() > kMaxWorks)) {
+            finish(false); return;
+        }
+        auto samples = SampleGroups(expected, ticket->publicKey);
+        std::size_t count = 0;
+        for (const auto& sample : samples) count += sample.count;
+        if (TicketSampleCount(*ticket) != count) { finish(false); return; }
+        if (grouped) {
+            if (ticket->groups.size() != samples.size()) { finish(false); return; }
+            for (std::size_t i = 0; i < samples.size(); ++i) {
+                const auto& group = ticket->groups[i];
+                if (!detail::ValidGroupShape(group, expected.groupSize) ||
+                        group.index != samples[i].start / expected.groupSize) { finish(false); return; }
+                for (std::size_t offset = 0; offset < expected.groupSize; ++offset) {
+                    Digest anchor{};
+                    if (!lookup(samples[i].start + offset, anchor) || anchor != group.anchors[offset]) {
+                        finish(false); return;
+                    }
+                }
+                if (i && ticket->groups[i-1].index + 1 == group.index &&
+                        group.previousOutput != ticket->groups[i-1].outputs.back()) { finish(false); return; }
+            }
+        } else {
+            std::size_t at = 0;
+            for (const auto& sample : samples) for (std::size_t offset = 0; offset < sample.count; ++offset, ++at) {
+                const auto& work = ticket->works[at]; Digest anchor{};
+                if (work.round != sample.start + offset || !lookup(work.round, anchor) || anchor != work.anchor ||
+                        (offset && work.previousOutput != WorkOutput(ticket->works[at-1]))) { finish(false); return; }
+            }
+        }
+        const auto priorityToken=std::make_shared<compute::PriorityToken>(
+            priority==ProofPriority::Block?compute::Priority::Block:compute::Priority::Election);
+        auto start = [ticket,expected,grouped,samples=std::move(samples),verifier,priority,priorityToken](auto done) {
+            if (!VerifyTicketSignature(*ticket)) { done(false); return; }
+            std::function<bool(std::size_t)> check;
+            if (grouped) {
+                struct SharedEngine {
+                    std::once_flag initialized;
+                    std::unique_ptr<work_batch_vdf::Engine> engine;
+                };
+                auto engine = std::make_shared<SharedEngine>();
+                check = [ticket,expected,engine](std::size_t index) {
+                    std::call_once(engine->initialized, [&] {
+                        engine->engine = std::make_unique<work_batch_vdf::Engine>(work_batch_vdf::Context{
+                            expected.chainId,ticket->publicKey,expected.iterations,expected.groupSize});
+                    });
+                    const auto& group = ticket->groups[index];
+                    const auto records = detail::GroupRecords(group);
+                    return engine->engine->VerifyGroup(group.index,records,group.proof);
+                };
+            } else {
+                std::vector<std::size_t> starts; std::size_t at = 0;
+                for (const auto& sample : samples) { starts.push_back(at); at += sample.count; }
+                check = [ticket,expected,samples,starts=std::move(starts)](std::size_t index) {
+                    for (std::size_t i = starts[index]; i < starts[index]+samples[index].count; ++i) {
+                        const auto& work = ticket->works[i];
+                        if (!vdf::Verify(DeriveWorkChallenge(expected.chainId,ticket->publicKey,work,expected.iterations),
+                                         expected.iterations,work.proof)) return false;
+                    }
+                    return true;
+                };
+            }
+            // A local verifier shares the same process-wide compute executor.
+            // Keep it alive until the completion callback has run.
+            if (verifier) verifier->VerifyGroupsAsync(samples.size(),std::move(check),std::move(done),priority,priorityToken);
+            else {
+                auto owned = std::make_shared<ProofVerifier>();
+                owned->VerifyGroupsAsync(samples.size(),std::move(check),
+                    [owned,done=std::move(done)](bool valid) { done(valid); },priority,priorityToken);
+            }
+        };
+        if (cache) {
+            const auto encoded = detail::Encode(*ticket);
+            const auto key = detail::Hash("Chain/WorkElection/VerifiedTicket/v1",{encoded});
+            cache->CheckAsync(key,start,finish,priorityToken);
+        } else start(finish);
+    } catch (...) { finish(false); }
 }
 
 [[nodiscard]] inline std::vector<std::uint8_t> EncodeWork(const Work& work) {

@@ -36,6 +36,62 @@ Digest Anchor(std::uint64_t round) {
     return digest;
 }
 
+void TestAsyncCache() {
+    VerificationCache cache(2);Digest key{};key[0]=207;
+    unsigned starts=0,callbacks=0;std::function<void(bool)> finish;
+    auto start=[&](auto complete){++starts;finish=std::move(complete);};
+    cache.CheckAsync(key,start,[&](bool valid){Require(valid,"Async owner result changed");++callbacks;});
+    cache.CheckAsync(key,start,[&](bool valid){Require(valid,"Async duplicate result changed");++callbacks;});
+    Require(starts==1&&callbacks==0,"Async duplicate blocked or started another verification");
+    finish(true);finish(false);
+    Require(callbacks==2&&cache.Size()==1,"Async completion was duplicated or not cached");
+    cache.CheckAsync(key,start,[&](bool valid){Require(valid,"Async cache hit changed result");++callbacks;});
+    Require(starts==1&&callbacks==3,"Successful async result was recomputed");
+    ++key[0];
+    cache.CheckAsync(key,start,[&](bool valid){Require(!valid,"Async failure changed result");++callbacks;});
+    cache.Clear();finish(false);
+    Require(callbacks==4&&cache.Size()==0,"Clear lost pending callback or retained failure");
+    cache.CheckAsync(key,start,[&](bool valid){Require(valid,"Retry after async failure rejected");++callbacks;});
+    finish(true);Require(starts==3&&callbacks==5,"Async failure prevented retry");
+    ++key[0];
+    const auto normal=std::make_shared<chain::compute::PriorityToken>(chain::compute::Priority::Election);
+    const auto block=std::make_shared<chain::compute::PriorityToken>(chain::compute::Priority::Block);
+    cache.CheckAsync(key,start,[&](bool){++callbacks;},normal);
+    cache.CheckAsync(key,start,[&](bool){++callbacks;},block);
+    Require(normal->Get()==chain::compute::Priority::Block,"Block duplicate did not promote owner verification");
+    finish(true);Require(starts==4&&callbacks==7,"Promotion duplicated mathematical verification");
+}
+
+void TestAsyncTicket(const Ticket& ticket,const Context& context,const AnchorLookup& anchors,const SecretKey& key) {
+    VerificationCache cache(2);ProofVerifier verifier;
+    auto verify=[&](Ticket input,Context expected,AnchorLookup lookup) {
+        auto result=std::make_shared<std::promise<bool>>();auto future=result->get_future();
+        VerifyTicketAsync(std::make_shared<const Ticket>(std::move(input)),std::move(expected),std::move(lookup),
+            [result](bool valid){result->set_value(valid);},&cache,&verifier,ProofPriority::Block);
+        return future;
+    };
+    auto first=verify(ticket,context,anchors),duplicate=verify(ticket,context,anchors);
+    Require(first.get()&&duplicate.get()&&cache.Size()==1,"Concurrent async ticket verification failed");
+    auto changed=ticket;changed.signature[0]^=1;
+    Require(!verify(changed,context,anchors).get(),"Async ticket ignored invalid signature");
+    auto different=context;++different.targetEpoch;
+    Require(!verify(ticket,different,anchors).get(),"Async cache ignored election context");
+    const AnchorLookup forked=[anchors](std::uint64_t round,Digest& anchor){
+        if(!anchors(round,anchor))return false;anchor[0]^=1;return true;
+    };
+    Require(!verify(ticket,context,forked).get(),"Async cache ignored historical branch");
+    Require(VerifyTicket(ticket,context,anchors,nullptr,&cache,&verifier),"Synchronous caller could not reuse async result");
+    changed=ticket;
+    if (changed.context.proofVersion==kGroupVersion) changed.groups.front().proof.back()^=1;
+    else changed.works.front().proof.back()^=1;
+    SignTicket(changed,key);
+    Require(!verify(changed,context,anchors).get(),"Async verification accepted invalid mathematical proof");
+    auto result=std::make_shared<std::promise<bool>>();auto future=result->get_future();
+    VerifyTicketAsync(std::make_shared<const Ticket>(ticket),context,anchors,
+        [result](bool valid){result->set_value(valid);});
+    Require(future.get(),"Async default verifier failed to finish");
+}
+
 void TestBeacon(const SecretKey& key) {
     BeaconContext context; context.chainId[0] = 7; context.targetEpoch = 21; context.anchor[0] = 9;
     Digest value{}; value.fill(41);
@@ -279,9 +335,11 @@ void TestParallelExecutor() {
 
 void TestBlockPriority(bool throwInBlock) {
     ProofVerifier verifier;
-    std::promise<void> enteredPromise, releasePromise;
+    std::promise<void> enteredPromise, releasePromise, releaseSecondPromise;
     auto entered = enteredPromise.get_future();
     auto release = releasePromise.get_future().share();
+    auto releaseSecond = releaseSecondPromise.get_future().share();
+    std::atomic<unsigned> running{0};
     std::vector<unsigned> order;
     std::mutex orderMutex;
     std::future<bool> first, normal, block;
@@ -292,7 +350,7 @@ void TestBlockPriority(bool throwInBlock) {
         bool opened = false;
         void Open() { if (!opened) { opened = true; promise.set_value(); } }
         ~OpenGate() { Open(); }
-    } gate{releasePromise};
+    } gate{releasePromise}, secondGate{releaseSecondPromise};
     const auto waitPending = [&](ProofPriority priority) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (std::chrono::steady_clock::now() < deadline) {
@@ -302,12 +360,14 @@ void TestBlockPriority(bool throwInBlock) {
         return false;
     };
     first = std::async(std::launch::async, [&] {
-        return verifier.VerifyGroups(1, [&](std::size_t) {
-            enteredPromise.set_value(); release.wait(); return true;
+        return verifier.VerifyGroups(2, [&](std::size_t group) {
+            if (++running == 2) enteredPromise.set_value();
+            if (group == 0) release.wait(); else releaseSecond.wait();
+            return true;
         });
     });
     Require(entered.wait_for(std::chrono::seconds(2)) == std::future_status::ready,
-            "First proof batch did not start");
+            "First proof batch did not occupy both workers");
     normal = std::async(std::launch::async, [&] {
         return verifier.VerifyGroups(1, [&](std::size_t) {
             std::lock_guard lock(orderMutex); order.push_back(1); return true;
@@ -322,7 +382,13 @@ void TestBlockPriority(bool throwInBlock) {
         }, ProofPriority::Block);
     });
     Require(waitPending(ProofPriority::Block), "Block ticket did not queue after ordinary ticket");
+    // Leave one worker occupied. The other must select the waiting block and
+    // then the ordinary ticket, making dispatch order deterministic.
     gate.Open();
+    Require(block.wait_for(std::chrono::seconds(2)) == std::future_status::ready &&
+            normal.wait_for(std::chrono::seconds(2)) == std::future_status::ready,
+            "Free compute worker did not process pending tickets");
+    secondGate.Open();
     const bool firstResult = first.get(), normalResult = normal.get(), blockResult = block.get();
     Require(firstResult && normalResult && blockResult == !throwInBlock, "Priority batch result changed");
     Require(order == std::vector<unsigned>({2, 1}), "Waiting ordinary ticket ran before a later block");
@@ -419,6 +485,7 @@ void TestGroupTicket(const SecretKey& key) {
     };
     const AnchorLookup anchors = [](std::uint64_t round, Digest& digest) { digest = Anchor(round); return true; };
     const auto ticket = CreateTicket(context, key, {}, groupLookup);
+    TestAsyncTicket(ticket,context,anchors,key);
     Require(ticket.works.empty() && ticket.groups.size() == 4 && TicketSampleCount(ticket) == 32 &&
             TicketProofCount(ticket) == 4 && EncodedTicketSize(ticket) == 5290, "Grouped ticket dimensions invalid");
     Digest anchor{}, serialScore{}, parallelScore{};
@@ -668,7 +735,7 @@ int main() {
     try {
         Require(sodium_init() >= 0, "libsodium initialization failed");
         const auto key = MakeKey(42);
-        TestBeacon(key); TestSampling(key); TestTicket(key); TestCacheCoalescing();
+        TestBeacon(key); TestSampling(key); TestTicket(key); TestCacheCoalescing();TestAsyncCache();
         TestParallelExecutor(); TestBlockPriority(false); TestBlockPriority(true); TestParallelTicket(key); TestGroupTicket(key);
         TestConfigurableGroupSampling(key); TestConfigurableGroupTicket(key, 2, 3); TestConfigurableGroupTicket(key, 3, 32);
         std::cout << "Work election checks passed\n";

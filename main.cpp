@@ -31,7 +31,8 @@ int main(int argc,char* argv[]) {
     try {
         Utf8Arguments unicode(argc,argv);
         string configPath,dataPath="data/accounts-v7",metricsPath,genesisPath,stopFile,vdfKeyPath;
-        int ioNum=4,verifyNum=8,candidateNum=0,blockVerifyCount=0,queryNum=1,runSeconds=0;
+        int ioNum=2,verifyNum=2,candidateNum=1,blockVerifyCount=2,queryNum=1,computeNum=2,runSeconds=0;
+        sharedComputeEnabled=true;
         bool sync=true,observeClock=false;
         for (int i=1;i<argc;i++) {
             if (string(argv[i])=="--config"&&i+1<argc) configPath=argv[++i];
@@ -51,6 +52,8 @@ int main(int argc,char* argv[]) {
             if (node["vdf_bootstrap_produce"]) vdfBootstrapProduce=node["vdf_bootstrap_produce"].as<bool>();
             if (node["io_threads"]) ioNum=node["io_threads"].as<int>();
             if (node["verify_threads"]) verifyNum=node["verify_threads"].as<int>();
+            if (node["shared_compute"]) sharedComputeEnabled=node["shared_compute"].as<bool>();
+            if (node["compute_threads"]) computeNum=node["compute_threads"].as<int>();
             if (node["candidate_threads"]) candidateNum=node["candidate_threads"].as<int>();
             if (node["block_verify_threads"]) blockVerifyCount=node["block_verify_threads"].as<int>();
             if (node["query_threads"]) queryNum=node["query_threads"].as<int>();
@@ -102,6 +105,8 @@ int main(int argc,char* argv[]) {
             else if (name=="--port") listenPort=uint16_t(ParseNumber(value,1,65535));
             else if (name=="--io-threads") ioNum=int(ParseNumber(value,1,64));
             else if (name=="--verify-threads") verifyNum=int(ParseNumber(value,1,64));
+            else if (name=="--shared-compute") sharedComputeEnabled=ParseNumber(value,0,1)!=0;
+            else if (name=="--compute-threads") computeNum=int(ParseNumber(value,1,64));
             else if (name=="--candidate-threads") candidateNum=int(ParseNumber(value,1,64));
             else if (name=="--block-verify-threads") blockVerifyCount=int(ParseNumber(value,1,64));
             else if (name=="--query-threads") queryNum=int(ParseNumber(value,1,4));
@@ -158,7 +163,8 @@ int main(int argc,char* argv[]) {
         if (targetPeers>maxPeers||backupPeers.size()>1024) throw invalid_argument("Invalid backup peer configuration");
         if (!candidateNum) candidateNum=min(4,verifyNum);
         if (!blockVerifyCount) blockVerifyCount=min(4,verifyNum);
-        if (candidateNum<1||candidateNum>64||blockVerifyCount<1||blockVerifyCount>64||queryNum<1||queryNum>4) throw invalid_argument("Invalid worker configuration");
+        if (candidateNum<1||candidateNum>64||blockVerifyCount<1||blockVerifyCount>64||queryNum<1||queryNum>4||computeNum<1||computeNum>64) throw invalid_argument("Invalid worker configuration");
+        chain::compute::GetPool().Configure(size_t(computeNum));
         if (nodeClock.roundMs&&!nodeClock.candidateMs) nodeClock.candidateMs=max(1,nodeClock.roundMs/4);
         if (nodeClock.candidateMs>=nodeClock.roundMs&&nodeClock.candidateMs) throw invalid_argument("Candidate window must be shorter than round");
         InitTime();
@@ -175,11 +181,11 @@ int main(int argc,char* argv[]) {
         InitializeVdfRuntime(dataPath,vdfKeyPath);
         compactPeerKnowsTransaction=TxPeerKnowsTransaction;
         relayBeforeExecution=RelayBeforeExecution;
-        verifyThreads=make_unique<thread_pool>(verifyNum);
+        if(!sharedComputeEnabled)verifyThreads=make_unique<thread_pool>(verifyNum);
         candidateThreads=make_unique<thread_pool>(candidateNum);
         queryThreads=make_unique<thread_pool>(queryNum);
         blockVerifyNum=size_t(blockVerifyCount);
-        blockVerifyThreads=make_unique<thread_pool>(blockVerifyNum);
+        if(!sharedComputeEnabled)blockVerifyThreads=make_unique<thread_pool>(blockVerifyNum);
         auto guard=make_work_guard(io);
         auto stop=[&] { io.stop(); };
         signal_set signals(io,SIGINT,SIGTERM);
@@ -212,24 +218,32 @@ int main(int argc,char* argv[]) {
         co_spawn(make_strand(io),MaintainTransactionRelay(),onError);
         if (VdfProducerMeshEnabled()) co_spawn(make_strand(io),MaintainVdfProducerPeers(),onError);
         if (observeClock) co_spawn(make_strand(io),SynchronizeClock(),onError);
-        spdlog::info("Node ready. IO:{}, Verify:{}, BlockMs:{}, Produce:{}",ioNum,verifyNum,blockInterval,produceBlocks);
+        spdlog::info("Node ready. IO:{}, Compute:{}, Verify:{}, Candidate:{}, BlockMs:{}, Produce:{}",
+            ioNum,computeNum,sharedComputeEnabled?0:verifyNum,candidateNum,blockInterval,produceBlocks);
         thread blockThread(MainLoop);
         vector<thread> threads;
         for (int i=0;i<ioNum;i++) threads.emplace_back([&] {
             try { io.run(); } catch (...) { onError(current_exception()); }
         });
         for (auto& t:threads) t.join();
-        // 先停止网络接收，再完成已经入队的验证，最后提交剩余交易。
-        verifyThreads->join();
-        candidateThreads->join();
-        queryThreads->join();
-        queryThreads.reset();
-        candidateThreads.reset();
+        // Stop producers before draining shared computation. Keep the candidate
+        // executor alive for results posted by asynchronous block verification.
         nodeRunning=false;
         WakeMainLoop();
         blockThread.join();
         StopVdfRuntime();
-        blockVerifyThreads->join();
+        if(verifyThreads)verifyThreads->join();
+        promise<void> candidateBarrier;
+        post(*candidateThreads,[&]{candidateBarrier.set_value();});
+        candidateBarrier.get_future().wait();
+        WaitAsyncBlocks();
+        chain::compute::GetPool().WaitIdle();
+        candidateThreads->join();
+        queryThreads->join();
+        queryThreads.reset();candidateThreads.reset();
+        MainLoop(); // Commit blocks whose asynchronous checks finished during shutdown.
+        chain::compute::GetPool().Join();
+        if(blockVerifyThreads)blockVerifyThreads->join();
         blockVerifyThreads.reset();
         // 所有工作线程结束后，在 io_context 析构前释放全局节点连接。
         vector<shared_ptr<Peer>> peers;
@@ -242,9 +256,11 @@ int main(int argc,char* argv[]) {
         peers.clear();
         auto stats=GetNodeStats();
         stats["io_threads"]=ioNum;
-        stats["verify_threads"]=verifyNum;
+        stats["verify_threads"]=sharedComputeEnabled?0:verifyNum;
+        stats["shared_compute"]=sharedComputeEnabled;
+        stats["compute_threads"]=computeNum;
         stats["candidate_threads"]=candidateNum;
-        stats["block_verify_threads"]=blockVerifyCount;
+        stats["block_verify_threads"]=sharedComputeEnabled?0:blockVerifyCount;
         stats["query_threads"]=queryNum;
         stats["hardware_threads"]=thread::hardware_concurrency();
         stats["block_ms"]=blockInterval;

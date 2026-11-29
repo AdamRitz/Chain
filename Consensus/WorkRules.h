@@ -3,6 +3,7 @@
 #include "VdfRules.h"
 #include "../Crypto/WorkElection.h"
 
+#include <atomic>
 #include <memory>
 #include <map>
 
@@ -442,7 +443,7 @@ struct Schedule {
 // Run in block verification workers before taking the database commit lock.
 // This checks VDF mathematics against the ticket's declared historical hashes.
 // Advance still checks the election context and all hashes against the branch.
-[[nodiscard]] inline bool VerifyDeltaProofs(const Delta& delta, const Config& config) noexcept {
+[[nodiscard]] inline bool CheckDeltaProofShape(const Delta& delta, const Config& config) noexcept {
     try {
         const bool twoStage = config.workElectionVersion == 2;
         if (!config.workElection || delta.version != config.workElectionVersion ||
@@ -463,15 +464,55 @@ struct Schedule {
                 work_election::TicketSampleCount(ticket) > work_election::kMaxWorks ||
                 std::any_of(delta.tickets.begin(), delta.tickets.begin() + i,
                     [&](const Ticket& other) { return other.publicKey == ticket.publicKey; })) return false;
-            // VerifyTicket checks the exact sampled rounds, order and uniqueness.
-            const AnchorLookup lookup = [&](std::uint64_t round, Digest& anchor) {
-                return work_election::TicketAnchor(ticket, round, anchor);
-            };
-            if (!work_election::VerifyTicket(ticket, ticket.context, lookup, nullptr,
-                    &proofCache, &GetProofVerifier(), work_election::ProofPriority::Block)) return false;
         }
         return true;
     } catch (...) { return false; }
+}
+
+[[nodiscard]] inline bool VerifyDeltaProofs(const Delta& delta, const Config& config) noexcept {
+    if (!CheckDeltaProofShape(delta, config)) return false;
+    for (const auto& ticket : delta.tickets) {
+        const AnchorLookup lookup = [&](std::uint64_t round, Digest& anchor) {
+            return work_election::TicketAnchor(ticket, round, anchor);
+        };
+        if (!work_election::VerifyTicket(ticket, ticket.context, lookup, nullptr,
+                &proofCache, &GetProofVerifier(), work_election::ProofPriority::Block)) return false;
+    }
+    return true;
+}
+
+inline void VerifyDeltaProofsAsync(std::shared_ptr<const Delta> delta, const Config& config,
+                                  std::function<void(bool)> complete) {
+    if (!CheckDeltaProofShape(*delta, config)) { complete(false); return; }
+    // Tickets share the cache with election verification. No computation worker
+    // waits for another ticket or for the groups making up its own ticket.
+    struct Pending : std::enable_shared_from_this<Pending> {
+        std::shared_ptr<const Delta> delta;
+        std::function<void(bool)> complete;
+        std::size_t index = 0;
+        std::atomic<bool> finished{false};
+        void Finish(bool valid) noexcept {
+            if (finished.exchange(true)) return;
+            try { complete(valid); } catch (...) {}
+        }
+        void Next(bool valid) noexcept {
+            if (finished.load()) return;
+            try {
+                if (!valid || index == delta->tickets.size()) { Finish(valid); return; }
+                auto ticket = std::shared_ptr<const Ticket>(delta, &delta->tickets[index++]);
+                const auto context = ticket->context;
+                const AnchorLookup lookup = [ticket](std::uint64_t round, Digest& anchor) {
+                    return work_election::TicketAnchor(*ticket, round, anchor);
+                };
+                work_election::VerifyTicketAsync(ticket, context, lookup,
+                    [self = shared_from_this()](bool ok) { self->Next(ok); },
+                    &proofCache, &GetProofVerifier(), work_election::ProofPriority::Block);
+            } catch (...) { Finish(false); }
+        }
+    };
+    auto pending = std::make_shared<Pending>();
+    pending->delta = std::move(delta); pending->complete = std::move(complete);
+    pending->Next(true);
 }
 
 namespace detail {

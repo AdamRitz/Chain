@@ -1,9 +1,9 @@
 #pragma once
 
-// Included after the node identity and send functions in Vdf.h. Work proving
-// and received proof verification have their own workers; neither uses the
-// transaction verification pool or waits on a socket coroutine.
+// Included after the node identity and send functions in Vdf.h. One event
+// thread coordinates election messages; mathematical work uses ComputePool.
 #include "../Consensus/WorkRules.h"
+#include "../Crypto/WorkComputeControl.h"
 #include "WorkTicketQueue.h"
 #include "WorkTicketRelay.h"
 #include <condition_variable>
@@ -30,11 +30,36 @@ map<pair<uint64_t,array<uint8_t,32>>,WorkElection::Work> workLocalCache;
 struct VerifiedLocalWorkGroup {WorkElection::Group group;array<uint8_t,32> encodedHash;};
 map<pair<uint64_t,array<uint8_t,32>>,VerifiedLocalWorkGroup> workLocalGroups;
 filesystem::path workCacheDirectory,workOutputDirectory,workGroupDirectory,workSecretDirectory;
-unique_ptr<thread_pool> workVerifyThreads,workBeaconThreads;
-thread workControlThread,workTicketThread;
+thread workControlThread;
 chain::work_queue::TicketQueue workTicketQueue;
-condition_variable workTicketReady;
 bool workTicketStopping=false;
+mutex workEventMutex;
+condition_variable workEventReady;
+deque<function<void()>> workEvents;
+atomic<bool> workEventAccepting{false};
+atomic<uint64_t> workWakeVersion{0};
+// Accessed only on the election event thread. Completion callbacks return to
+// that thread before changing election state or releasing ingress reservations.
+size_t workAsyncTasks=0;
+bool workTicketVerifying=false;
+void WakeWorkControl() { ++workWakeVersion;workEventReady.notify_one(); }
+bool PostWorkEvent(function<void()> action,bool completion=false) {
+    {
+        lock_guard lock(workEventMutex);
+        if (!completion&&!workEventAccepting) return false;
+        workEvents.push_back(std::move(action));
+    }
+    WakeWorkControl();return true;
+}
+void DrainWorkEvents() {
+    // A busy receive queue must still allow phase transitions and broadcasts.
+    const auto until=std::chrono::steady_clock::now()+milliseconds(10);
+    do {
+        function<void()> action;
+        {lock_guard lock(workEventMutex);if(workEvents.empty()) break;action=std::move(workEvents.front());workEvents.pop_front();}
+        action();
+    } while (std::chrono::steady_clock::now()<until);
+}
 set<array<uint8_t,32>> workActiveMessages,workVerifiedMessages;
 deque<array<uint8_t,32>> workVerifiedOrder;
 size_t workPendingBytes=0,workPendingTickets=0,workPendingBeacons=0;
@@ -415,7 +440,7 @@ void FinishWorkMessageLocked(const array<uint8_t,32>& hash,size_t bytes,bool tic
 }
 void FinishWorkMessage(const array<uint8_t,32>& hash,size_t bytes,bool ticket,bool valid,bool parsing=false) {
     lock_guard lock(workQueueMutex);FinishWorkMessageLocked(hash,bytes,ticket,valid,parsing);
-    workTicketReady.notify_one();
+    WakeWorkControl();
 }
 void ReleaseCollectedWorkLocked(vector<chain::work_queue::PendingTicket> records) {
     for (const auto& item:records) FinishWorkMessageLocked(item.hash,item.bytes.size(),true,false);
@@ -450,34 +475,25 @@ void UpdateWorkCollectionLocked(const WorkRules::State& state,uint64_t slot) {
     // cannot add a ticket to a stage that has already finished collecting.
     if (verification&&(VdfConsensus::config.workElectionVersion>=2||!workParsingTickets)) workTicketQueue.Close();
 }
-void VerifyPendingWorkTicket(chain::work_queue::PendingTicket pending) {
+void CompletePendingWorkTicket(shared_ptr<chain::work_queue::PendingTicket> pending,
+        map<uint64_t,WorkElection::Digest> anchors,uint64_t started,bool verified) {
     bool valid=false;
     struct Release { const chain::work_queue::PendingTicket& pending;bool& valid;
-        ~Release(){FinishWorkMessage(pending.hash,pending.bytes.size(),true,valid);} } release{pending,valid};
+        ~Release(){FinishWorkMessage(pending.hash,pending.bytes.size(),true,valid);
+            workTicketVerifying=false;--workAsyncTasks;} } release{*pending,valid};
+    workProofVerifyNs+=GetSteadyTime()-started;workProofChecks+=WorkElection::TicketProofCount(pending->record);
     try {
-        if (!nodeRunning) return;
-        auto& record=pending.record;
-        auto slot=VdfConsensus::CurrentSlot();auto state=ReadWorkState(slot);
-        if (!WorkTicketVerificationAllowed(record,state,slot,pending.source)) return;
-        // The collection is closed and sorted. Stop after five valid identities.
-        if (!WorkTicketCompetitive(record,state)) {workSkippedTickets++;return;}
-        auto anchors=ReadWorkAnchors(record.context,record.publicKey);
-        const auto started=GetSteadyTime();
-        workTicketVerifyAttempts++;
-        const bool verified=WorkElection::VerifyTicket(record,record.context,[&](uint64_t round,WorkElection::Digest& anchor) {
-                auto found=anchors.find(round);if (found==anchors.end()) return false;anchor=found->second;return true;
-            },nullptr,&WorkRules::proofCache,&WorkRules::GetProofVerifier());
-        workProofVerifyNs+=GetSteadyTime()-started;workProofChecks+=WorkElection::TicketProofCount(record);
-        if (!verified) {workInvalidMessages++;return;}
-        // Proof checking can span slots or a reorganization. Check the current
-        // branch, time and completed selection again before storing the result.
+        if (!verified) {if(nodeRunning)workInvalidMessages++;return;}
+        auto& record=pending->record;
+        // Proof checking can span slots or a reorganization. Recheck the
+        // current branch, time and selection before publishing this result.
         {
             shared_lock lock(dbCommitMutex);
-            slot=VdfConsensus::CurrentSlot();auto current=ReadWorkStateLocked(slot);
+            const auto slot=VdfConsensus::CurrentSlot();auto current=ReadWorkStateLocked(slot);
             if (!nodeRunning||!WorkTicketCurrent(record,current,slot)) return;
             if (VdfConsensus::config.workElectionVersion>=2) {
                 if (!WorkRules::AnnouncementAllowsTicket(current,record,2,VdfConsensus::config)) return;
-            } else if (!WorkTicketVerificationAllowed(record,current,slot,pending.source)) return;
+            } else if (!WorkTicketVerificationAllowed(record,current,slot,pending->source)) return;
             if (anchors!=ReadWorkAnchorsLocked(record.context,record.publicKey)) return;
             if (!WorkTicketCompetitive(record,current)) {workSkippedTickets++;return;}
             valid=true;workVerifiedTickets++;
@@ -486,57 +502,72 @@ void VerifyPendingWorkTicket(chain::work_queue::PendingTicket pending) {
         WakeMainLoop();
     } catch (const exception& error) {workInvalidMessages++;spdlog::warn("Work ticket verification: {}",error.what());}
 }
-void RunWorkTicketVerification() {
-    bool waitForCollection=true;
-    for (;;) {
-        optional<chain::work_queue::PendingTicket> pending;
-        {
-            unique_lock lock(workQueueMutex);
-            if (waitForCollection) workTicketReady.wait_for(lock,milliseconds(20),[]{return workTicketStopping;});
-            waitForCollection=true;
-            if (workTicketStopping) {
-                ReleaseCollectedWorkLocked(workTicketQueue.Drain());
-                return;
-            }
+void VerifyPendingWorkTicket(chain::work_queue::PendingTicket pending) {
+    auto item=make_shared<chain::work_queue::PendingTicket>(std::move(pending));
+    bool submitted=false;
+    try {
+        auto& record=item->record;
+        const auto slot=VdfConsensus::CurrentSlot();const auto state=ReadWorkState(slot);
+        if (!nodeRunning||!WorkTicketVerificationAllowed(record,state,slot,item->source)) {
+            FinishWorkMessage(item->hash,item->bytes.size(),true,false);return;
         }
-        if (!nodeRunning) continue;
-        try {
-            shared_lock dbLock(dbCommitMutex);
-            const auto slot=VdfConsensus::CurrentSlot();const auto state=ReadWorkStateLocked(slot);
-            UpdateWorkCollectionLocked(state,slot);
-            if (!state.seedReady||state.frozen) continue;
-            const auto stage=VdfConsensus::config.workElectionVersion>=2?
-                WorkRules::VerificationStage(state,slot,VdfConsensus::config):
-                uint8_t(state.seedReady&&!state.frozen&&WorkPhase(state,slot)>=VdfConsensus::config.ticketEndSlot&&
-                    WorkPhase(state,slot)<VdfConsensus::config.proofEndSlot?1:0);
-            if (!stage) continue;
-            const auto context=WorkRules::TicketContextFor(state,VdfConsensus::config);
-            const auto verified=VerifiedWorkTickets(context,state);
-            lock_guard lock(workQueueMutex);
-            if (!workTicketQueue.Matches(context)||!workTicketQueue.Closed()) continue;
-            auto eligible=[&](const auto& item) {
-                if (VdfConsensus::config.workElectionVersion==1) return true;
-                const auto announced=WorkRules::FindAnnouncement(state,item.record.publicKey);
-                return announced&&announced->stage<=stage&&announced->ticketHash==item.announcementHash;
+        if (!WorkTicketCompetitive(record,state)) {
+            workSkippedTickets++;FinishWorkMessage(item->hash,item->bytes.size(),true,false);return;
+        }
+        auto anchors=ReadWorkAnchors(record.context,record.publicKey);
+        const auto started=GetSteadyTime();
+        workTicketVerifying=true;++workAsyncTasks;workTicketVerifyAttempts++;submitted=true;
+        auto ticket=shared_ptr<const WorkElection::Ticket>(item,&item->record);
+        auto lookup=[anchors](uint64_t round,WorkElection::Digest& anchor) {
+                auto found=anchors.find(round);if(found==anchors.end())return false;anchor=found->second;return true;
             };
-            // Tickets without a recorded hash remain for the second collection.
-            // Stop at five verified identities unless an announced smaller
-            // score still remains in the sorted queue.
-            if (verified.size()>=chain::work_queue::kSelectionSize&&
-                    none_of(workTicketQueue.Records().begin(),workTicketQueue.Records().end(),[&](const auto& item){
-                        return eligible(item)&&chain::work_queue::IsCompetitive(item.record,verified,chain::work_queue::kSelectionSize);
-                    })) {
-                if (VdfConsensus::config.workElectionVersion==1) {
-                    workSkippedTickets+=workTicketQueue.Size();
-                    ReleaseCollectedWorkLocked(workTicketQueue.ClearPending());
-                }
-            } else pending=workTicketQueue.TakeBestIf(eligible);
-        } catch (const exception& error) {spdlog::warn("Work ticket collection: {}",error.what());}
-        if (pending) {VerifyPendingWorkTicket(std::move(*pending));waitForCollection=false;}
+        WorkElection::VerifyTicketAsync(ticket,record.context,std::move(lookup),[item,anchors=std::move(anchors),started](bool verified) mutable {
+                PostWorkEvent([item,anchors=std::move(anchors),started,verified]() mutable {
+                    CompletePendingWorkTicket(item,std::move(anchors),started,verified);
+                },true);
+            },&WorkRules::proofCache,&WorkRules::GetProofVerifier());
+    } catch (const exception& error) {
+        if (submitted) {workTicketVerifying=false;--workAsyncTasks;}
+        FinishWorkMessage(item->hash,item->bytes.size(),true,false);
+        workInvalidMessages++;spdlog::warn("Work ticket verification: {}",error.what());
     }
 }
+void ScheduleWorkTicketVerification() {
+    if (!nodeRunning||workTicketVerifying) return;
+    optional<chain::work_queue::PendingTicket> pending;
+    try {
+        shared_lock dbLock(dbCommitMutex);
+        const auto slot=VdfConsensus::CurrentSlot();const auto state=ReadWorkStateLocked(slot);
+        UpdateWorkCollectionLocked(state,slot);
+        if (!state.seedReady||state.frozen) return;
+        const auto stage=VdfConsensus::config.workElectionVersion>=2?
+            WorkRules::VerificationStage(state,slot,VdfConsensus::config):
+            uint8_t(state.seedReady&&!state.frozen&&WorkPhase(state,slot)>=VdfConsensus::config.ticketEndSlot&&
+                WorkPhase(state,slot)<VdfConsensus::config.proofEndSlot?1:0);
+        if (!stage) return;
+        const auto context=WorkRules::TicketContextFor(state,VdfConsensus::config);
+        const auto verified=VerifiedWorkTickets(context,state);
+        lock_guard lock(workQueueMutex);
+        if (!workTicketQueue.Matches(context)||!workTicketQueue.Closed()) return;
+        auto eligible=[&](const auto& item) {
+            if (VdfConsensus::config.workElectionVersion==1) return true;
+            const auto announced=WorkRules::FindAnnouncement(state,item.record.publicKey);
+            return announced&&announced->stage<=stage&&announced->ticketHash==item.announcementHash;
+        };
+        if (verified.size()>=chain::work_queue::kSelectionSize&&
+                none_of(workTicketQueue.Records().begin(),workTicketQueue.Records().end(),[&](const auto& item){
+                    return eligible(item)&&chain::work_queue::IsCompetitive(item.record,verified,chain::work_queue::kSelectionSize);
+                })) {
+            if (VdfConsensus::config.workElectionVersion==1) {
+                workSkippedTickets+=workTicketQueue.Size();
+                ReleaseCollectedWorkLocked(workTicketQueue.ClearPending());
+            }
+        } else pending=workTicketQueue.TakeBestIf(eligible);
+    } catch (const exception& error) {spdlog::warn("Work ticket collection: {}",error.what());}
+    if (pending) VerifyPendingWorkTicket(std::move(*pending));
+}
 bool QueueWorkMessage(uint8_t type,vector<uint8_t> bytes,uint64_t source) {
-    if (!VdfConsensus::config.workElection||!workVerifyThreads||!workBeaconThreads) return true;
+    if (!VdfConsensus::config.workElection||!workEventAccepting) return true;
     const bool ticket=type==62;const auto hash=WorkMessageHash(type,bytes);const auto size=bytes.size();
     if (ticket&&size>chain::work_queue::kMaxTicketMessageBytes) {workQueueRejected++;return false;}
     const auto receivedSlot=VdfConsensus::CurrentSlot();
@@ -564,7 +595,7 @@ bool QueueWorkMessage(uint8_t type,vector<uint8_t> bytes,uint64_t source) {
         else {++workPendingBeacons;workPendingBeaconBytes+=size;}
     }
     try {
-        post(ticket?*workVerifyThreads:*workBeaconThreads,[type,source,hash,size,ticket,receivedSlot,receivedStage,receivedContext,bytes=std::move(bytes)]() mutable {
+        if (!PostWorkEvent([type,source,hash,size,ticket,receivedSlot,receivedStage,receivedContext,bytes=std::move(bytes)]() mutable {
             bool valid=false,transferred=false;
             struct Release { const array<uint8_t,32>& hash;size_t size;bool ticket;bool& valid;bool& transferred;
                 ~Release(){if (!transferred) FinishWorkMessage(hash,size,ticket,valid,ticket);} } release{hash,size,ticket,valid,transferred};
@@ -619,12 +650,12 @@ bool QueueWorkMessage(uint8_t type,vector<uint8_t> bytes,uint64_t source) {
                         publish=VdfConsensus::config.workElectionVersion>=2||WorkPhase(current,slot)<VdfConsensus::config.ticketEndSlot;
                     }
                     if (publish) PublishWorkTicket(relayContext,relay,source);
-                    workTicketReady.notify_one();
+                    WakeWorkControl();
                     WakeMainLoop();
                 }
                 if (valid) WakeMainLoop();
             } catch (const exception& error) {workInvalidMessages++;spdlog::warn("Work election message: {}",error.what());}
-        });
+        })) FinishWorkMessage(hash,size,ticket,false,ticket);
     } catch (...) {FinishWorkMessage(hash,size,ticket,false,ticket);throw;}
     return true;
 }
@@ -800,6 +831,7 @@ void RunWorkGroupComputation() {
 }
 void RunWorkComputation() {
     try {
+        chain::work_compute::ScopedCheckpoint checkpoint([] {chain::work_compute::GetControl().Wait(nodeRunning);});
         if (VdfConsensus::config.workProofVersion==WorkElection::kGroupVersion) {RunWorkGroupComputation();return;}
         uint64_t next=0;array<uint8_t,chain::vdf::kOutputBytes> previous{};WorkElection::Digest priorAnchor{};
         while (nodeRunning) {
@@ -819,16 +851,86 @@ void RunWorkComputation() {
             }
             previous=WorkElection::WorkOutput(work);priorAnchor=anchor;++next;workLocalCompleted=next;
         }
+    } catch (const chain::work_compute::Cancelled&) {
+        // Normal node shutdown cancels a long Eval/Prove at its next checkpoint.
     } catch (const exception& error) {
         spdlog::error("Work calculation stopped: {}",error.what());nodeFailed=true;nodeRunning=false;if (nodeIO) nodeIO->stop();
     }
 }
+struct OwnWorkTicket {
+    optional<WorkElection::Context> context;
+    shared_ptr<const WorkElection::Ticket> ticket;
+    optional<WorkRules::Announcement> announcement;
+    bool preparing=false;
+};
+void PrepareOwnWorkTicket(const shared_ptr<OwnWorkTicket>& own,const WorkElection::Context& context) {
+    // Snapshot branch anchors on the event thread. A compute worker must never
+    // wait for a database lock while block execution waits for that same pool.
+    const auto anchors=ReadWorkAnchors(context,vdfPublicKey);
+    own->preparing=true;++workAsyncTasks;
+    auto complete=[own,context](shared_ptr<const WorkElection::Ticket> ticket,optional<WorkRules::Announcement> announcement) {
+        PostWorkEvent([own,context,ticket=std::move(ticket),announcement=std::move(announcement)]() mutable {
+            --workAsyncTasks;own->preparing=false;
+            if (nodeRunning&&own->context&&*own->context==context) {
+                own->ticket=std::move(ticket);own->announcement=std::move(announcement);
+            }
+        },true);
+    };
+    try {
+        chain::compute::GetPool().Post(chain::compute::Priority::Election,[context,anchors,complete] {
+            shared_ptr<const WorkElection::Ticket> result;optional<WorkRules::Announcement> announcement;
+            try {
+                chain::work_compute::ProofActivity activity;
+                if (!nodeRunning) {complete({},{});return;}
+                map<uint64_t,WorkElection::Work> works;map<uint64_t,WorkElection::Group> groups;
+                bool available=true;
+                if (context.proofVersion==WorkElection::kGroupVersion) {
+                    for (const auto& sample:WorkElection::SampleGroups(context,vdfPublicKey)) {
+                        vector<WorkElection::Digest> groupAnchors(context.groupSize);
+                        for (size_t i=0;i<groupAnchors.size();++i) groupAnchors[i]=anchors.at(sample.start+i);
+                        WorkElection::Group group;
+                        if (!ReadLocalWorkGroup(sample.start/context.groupSize,groupAnchors,group)) {available=false;break;}
+                        groups.emplace(group.index,std::move(group));
+                    }
+                } else for (const auto& [round,anchor]:anchors) {
+                    WorkElection::Work work;if (!ReadLocalWork(round,anchor,work)) {available=false;break;}
+                    works.emplace(round,work);
+                }
+                if (available) {
+                    auto ticket=WorkElection::CreateTicket(context,vdfSecretKey,[&](uint64_t round,WorkElection::Work& work) {
+                        auto it=works.find(round);if(it==works.end())return false;work=it->second;return true;
+                    },[&](uint64_t index,WorkElection::Group& group) {
+                        auto it=groups.find(index);if(it==groups.end())return false;group=it->second;return true;
+                    });
+                    result=make_shared<const WorkElection::Ticket>(std::move(ticket));
+                    if (VdfConsensus::config.workElectionVersion>=2) announcement=WorkRules::MakeAnnouncement(*result,vdfSecretKey);
+                }
+            } catch (const exception& error) {if(nodeRunning)spdlog::warn("Work local ticket: {}",error.what());}
+            complete(std::move(result),std::move(announcement));
+        });
+    } catch (...) {complete({},{});}
+}
+void WaitWorkEvents(milliseconds maximum,optional<uint64_t> observed={}) {
+    const auto version=observed.value_or(workWakeVersion.load());
+    unique_lock lock(workEventMutex);
+    workEventReady.wait_for(lock,maximum,[&]{return !workEvents.empty()||workWakeVersion!=version;});
+}
+void DrainWorkShutdown() {
+    {lock_guard lock(workEventMutex);workEventAccepting=false;}
+    // Computation callbacks own their input. Keep the event loop alive until
+    // each callback releases its ingress reservation and pending counter.
+    for (;;) {
+        DrainWorkEvents();
+        {lock_guard lock(workEventMutex);if(!workAsyncTasks&&workEvents.empty())break;}
+        WaitWorkEvents(milliseconds(50));
+    }
+    lock_guard lock(workQueueMutex);ReleaseCollectedWorkLocked(workTicketQueue.Drain());
+}
 void RunWorkControl() {
     try {
         uint64_t lastRequest=0,lastBroadcast=0,lastTicketAttempt=0,lastTicketBroadcast=0,lastRelayRetry=0;
-        optional<WorkElection::Context> attemptedTicket;
-        shared_ptr<const WorkElection::Ticket> ownTicket;
-        optional<WorkRules::Announcement> ownAnnouncement;
+        const auto own=make_shared<OwnWorkTicket>();
+        auto& attemptedTicket=own->context;auto& ownTicket=own->ticket;auto& ownAnnouncement=own->announcement;
         optional<WorkElection::BeaconContext> secretContext;
         WorkElection::Digest secret{};
         optional<WorkElection::Commit> ownCommit;
@@ -836,6 +938,9 @@ void RunWorkControl() {
         struct ClearSecret {WorkElection::Digest& value;optional<WorkElection::Reveal>& reveal;
             ~ClearSecret(){sodium_memzero(value.data(),value.size());if(reveal)sodium_memzero(reveal->value.data(),reveal->value.size());}} clearSecret{secret,ownReveal};
         while (nodeRunning) {
+            const auto wakeVersion=workWakeVersion.load();
+            DrainWorkEvents();
+            ScheduleWorkTicketVerification();
             const auto slot=VdfConsensus::CurrentSlot();const auto state=ReadWorkState(slot);
             const auto phase=WorkPhase(state,slot);const auto beacon=WorkRules::BeaconContextFor(state);
             const auto now=GetSteadyTime();
@@ -869,32 +974,9 @@ void RunWorkControl() {
                 }
                 WorkElection::Ticket ranked;ranked.context=context;ranked.publicKey=vdfPublicKey;
                 const bool hasHistory=context.proofVersion==WorkElection::kGroupVersion?context.matureRounds>=context.groupSize:context.matureRounds!=0;
-                if (hasHistory&&!ownTicket&&now-lastTicketAttempt>=500'000'000ULL&&
+                if (hasHistory&&!ownTicket&&!own->preparing&&now-lastTicketAttempt>=500'000'000ULL&&
                         WorkTicketCollecting(ranked,state,slot)) {
-                    lastTicketAttempt=now;
-                    auto anchors=ReadWorkAnchors(context,vdfPublicKey);map<uint64_t,WorkElection::Work> works;
-                    map<uint64_t,WorkElection::Group> groups;bool complete=true;
-                    if (context.proofVersion==WorkElection::kGroupVersion) {
-                        for (const auto& sample:WorkElection::SampleGroups(context,vdfPublicKey)) {
-                            vector<WorkElection::Digest> groupAnchors(context.groupSize);
-                            for (size_t i=0;i<groupAnchors.size();++i) groupAnchors[i]=anchors.at(sample.start+i);
-                            WorkElection::Group group;
-                            if (!ReadLocalWorkGroup(sample.start/context.groupSize,groupAnchors,group)) {complete=false;break;}
-                            groups.emplace(group.index,std::move(group));
-                        }
-                    } else {
-                        for (const auto& [round,anchor]:anchors) {WorkElection::Work work;if (!ReadLocalWork(round,anchor,work)) {complete=false;break;}works.emplace(round,work);}
-                    }
-                    if (complete) {
-                        auto ticket=WorkElection::CreateTicket(context,vdfSecretKey,[&](uint64_t round,WorkElection::Work& work) {
-                            auto it=works.find(round);if (it==works.end()) return false;work=it->second;return true;
-                        },[&](uint64_t index,WorkElection::Group& group) {
-                            auto it=groups.find(index);if (it==groups.end()) return false;group=it->second;return true;
-                        });
-                        ownTicket=make_shared<const WorkElection::Ticket>(std::move(ticket));
-                        if (VdfConsensus::config.workElectionVersion>=2)
-                            ownAnnouncement=WorkRules::MakeAnnouncement(*ownTicket,vdfSecretKey);
-                    }
+                    lastTicketAttempt=now;PrepareOwnWorkTicket(own,context);
                 }
                 if (ownTicket&&WorkTicketCollecting(*ownTicket,state,slot))
                     QueueWorkMessage(62,EncodeWorkTicketMessage(*ownTicket,ownAnnouncement?&*ownAnnouncement:nullptr),0);
@@ -918,11 +1000,16 @@ void RunWorkControl() {
                 lastRequest=now;
             }
             if(now-lastRelayRetry>=100'000'000ULL) {RetryWorkTicketRequests();lastRelayRetry=now;}
-            this_thread::sleep_for(milliseconds(20));
+            // Slot deadlines and the existing 100 ms relay retry are the only
+            // periodic wakeups. Messages and proof completions wake immediately.
+            const auto slotMs=VdfConsensus::config.slotMs;
+            const auto nextSlot=slotMs-(VdfConsensus::currentTimeMs()%slotMs);
+            WaitWorkEvents(milliseconds(min(uint64_t(100),nextSlot)),wakeVersion);
         }
     } catch (const exception& error) {
         spdlog::error("Work election worker stopped: {}",error.what());nodeFailed=true;nodeRunning=false;if (nodeIO) nodeIO->stop();
     }
+    DrainWorkShutdown();
 }
 void InitializeWorkRuntime(const string& dataPath) {
     auto base=Utf8Path(dataPath)/"work-vdf"/U32ToHex(genesisRoot)/U32ToHex(vdfPublicKey)/to_string(VdfConsensus::config.workIterations);
@@ -948,20 +1035,17 @@ void InitializeWorkRuntime(const string& dataPath) {
     } else {
         for (const auto& file:filesystem::directory_iterator(workCacheDirectory)) if (file.is_regular_file()&&file.path().extension()==".work") workStoredProofs++;
     }
-    workVerifyThreads=make_unique<thread_pool>(1);workBeaconThreads=make_unique<thread_pool>(1);
     {lock_guard lock(workQueueMutex);workTicketStopping=false;}
-    workTicketThread=thread(RunWorkTicketVerification);
+    {lock_guard lock(workEventMutex);workEventAccepting=true;}
     if (produceBlocks) vdfComputeThread=thread(RunWorkComputation);
     workControlThread=thread(RunWorkControl);
 }
 void StopWorkRuntime() {
+    {lock_guard lock(workEventMutex);workEventAccepting=false;}
+    {lock_guard lock(workQueueMutex);workTicketStopping=true;}
+    WakeWorkControl();chain::work_compute::GetControl().Notify();
     if (workControlThread.joinable()) workControlThread.join();
     if (vdfComputeThread.joinable()) vdfComputeThread.join();
-    if (workVerifyThreads) {workVerifyThreads->join();workVerifyThreads.reset();}
-    {lock_guard lock(workQueueMutex);workTicketStopping=true;}
-    workTicketReady.notify_all();
-    if (workTicketThread.joinable()) workTicketThread.join();
-    if (workBeaconThreads) {workBeaconThreads->join();workBeaconThreads.reset();}
 }
 nlohmann::json GetWorkStats() {
     const auto slot=VdfConsensus::CurrentSlot();uint64_t previewSlot=slot;
@@ -996,7 +1080,7 @@ nlohmann::json GetWorkStats() {
         {"work_computed",workComputedRounds.load()},{"work_completed",workLocalCompleted.load()},{"work_stored",workStoredProofs.load()},{"work_disk_hits",workDiskHits.load()},
         {"work_stored_outputs",workStoredOutputs.load()},{"work_groups_computed",workComputedGroups.load()},
         {"work_generation_ms",workComputeNs.load()/1e6},{"pending_proofs",pendingTickets},{"pending_beacons",pendingBeacons},{"pending_bytes",pendingBytes},
-        {"work_verify_threads",2},{"work_priority_pending",priorityPending},{"work_ticket_skipped",workSkippedTickets.load()},
+        {"work_verify_threads",chain::compute::GetPool().ThreadCount()},{"work_event_threads",1},{"work_generation_paused",chain::work_compute::GetControl().ActiveProofs()!=0},{"work_priority_pending",priorityPending},{"work_ticket_skipped",workSkippedTickets.load()},
         {"work_collection_capacity",workQueueTicketLimit},{"work_collection_byte_limit",workQueueTicketByteLimit},
         {"work_selection_size",chain::work_queue::kSelectionSize},{"work_collection_closed",collectionClosed},
         {"work_ticket_parsing",parsingTickets},{"work_ticket_collected",workCollectedTickets.load()},

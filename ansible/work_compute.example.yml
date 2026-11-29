@@ -1,0 +1,9 @@
+# Merge these keys into this run's chain_cluster_node_settings.
+# Keep its existing block, transaction, clock and verification settings.
+# Requires a node build supporting --shared-compute and --compute-threads.
+chain_cluster_node_settings:
+  io-threads: 2
+  candidate-threads: 1
+  query-threads: 1
+  shared-compute: 1
+  compute-threads: 2

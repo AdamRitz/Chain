@@ -1,0 +1,44 @@
+{
+  "platform": "local Windows x86_64, MinGW GCC 15.2.0 Release O3, logical CPU 0 affinity",
+  "iterations": 3000000,
+  "hash_to_group": {
+    "before_cpu_ms": 3578.125,
+    "after_cpu_ms": 2375.0,
+    "reduction_fraction": 0.33624454148471616,
+    "inputs": 256,
+    "repeats": 3,
+    "all_outputs_equal": true,
+    "comparison": "precomputed parameters, primality first versus Jacobi first"
+  },
+  "full_group_verify": {
+    "before_cpu_ms": 134.375,
+    "after_cpu_ms": 85.9375,
+    "reduction_fraction": 0.36046511627906974,
+    "group_size": 8,
+    "batches": 5,
+    "verifications_per_batch": 20,
+    "source": "Chain/reports/2026-11-29-work-group-server/benchmark-T3000000.json",
+    "all_verifications_passed": true
+  },
+  "self_test": {
+    "assertions": 221,
+    "iterations": 4096,
+    "replay_parsing": {
+      "malformed_corpora_rejected": 23,
+      "valid_schema": true
+    },
+    "rounds": 32,
+    "self_test": "passed",
+    "witness_bytes": 100
+  },
+  "files_sha256": {
+    "benchmark-before.exe": "19f21a1ebbabeb58dbd2e46eb589d4216152ed80e793133ccbbd85aa7c23680b",
+    "hash-benchmark.cpp": "bf19ba65c485fd54240bdf970206efafa133d8d7ba15849d16f0de09cc698788",
+    "hash-jacobi-pinned.json": "ef95935989e6add70a992355d985f05c93521b237b625fe0860ecb4c8d7cf143",
+    "hash-precomputed-pinned.json": "a6b631efc302390c019f8e4fb8ce18b29501a2bdf301e703baf4d5d50fe8c974",
+    "libchain-vdf-before.a": "e50644709b5de42bbfdbc3059b4d3f166b059ce2bd9dc20b378c0c9026048295",
+    "verify-after.json": "584dc93a84442726a2437421f8cdc9777f88582b1d45a73437ffb26b3632cc62",
+    "verify-before.json": "0058f918b886d2cff2ab468b384e5427c1b78cf1edafe8e312966b56db00246b",
+    "verify-benchmark.cpp": "b6d7388cf266e5cada4ba1e979e202c65d3d2720714ff5e2e28b497d27152759"
+  }
+}
