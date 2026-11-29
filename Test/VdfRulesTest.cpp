@@ -162,6 +162,36 @@ void TestWorkGenesisVersion() {
         catch (const std::invalid_argument&) {}
         Require(genesisRoot == newRoot, "Rejected proof version changed active genesis");
     }
+    for (const auto groupSize : {1, 8, 16, 32, 64}) {
+        auto parameters = configured;
+        parameters["vdf"]["work_groups"] = 3;
+        parameters["vdf"]["work_group_size"] = groupSize;
+        SetGenesisUsers(parameters);
+        const auto parameterRoot = genesisRoot;
+        const auto parameterBytes = rules::EncodeConfig(rules::config);
+        const auto parameterExport = GetGenesisConfig();
+        Require(parameterExport["vdf"]["work_groups"] == 3 &&
+            parameterExport["vdf"]["work_group_size"] == groupSize, "Work parameters omitted from genesis");
+        SetGenesisUsers(parameterExport);
+        Require(genesisRoot == parameterRoot && rules::EncodeConfig(rules::config) == parameterBytes,
+            "Work parameter roundtrip changed genesis");
+        parameters["vdf"]["work_groups"] = 4;
+        SetGenesisUsers(parameters);
+        Require(genesisRoot != parameterRoot, "Work group count is not bound to genesis");
+        parameters["vdf"]["work_groups"] = 3;
+        parameters["vdf"]["work_group_size"] = groupSize == 1 ? 2 : 1;
+        SetGenesisUsers(parameters);
+        Require(genesisRoot != parameterRoot, "Work group length is not bound to genesis");
+    }
+    SetGenesisUsers(configured);
+    for (const auto& parameters : std::vector<std::pair<int, int>>{{0, 8}, {33, 8}, {4, 0}, {4, 65}, {5, 64}}) {
+        auto bad = configured;
+        bad["vdf"]["work_groups"] = parameters.first;
+        bad["vdf"]["work_group_size"] = parameters.second;
+        try { SetGenesisUsers(bad); throw std::runtime_error("Invalid Work group parameters accepted"); }
+        catch (const std::invalid_argument&) {}
+        Require(genesisRoot == newRoot, "Rejected group parameters changed active genesis");
+    }
     SetGenesisUsers({{"base_fee", 0}, {"accounts", nlohmann::json::array()}});
 }
 

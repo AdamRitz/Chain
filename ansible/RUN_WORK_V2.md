@@ -1,8 +1,10 @@
-# 固定八轮 Work 证明部署与测试
+# Work 聚合证明部署与测试
 
-新链参数使用 `vdf.work_proof_version=2`，每八轮生成一份证明，选举时抽查四个完整组。每轮 160 块、每块 200 ms、五人各连续出 32 块。没有 `work_proof_version` 的旧链继续使用版本 1。
+新链参数使用 `vdf.work_proof_version=2`，默认每八轮生成一份证明，选举时抽查四个完整组。`work_groups` 控制抽查组数，`work_group_size` 控制每组连续周期数；允许 1～32 组、每组 1～64 周期，总数最多 256。每轮 160 块、每块 200 ms、五人各连续出 32 块。没有 `work_proof_version` 的旧链继续使用版本 1。
 
 用户已确认正式 Work VDF 迭代次数为 **3000000**。入口读取同目录 `work-parameters.json`，要求 `confirmed_by_user=true`、`work_iterations=3000000`，同时检查已有创世配置和快照。此前速度对比和预计算使用 65536，两套数据分开保留；原小 T 入口已停用。
+
+同一文件可以设置 `work_groups` 和 `work_group_size`，省略时为 4 和 8。例如 `{"confirmed_by_user":true,"work_iterations":3000000,"work_groups":3,"work_group_size":32}`。这两个值写入创世配置并参与链 ID；改变参数需要新的创世和对应历史，已有快照参数不一致时入口会停止。下文目录和容量示例对应默认 4×8 的既有准备工作；本次参数化修改尚未编译、测试或部署。
 
 ## 一键入口
 
@@ -24,7 +26,7 @@ bash /opt/chain-work-group-3000000-20261129/run-tps.sh test
 
 `test` 是唯一连接测试服务器的模式。每档预热 2 秒、测量 30 秒、等待排空 5 秒；四档使用同一链和连续交易序号。持续处理不足或账户状态检查失败时停止后续档位。退出时停止测试进程、保存统计和日志、清理本次测试数据库。历史、Work、公钥对应的原始私钥和创世配置保留。
 
-`prepare-history` 在本机生成至少 33 轮区块，保存到独立的 `history-v2-001`。随后使用部署包内的 `work_prepare` 验证已有组并生成缺失记录，校验每个身份的历史摘要、输出链接和组记录，最后写入 `snapshot.json`。中途完成历史但 Work 尚未生成完时，可用相同命令继续。已经完成的快照直接用于后续测试。
+`prepare-history` 在本机生成至少 `work_groups * work_group_size + 1` 轮区块，默认 33 轮，保存到独立的 `history-v2-001`。随后使用部署包内的 `work_prepare` 验证已有组并生成缺失记录，校验每个身份的历史摘要、输出链接和组记录，最后写入 `snapshot.json`。中途完成历史但 Work 尚未生成完时，可用相同命令继续。已经完成的快照直接用于后续测试。
 
 旧版 `history-001` 的账本和证明继续保留。版本 2 的创世参数改变链标识，因此本轮生成独立历史。数据库恢复保留原创世时间和身份；启动后等待新的五人名单生效，再开始发送交易，超时为 180 秒。
 
@@ -59,7 +61,7 @@ ansible-playbook -i single-host.json "$SOURCE/ansible/stage.yml" \
 
 ## Work 数据与恢复检查
 
-`anchors.json` 增加 `proof_version: 2`；工具命令保持：
+`anchors.json` 包含 `proof_version: 2`、`work_groups` 和 `work_group_size`；工具命令保持：
 
 ```bash
 work_prepare --anchors history-v2-001/anchors.json \
@@ -72,8 +74,8 @@ work_prepare --anchors history-v2-001/anchors.json \
 | 文件 | 内容 | 字节数 |
 | --- | --- | ---: |
 | `outputs-v2/<round>-<anchor>.output` | 周期、区块摘要、上一输出、本轮输出 | 246 |
-| `groups-v2/<group>-<lastAnchor>.group` | 八轮摘要、组前输出、八个输出、聚合证明 | 1270 |
+| `groups-v2/<group>-<lastAnchor>.group` | L 轮摘要、组前输出、L 个输出、聚合证明 | `214 + 132 * L`，L=8 时为 1270 |
 
 33 轮每个身份保存 33 个输出、4 份组证明，原始数据为 `33 × 246 + 4 × 1270 = 13,198` 字节；100 个身份共 1,319,800 字节，归档和文件系统占用另计。末尾一轮未组成完整组，恢复时重新计算该输出。运行统计 `work_completed=32` 表示经过四份组证明验证的完整历史；测试要求每节点至少 32 轮，并且 `work_proof_version=2`。
 
-快照检查核对创世、历史摘要和归档 SHA256，检查每组的八轮顺序、区块摘要、前一输出及全部输出。节点启动后验证组证明的数学等式。每台服务器只接收自己的 Work 归档和私钥。
+快照检查核对创世参数、历史摘要和归档 SHA256，按创世组长度检查每组的轮次顺序、区块摘要、前一输出及全部输出。节点启动后验证组证明的数学等式。每台服务器只接收自己的 Work 归档和私钥。

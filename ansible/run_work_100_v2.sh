@@ -11,20 +11,25 @@ MODE=${1:-}
 RUN=${2:-work100-v2-$(date +%Y%m%d-%H%M%S)}
 [[ "$MODE" == prepare || "$MODE" == prepare-history || "$MODE" == prepare-snapshot || "$MODE" == test ]]
 [[ "$RUN" =~ ^[A-Za-z0-9_-]{1,60}$ ]]
-WORK_ITERATIONS=$("$PYTHON" - "$ROOT/work-parameters.json" <<'PY'
+WORK_PARAMETERS=$("$PYTHON" - "$ROOT/work-parameters.json" <<'PY'
 import json, sys
 p = json.load(open(sys.argv[1]))
 if (p.get('confirmed_by_user') is not True or type(p.get('work_iterations')) is not int
         or p['work_iterations'] != 3000000):
     raise SystemExit('This test series requires the confirmed Work T=3000000')
-print(p['work_iterations'])
+groups, size = p.get('work_groups', 4), p.get('work_group_size', 8)
+if (type(groups) is not int or not 1 <= groups <= 32 or
+        type(size) is not int or not 1 <= size <= 64 or groups * size > 256):
+    raise SystemExit('Work requires 1..32 groups, 1..64 rounds per group and at most 256 sampled rounds')
+print(p['work_iterations'], groups, size)
 PY
 )
+read -r WORK_ITERATIONS WORK_GROUPS WORK_GROUP_SIZE <<< "$WORK_PARAMETERS"
 export PYTHONDONTWRITEBYTECODE=1 ANSIBLE_CONFIG="$SOURCE/ansible/ansible.cfg"
 COMMON=(--plan "$PROFILE/plan.json" --dataset "$PROFILE/dataset/transactions.bin"
     --dataset-genesis "$PROFILE/dataset/transactions.bin.genesis.json"
     --dataset-manifest "$PROFILE/dataset.json" --node-settings "$ROOT/node-settings.json"
-    --work-election --work-proof-version 2 --work-iterations "$WORK_ITERATIONS" --work-groups 4 --work-group-size 8
+    --work-election --work-proof-version 2 --work-iterations "$WORK_ITERATIONS" --work-groups "$WORK_GROUPS" --work-group-size "$WORK_GROUP_SIZE"
     --rates 8000 9000 10000 11000 --duration 30 --warmup 2 --drain-seconds 5 --wallets 1024
     --readiness-timeout 180 --consensus-timeout 180)
 "$PYTHON" -c 'import json,sys; p=json.load(open(sys.argv[1])); assert len(p["nodes"])==100 and len({n["id"] for n in p["nodes"]})==100 and len(p["injectors"])==4' "$PROFILE/plan.json"
@@ -34,12 +39,16 @@ fi
 HISTORY="$ROOT/history-v2-001"
 SNAPSHOT="$HISTORY/snapshot.json"
 if [[ -f "$SNAPSHOT" ]]; then
-    "$PYTHON" - "$SNAPSHOT" "$WORK_ITERATIONS" <<'PY'
+    "$PYTHON" - "$SNAPSHOT" "$WORK_ITERATIONS" "$WORK_GROUPS" "$WORK_GROUP_SIZE" <<'PY'
 import json, pathlib, sys
 snapshot = json.loads(pathlib.Path(sys.argv[1]).read_text())
 genesis = json.loads(pathlib.Path(snapshot['genesis']).read_text())
-if genesis['vdf']['work_iterations'] != int(sys.argv[2]):
-    raise SystemExit('Snapshot Work iterations differ from WORK_ITERATIONS; prepare a matching chain first')
+vdf = genesis['vdf']
+expected = tuple(map(int, sys.argv[2:5]))
+if (vdf['work_iterations'], vdf.get('work_groups', 4), vdf.get('work_group_size', 8)) != expected:
+    raise SystemExit('Snapshot Work parameters differ from work-parameters.json; prepare a matching chain first')
+if (snapshot.get('work_groups', 4), snapshot.get('work_group_size', 8)) != expected[1:]:
+    raise SystemExit('Snapshot Work group parameters differ from its genesis')
 PY
 fi
 if [[ "$MODE" == prepare-snapshot ]]; then
@@ -61,12 +70,12 @@ if [[ "$MODE" == prepare-history ]]; then
     [[ -n ${2:-} ]] || { printf 'Pass the original prepared run name.\n' >&2; exit 2; }
     PREPARED="$ROOT/prepared/$RUN"
     [[ -f "$PREPARED/genesis.json" && ! -e "$SNAPSHOT" ]]
-    "$PYTHON" - "$PREPARED/genesis.json" "$WORK_ITERATIONS" <<'PY'
+    "$PYTHON" - "$PREPARED/genesis.json" "$WORK_ITERATIONS" "$WORK_GROUPS" "$WORK_GROUP_SIZE" <<'PY'
 import json, sys
 vdf = json.load(open(sys.argv[1]))['vdf']
 assert vdf['work_proof_version'] == 2
-if vdf['work_iterations'] != int(sys.argv[2]):
-    raise SystemExit('Prepared genesis Work iterations differ from WORK_ITERATIONS')
+if (vdf['work_iterations'], vdf.get('work_groups', 4), vdf.get('work_group_size', 8)) != tuple(map(int, sys.argv[2:5])):
+    raise SystemExit('Prepared genesis Work parameters differ from work-parameters.json')
 PY
     if [[ ! -f "$HISTORY/history.json" ]]; then
         "$PYTHON" -B "$SOURCE/ansible/scripts/work_history_prepare.py" \
@@ -90,6 +99,8 @@ PY
 import json, pathlib, sys
 history = pathlib.Path(sys.argv[1]); result = json.load(open(sys.argv[3]))
 assert result["proof_version"] == 2
+genesis = json.load(open(json.load(open(history))["genesis"]))["vdf"]
+assert (result.get("work_groups", 4), result.get("work_group_size", 8)) == (genesis.get("work_groups", 4), genesis.get("work_group_size", 8))
 with open(sys.argv[2], "xb") as target:
     target.write(history.read_bytes())
 PY

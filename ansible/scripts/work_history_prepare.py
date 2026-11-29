@@ -24,7 +24,7 @@ import subprocess
 import tarfile
 import time
 
-from work_genesis import Integer, MIN_ITERATIONS, MAX_ITERATIONS, PublicKey, ReadJson
+from work_genesis import Integer, MIN_ITERATIONS, MAX_ITERATIONS, MAX_GROUPS, MAX_GROUP_SIZE, MAX_WORKS, PublicKey, ReadJson
 
 
 FLAGS = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
@@ -60,10 +60,14 @@ def Prepared(directory):
     config = genesis.get('vdf', {})
     expected = {'enabled': True, 'work_election': True, 'producer_rotation': True,
                 'epoch_blocks': 160, 'consecutive_blocks': 32, 'slot_ms': 200,
-                'producers': 5, 'work_groups': 4, 'work_group_size': 8}
+                'producers': 5}
     if any(config.get(key) != value for key, value in expected.items()):
-        raise ValueError('Prepared genesis must use 160 blocks, 200 ms, five producers and 4x8 Work proofs')
+        raise ValueError('Prepared genesis must use 160 blocks, 200 ms and five producers')
     Integer(config.get('work_iterations'), 'work_iterations', MIN_ITERATIONS, MAX_ITERATIONS)
+    groups = Integer(config.get('work_groups', 4), 'work_groups', 1, MAX_GROUPS)
+    size = Integer(config.get('work_group_size', 8), 'work_group_size', 1, MAX_GROUP_SIZE)
+    if groups * size > MAX_WORKS:
+        raise ValueError('work_groups * work_group_size must not exceed 256')
     if type(config.get('work_proof_version', 1)) is not int or config.get('work_proof_version', 1) not in (1, 2):
         raise ValueError('Prepared genesis has an unsupported Work proof version')
     if not isinstance(identities, list) or not 5 <= len(identities) <= 100000:
@@ -197,7 +201,9 @@ class History:
         self.deadline = time.monotonic() + timeout
         self.timeout, self.ports, self.nodes = timeout, FreePorts(5), {}
         self.generations = [0] * 5
-        self.report = {'status': 'running', 'starts': [], 'stops': [], 'target_height': 5281,
+        self.required_rounds = self.genesis['vdf'].get('work_groups', 4) * self.genesis['vdf'].get('work_group_size', 8) + 1
+        self.target_height = 1 + self.required_rounds * self.genesis['vdf']['epoch_blocks']
+        self.report = {'status': 'running', 'starts': [], 'stops': [], 'target_height': self.target_height,
                        'genesis_sha256': Digest(self.genesis_path), 'binary_sha256': Digest(self.binary)}
         for index in range(5):
             (self.output / f'node{index}').mkdir(mode=0o700)
@@ -309,9 +315,9 @@ class History:
                 return None
             minimum = min(row['height'] for row in rows)
             if time.monotonic() - last_print >= 30:
-                print(json.dumps({'phase': 'history', 'height': minimum, 'target': 5281}), flush=True)
+                print(json.dumps({'phase': 'history', 'height': minimum, 'target': self.target_height}), flush=True)
                 last_print = time.monotonic()
-            if minimum < 5281:
+            if minimum < self.target_height:
                 return None
             with ThreadPoolExecutor(max_workers=5) as executor:
                 heads = list(executor.map(lambda index: Query(self.ports[index], 29, struct.pack('<Q', minimum)), range(5)))
@@ -320,7 +326,7 @@ class History:
                 return max(range(5), key=lambda index: rows[index]['height']) + 1
             return None
 
-        source = self.Wait(Complete, '33 complete common rounds') - 1
+        source = self.Wait(Complete, f'{self.required_rounds} complete common rounds') - 1
         self.Stop()
         return source
 
@@ -340,10 +346,12 @@ class History:
         if before['head'] != after['head'] or hashes[-1].hex() != after['head'] or state['transactions'] != 0:
             raise ValueError('Source canonical chain changed while collecting history')
         anchors = RoundAnchors(chain_id, hashes)
-        if len(anchors) < 33:
-            raise ValueError('Source must contain at least 33 complete rounds')
+        if len(anchors) < self.required_rounds:
+            raise ValueError(f'Source must contain at least {self.required_rounds} complete rounds')
         Save(self.output / 'anchors.json', {'chain_id': chain_id, 'iterations': self.genesis['vdf']['work_iterations'], 'anchors': anchors,
                                           'proof_version': self.genesis['vdf'].get('work_proof_version', 1),
+                                          'work_groups': self.genesis['vdf'].get('work_groups', 4),
+                                          'work_group_size': self.genesis['vdf'].get('work_group_size', 8),
                                           'height': after['height'], 'head': after['head'], 'epoch_blocks': 160})
         self.Stop()
         return chain_id, after, anchors
@@ -357,6 +365,8 @@ class History:
             files = LedgerArchive(self.output / f'node{source}' / 'db', archive)
             snapshot = {'schema': 1, 'genesis': str(self.genesis_path), 'genesis_sha256': Digest(self.genesis_path),
                         'proof_version': self.genesis['vdf'].get('work_proof_version', 1),
+                        'work_groups': self.genesis['vdf'].get('work_groups', 4),
+                        'work_group_size': self.genesis['vdf'].get('work_group_size', 8),
                         'chain_id': chain_id, 'height': state['height'], 'head': state['head'], 'transactions': 0,
                         'anchors_file': str(self.output / 'anchors.json'), 'anchors_sha256': Digest(self.output / 'anchors.json'),
                         'ledger_archive': str(archive), 'ledger_sha256': Digest(archive),

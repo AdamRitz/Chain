@@ -213,11 +213,11 @@ def Parser():
     parser.add_argument('--rates', type=int, nargs='+', help='Measure these rates on one chain, using consecutive signed transactions')
     parser.add_argument('--work-election', action='store_true', help='Create the historical Work election test chain')
     parser.add_argument('--work-snapshot', type=Path, help='Reuse a prepared empty ledger, original genesis/identities and Work proofs')
-    parser.add_argument('--work-iterations', type=int, default=65536)
+    parser.add_argument('--work-iterations', type=int, default=3000000)
     parser.add_argument('--work-groups', type=int, default=4)
     parser.add_argument('--work-group-size', type=int, default=8)
-    parser.add_argument('--work-proof-version', type=int, choices=(1, 2), default=1,
-                        help='New Work chain: 1 independent proofs, 2 fixed groups of eight rounds')
+    parser.add_argument('--work-proof-version', type=int, choices=(1, 2), default=2,
+                        help='New Work chain: 1 independent proofs, 2 aggregate proofs of work-group-size rounds')
     parser.add_argument('--consensus-timeout', type=float, help='Wait for Work history once; default 1800 seconds for Work')
     parser.add_argument('--duration', type=float, default=300, help='Formal measurement seconds, excludes warmup and drain')
     parser.add_argument('--warmup', type=float, default=2)
@@ -367,6 +367,8 @@ def Execute(args, invoke=subprocess.run):
             'warmup_seconds_per_rate': args.warmup, 'drain_seconds_per_rate': args.drain_seconds,
             'required_transactions': count, 'signed_dataset_bytes': count*176,
             'work_sample_count': samples,
+            'work_groups': genesis['vdf']['work_groups'] if args.work_election else None,
+            'work_group_size': genesis['vdf']['work_group_size'] if args.work_election else None,
             'work_proof_version': genesis['vdf'].get('work_proof_version', 1) if args.work_election else None,
             'minimum_work_startup_seconds': startup, 'restored_height': snapshot.get('height'),
             'minimum_free_bytes_per_node': 1024**3+count*1024 if args.work_election else None,

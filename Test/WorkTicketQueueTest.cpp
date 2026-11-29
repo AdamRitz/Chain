@@ -169,15 +169,27 @@ void TestCapacity() {
     Require(!noBytes.Push(Pending(1, 1)), "Zero byte bound admitted message");
     queue::TicketQueue defaults;
     defaults.Reset(Ticket(0).context);
-    for (std::uint32_t i = 0; i < 2048; ++i)
-        Require(defaults.Push(Pending(i, 0, 16384)), "Default queue rejected 2048 messages totaling 32 MiB");
-    Require(defaults.Size() == 2048 && defaults.Bytes() == 32 * 1024 * 1024,
-            "Default limits differ from 2048 messages and 32 MiB");
-    Require(!defaults.Push(Pending(2048, 0, 0)), "Default queue admitted a 2049th identity");
+    for (std::uint32_t i = 0; i < queue::kCollectionCapacity; ++i)
+        Require(defaults.Push(Pending(i, 0, election::kMaxTicketBytes)),
+                "Default byte budget rejected the maximum number of largest legal tickets");
+    Require(defaults.Size() == queue::kCollectionCapacity && defaults.Bytes() == queue::kCollectionByteLimit &&
+            defaults.Bytes() == queue::kCollectionCapacity * election::kMaxTicketBytes,
+            "Default capacity and byte limit disagree");
+    Require(!defaults.Push(Pending(queue::kCollectionCapacity, 0, 0)), "Default queue exceeded identity limit");
     defaults.Reset(Ticket(0).context);
-    Require(!defaults.Push(Pending(1, 0, 32 * 1024 * 1024 + 1)), "Default queue exceeded 32 MiB");
-    Require(defaults.Push(Pending(1, 0, 32 * 1024 * 1024)), "Exact default byte bound rejected");
-    Require(!defaults.Push(Pending(2, 0, 1)), "Default queue exceeded total byte bound");
+    queue::TicketQueue byteBound(2, election::kMaxTicketBytes);
+    byteBound.Reset(Ticket(0).context);
+    Require(!byteBound.Push(Pending(1, 0, election::kMaxTicketBytes + 1)), "Oversized single message exceeded byte bound");
+    Require(byteBound.Push(Pending(1, 0, election::kMaxTicketBytes)), "Exact configured byte bound rejected");
+    Require(!byteBound.Push(Pending(2, 0, 1)), "Queue exceeded total byte bound");
+    for (std::uint32_t groups = 1; groups <= election::kMaxGroups; ++groups)
+        for (std::uint32_t size = 1; size <= election::kMaxGroupSize; ++size) {
+            if (std::size_t(groups) * size > election::kMaxWorks) continue;
+            const auto ticketBytes = election::kTicketHeaderBytes + groups * election::GroupBytes(size) + crypto_sign_BYTES;
+            Require(ticketBytes <= election::kMaxTicketBytes &&
+                    queue::kCollectionCapacity * ticketBytes <= queue::kCollectionByteLimit,
+                    "Legal aggregate parameters exceed the collection budget");
+        }
 }
 
 void TestVerifiedThreshold() {

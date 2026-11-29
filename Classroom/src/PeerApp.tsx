@@ -194,7 +194,7 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
   const [notice, setNotice] = useState("");
   const [password, setPassword] = useState("");
   const [title, setTitle] = useChainField(drafts, chainId, "title");
-  const [workIterations, setWorkIterations] = useState(65536);
+  const [workIterations, setWorkIterations] = useState(3000000);
   const [workGroups, setWorkGroups] = useState(4);
   const [workGroupSize, setWorkGroupSize] = useState(8);
   const validWorkParameters = Number.isInteger(workIterations) && workIterations >= 4096 && workIterations <= 100000000 &&
@@ -299,7 +299,7 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
     let scope = apiView.Capture();
     try {
       if (joining && !CanJoinPreview(joinPreview, joinPreview?.id || "")) throw Error("正在连接节点并获取链配置，请稍候。");
-      if (!joining && !validWorkParameters) throw Error("请检查 Work 参数，抽查总数最多 256 份。");
+      if (!joining && !validWorkParameters) throw Error("请检查 Work 参数，抽查总数最多 256 个周期。");
       if (!s.unlocked)
         await request(
           s.has_wallet ? "unlock" : "wallet_create",
@@ -939,7 +939,7 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
                     <div><dt>已选成员</dt><dd>{s.running && !s.connection_error && Array.isArray(s.vdf.producers) ? `${s.vdf.producers.length} / ${s.vdf.producer_limit}` : "—"}</dd></div>
                     {s.vdf.work_election && <>
                       <div><dt>Work 迭代次数</dt><dd>{number(s.vdf.work_iterations)}</dd></div>
-                      <div><dt>历史抽查</dt><dd>{s.vdf.work_groups} 组 × {s.vdf.work_group_size} 份</dd></div>
+                      <div><dt>历史抽查</dt><dd>{s.vdf.work_groups} 组 × {s.vdf.work_group_size} 周期</dd></div>
                       <div><dt>本地 Work</dt><dd>{s.running ? number(s.vdf.work_stored || 0) : "—"}</dd></div>
                     </>}
                     {s.vdf.producer_rotation && <div><dt>当前生产者</dt><dd className="mono" title={s.running && !s.connection_error ? s.vdf.scheduled_producer || "" : ""}>{s.running && !s.connection_error && s.vdf.scheduled_producer ? short(s.vdf.scheduled_producer, 12) : "—"}</dd></div>}
@@ -1073,7 +1073,8 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
                   <summary>共识参数</summary>
                   <label className="field">Work 迭代次数<input aria-label="Work 迭代次数" type="number" min={4096} max={100000000} step={1} value={workIterations} onChange={event => setWorkIterations(Number(event.target.value))} /></label>
                   <label className="field">抽查组数<input aria-label="抽查组数" type="number" min={1} max={32} step={1} value={workGroups} onChange={event => setWorkGroups(Number(event.target.value))} /></label>
-                  <label className="field">每组 Work 数<input aria-label="每组 Work 数" type="number" min={1} max={64} step={1} value={workGroupSize} onChange={event => setWorkGroupSize(Number(event.target.value))} /></label>
+                  <label className="field">每组周期数<input aria-label="每组周期数" type="number" min={1} max={64} step={1} value={workGroupSize} onChange={event => setWorkGroupSize(Number(event.target.value))} /></label>
+                  <div>合计 {Number.isInteger(workGroups * workGroupSize) ? workGroups * workGroupSize : "—"} 个周期</div>
                 </details>}
                 <label className="field">
                   显示昵称

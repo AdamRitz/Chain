@@ -30,8 +30,19 @@ inline constexpr std::size_t kWorkBytes = 8 + 32 + vdf::kOutputBytes + vdf::kPro
 inline constexpr std::size_t kEncodedWorkBytes = 6 + kWorkBytes;
 inline constexpr std::size_t kOutputRecordBytes = 8 + 32 + 2 * vdf::kOutputBytes;
 inline constexpr std::size_t kEncodedOutputRecordBytes = 6 + kOutputRecordBytes;
-inline constexpr std::size_t kGroupBytes = 8 + 8 * 32 + 10 * vdf::kOutputBytes;
-inline constexpr std::size_t kEncodedGroupBytes = 6 + kGroupBytes;
+inline constexpr std::size_t kGroupFixedBytes = 8 + vdf::kOutputBytes + work_batch_vdf::kElementBytes;
+inline constexpr std::size_t kGroupRoundBytes = 32 + vdf::kOutputBytes;
+[[nodiscard]] inline constexpr std::size_t GroupBytes(std::size_t groupSize) {
+    if (groupSize == 0 || groupSize > kMaxGroupSize)
+        throw std::invalid_argument("Work group size outside supported range");
+    return kGroupFixedBytes + groupSize * kGroupRoundBytes;
+}
+[[nodiscard]] inline constexpr std::size_t EncodedGroupSize(std::size_t groupSize) {
+    return 6 + GroupBytes(groupSize);
+}
+inline constexpr std::size_t kGroupBytes = GroupBytes(work_batch_vdf::kWindowSize);
+inline constexpr std::size_t kEncodedGroupBytes = EncodedGroupSize(work_batch_vdf::kWindowSize);
+inline constexpr std::size_t kMaxEncodedGroupBytes = EncodedGroupSize(kMaxGroupSize);
 inline constexpr std::size_t kBeaconBytes = 6 + 32 + 8 + 32 + 32 + 32 + crypto_sign_BYTES;
 inline constexpr std::size_t kTicketHeaderBytes = 6 + 32 + 8 + 32 + 32 + 8 + 8 + 4 + 4 + 32 + 4;
 inline constexpr std::size_t kMaxTicketBytes = kTicketHeaderBytes + kMaxWorks * kWorkBytes + crypto_sign_BYTES;
@@ -89,9 +100,9 @@ struct SampleGroup {
 using OutputRecord = work_batch_vdf::Record;
 struct Group {
     std::uint64_t index = 0;
-    std::array<Digest, work_batch_vdf::kWindowSize> anchors{};
+    std::vector<Digest> anchors = std::vector<Digest>(work_batch_vdf::kWindowSize);
     Output previousOutput{};
-    std::array<Output, work_batch_vdf::kWindowSize> outputs{};
+    std::vector<Output> outputs = std::vector<Output>(work_batch_vdf::kWindowSize);
     work_batch_vdf::Proof proof{};
     bool operator==(const Group&) const = default;
 };
@@ -160,7 +171,6 @@ public:
 
 inline bool ValidContext(const Context& context) noexcept {
     return (context.proofVersion == kVersion || context.proofVersion == kGroupVersion) &&
-           (context.proofVersion != kGroupVersion || context.groupSize == work_batch_vdf::kWindowSize) &&
            ValidIterations(context.iterations) && context.groups > 0 && context.groups <= kMaxGroups &&
            context.groupSize > 0 && context.groupSize <= kMaxGroupSize &&
            std::uint64_t(context.groups) * context.groupSize <= kMaxWorks;
@@ -196,16 +206,25 @@ inline bool ReadOutputRecord(Reader& in, OutputRecord& record) {
     return in.U64(record.input.round) && in.Bytes(record.input.anchor) &&
            in.Bytes(record.input.previousOutput) && in.Bytes(record.output);
 }
+inline bool ValidGroupShape(const Group& group, std::size_t groupSize) noexcept {
+    return groupSize > 0 && groupSize <= kMaxGroupSize &&
+           group.anchors.size() == groupSize && group.outputs.size() == groupSize &&
+           group.index <= (std::numeric_limits<std::uint64_t>::max() - (groupSize - 1)) / groupSize;
+}
 inline void WriteGroup(Writer& out, const Group& group) {
+    if (!ValidGroupShape(group, group.anchors.size()))
+        throw std::invalid_argument("Invalid Work group dimensions");
     out.U64(group.index);
     for (const auto& anchor : group.anchors) out.Bytes(anchor);
     out.Bytes(group.previousOutput);
     for (const auto& output : group.outputs) out.Bytes(output);
     out.Bytes(group.proof);
 }
-inline bool ReadGroup(Reader& in, Group& group) {
-    if (!in.U64(group.index) ||
-        group.index > std::numeric_limits<std::uint64_t>::max() / work_batch_vdf::kWindowSize) return false;
+inline bool ReadGroup(Reader& in, Group& group, std::size_t groupSize) {
+    if (groupSize == 0 || groupSize > kMaxGroupSize || !in.U64(group.index) ||
+        group.index > (std::numeric_limits<std::uint64_t>::max() - (groupSize - 1)) / groupSize) return false;
+    group.anchors.resize(groupSize);
+    group.outputs.resize(groupSize);
     for (auto& anchor : group.anchors) if (!in.Bytes(anchor)) return false;
     if (!in.Bytes(group.previousOutput)) return false;
     for (auto& output : group.outputs) if (!in.Bytes(output)) return false;
@@ -223,12 +242,15 @@ inline std::vector<std::uint8_t> Unsigned(const Reveal& record) {
 }
 inline std::vector<std::uint8_t> Unsigned(const Ticket& record) {
     const bool grouped = record.context.proofVersion == kGroupVersion;
-    if ((!grouped && record.context.proofVersion != kVersion) ||
+    if (!ValidContext(record.context) ||
         (grouped ? (!record.works.empty() || record.groups.size() > kMaxGroups) :
                    (!record.groups.empty() || record.works.size() > kMaxWorks)))
         throw std::invalid_argument("Invalid sampled Work records");
     const auto count = grouped ? record.groups.size() : record.works.size();
-    Writer out(kTicketHeaderBytes + count * (grouped ? kGroupBytes : kWorkBytes) + crypto_sign_BYTES);
+    if (grouped && (count > record.context.groups || std::any_of(record.groups.begin(), record.groups.end(),
+        [&](const Group& group) { return !ValidGroupShape(group, record.context.groupSize); })))
+        throw std::invalid_argument("Invalid sampled Work group dimensions");
+    Writer out(kTicketHeaderBytes + count * (grouped ? GroupBytes(record.context.groupSize) : kWorkBytes) + crypto_sign_BYTES);
     out.Header({'W', 'T', 'K', 'T'}, record.context.proofVersion); WriteContext(out, record.context);
     out.Bytes(record.publicKey); out.U32(static_cast<std::uint32_t>(count));
     if (grouped) for (const auto& group : record.groups) WriteGroup(out, group);
@@ -318,9 +340,11 @@ inline std::uint64_t SampleBelow(const Digest& score, std::uint64_t bound, std::
 }
 
 namespace detail {
-inline std::array<OutputRecord, work_batch_vdf::kWindowSize> GroupRecords(const Group& group) {
-    std::array<OutputRecord, work_batch_vdf::kWindowSize> records{};
-    const auto start = work_batch_vdf::GroupFirstRound(group.index);
+inline std::vector<OutputRecord> GroupRecords(const Group& group) {
+    if (!ValidGroupShape(group, group.anchors.size()))
+        throw std::invalid_argument("Invalid Work group dimensions");
+    std::vector<OutputRecord> records(group.anchors.size());
+    const auto start = work_batch_vdf::GroupFirstRound(group.index, records.size());
     for (std::size_t i = 0; i < records.size(); ++i)
         records[i] = {{start + i, group.anchors[i], i ? group.outputs[i - 1] : group.previousOutput}, group.outputs[i]};
     return records;
@@ -331,8 +355,11 @@ inline std::array<OutputRecord, work_batch_vdf::kWindowSize> GroupRecords(const 
                                        std::uint64_t index, std::span<const OutputRecord> records,
                                        std::uint64_t iterations) {
     if (!detail::ValidIterations(iterations)) throw std::invalid_argument("Work iterations outside supported range");
-    work_batch_vdf::Engine engine({chainId, publicKey, iterations});
+    if (records.empty() || records.size() > kMaxGroupSize)
+        throw std::invalid_argument("Work group size outside supported range");
+    work_batch_vdf::Engine engine({chainId, publicKey, iterations, static_cast<std::uint32_t>(records.size())});
     Group group;
+    group.anchors.resize(records.size()); group.outputs.resize(records.size());
     group.index = index;
     group.proof = engine.ProveGroup(index, records);
     group.previousOutput = records.front().input.previousOutput;
@@ -350,30 +377,39 @@ inline std::array<OutputRecord, work_batch_vdf::kWindowSize> GroupRecords(const 
     if (!detail::ValidIterations(iterations)) return false;
     try {
         const auto records = detail::GroupRecords(group);
-        return work_batch_vdf::Engine({chainId, publicKey, iterations}).VerifyGroup(group.index, records, group.proof);
+        return work_batch_vdf::Engine({chainId, publicKey, iterations, static_cast<std::uint32_t>(records.size())})
+            .VerifyGroup(group.index, records, group.proof);
     } catch (...) { return false; }
 }
 
 [[nodiscard]] inline std::size_t TicketSampleCount(const Ticket& ticket) noexcept {
-    return ticket.context.proofVersion == kGroupVersion ? ticket.groups.size() * work_batch_vdf::kWindowSize : ticket.works.size();
+    if (ticket.context.proofVersion != kGroupVersion) return ticket.works.size();
+    if (!detail::ValidContext(ticket.context) || ticket.groups.size() > ticket.context.groups) return 0;
+    return ticket.groups.size() * ticket.context.groupSize;
 }
 [[nodiscard]] inline std::size_t TicketProofCount(const Ticket& ticket) noexcept {
     return ticket.context.proofVersion == kGroupVersion ? ticket.groups.size() : ticket.works.size();
 }
 [[nodiscard]] inline std::size_t EncodedTicketSize(const Ticket& ticket) {
     const bool grouped = ticket.context.proofVersion == kGroupVersion;
-    if ((!grouped && ticket.context.proofVersion != kVersion) ||
+    if (!detail::ValidContext(ticket.context) ||
         (grouped ? (!ticket.works.empty() || ticket.groups.size() > kMaxGroups) :
                    (!ticket.groups.empty() || ticket.works.size() > kMaxWorks)))
         throw std::invalid_argument("Invalid sampled Work records");
-    return kTicketHeaderBytes + (grouped ? ticket.groups.size() * kGroupBytes : ticket.works.size() * kWorkBytes) + crypto_sign_BYTES;
+    if (grouped && (ticket.groups.size() > ticket.context.groups || std::any_of(ticket.groups.begin(), ticket.groups.end(),
+        [&](const Group& group) { return !detail::ValidGroupShape(group, ticket.context.groupSize); })))
+        throw std::invalid_argument("Invalid sampled Work group dimensions");
+    return kTicketHeaderBytes + (grouped ? ticket.groups.size() * GroupBytes(ticket.context.groupSize) :
+        ticket.works.size() * kWorkBytes) + crypto_sign_BYTES;
 }
 [[nodiscard]] inline bool TicketAnchor(const Ticket& ticket, std::uint64_t round, Digest& anchor) noexcept {
     if (ticket.context.proofVersion == kGroupVersion) {
-        if (!ticket.works.empty() || ticket.groups.size() > kMaxGroups) return false;
+        if (!detail::ValidContext(ticket.context) || !ticket.works.empty() ||
+            ticket.groups.size() > ticket.context.groups) return false;
         for (const auto& group : ticket.groups) {
-            if (group.index != round / work_batch_vdf::kWindowSize) continue;
-            anchor = group.anchors[round % work_batch_vdf::kWindowSize]; return true;
+            if (!detail::ValidGroupShape(group, ticket.context.groupSize)) return false;
+            if (group.index != round / ticket.context.groupSize) continue;
+            anchor = group.anchors[round % ticket.context.groupSize]; return true;
         }
     } else if (ticket.context.proofVersion == kVersion) {
         if (!ticket.groups.empty() || ticket.works.size() > kMaxWorks) return false;
@@ -438,9 +474,9 @@ inline void SignTicket(Ticket& record, const SecretKey& key) { detail::Sign(reco
     std::vector<SampleGroup> result;
     if (context.matureRounds == 0) return result;
     if (context.proofVersion == kGroupVersion) {
-        const work_batch_vdf::Context parameters{context.chainId, publicKey, context.iterations};
+        const work_batch_vdf::Context parameters{context.chainId, publicKey, context.iterations, context.groupSize};
         for (const auto index : work_batch_vdf::SampleGroups(parameters, context.randomSeed, context.matureRounds, context.groups))
-            result.push_back({work_batch_vdf::GroupFirstRound(index), work_batch_vdf::kWindowSize});
+            result.push_back({work_batch_vdf::GroupFirstRound(index, context.groupSize), context.groupSize});
         return result;
     }
     const std::uint64_t required = std::uint64_t(context.groups) * context.groupSize;
@@ -480,8 +516,8 @@ inline void SignTicket(Ticket& record, const SecretKey& key) { detail::Sign(reco
     if (grouped) {
         for (const auto& sampled : groups) {
             Group group;
-            if (!groupLookup(sampled.start / work_batch_vdf::kWindowSize, group) ||
-                group.index != sampled.start / work_batch_vdf::kWindowSize)
+            if (!groupLookup(sampled.start / context.groupSize, group) ||
+                group.index != sampled.start / context.groupSize || !detail::ValidGroupShape(group, context.groupSize))
                 throw std::invalid_argument("Sampled Work group is unavailable");
             ticket.groups.push_back(std::move(group));
         }
@@ -585,8 +621,9 @@ public:
             if (ticket.groups.size() != groups.size()) return false;
             for (std::size_t i = 0; i < groups.size(); ++i) {
                 const auto& group = ticket.groups[i];
-                if (group.index != groups[i].start / work_batch_vdf::kWindowSize) return false;
-                for (std::size_t offset = 0; offset < work_batch_vdf::kWindowSize; ++offset) {
+                if (!detail::ValidGroupShape(group, expected.groupSize) ||
+                    group.index != groups[i].start / expected.groupSize) return false;
+                for (std::size_t offset = 0; offset < expected.groupSize; ++offset) {
                     Digest anchor{};
                     if (!lookup(groups[i].start + offset, anchor) || anchor != group.anchors[offset]) return false;
                 }
@@ -608,7 +645,7 @@ public:
         const auto verify = [&] {
             if (!VerifyTicketSignature(ticket)) return false;
             if (grouped) {
-                const work_batch_vdf::Engine engine({expected.chainId, ticket.publicKey, expected.iterations});
+                const work_batch_vdf::Engine engine({expected.chainId, ticket.publicKey, expected.iterations, expected.groupSize});
                 const auto verifyGroup = [&](std::size_t index) {
                     const auto& group = ticket.groups[index];
                     const auto records = detail::GroupRecords(group);
@@ -666,16 +703,21 @@ public:
     record = decoded; return true;
 }
 [[nodiscard]] inline std::vector<std::uint8_t> EncodeGroup(const Group& group) {
-    if (group.index > std::numeric_limits<std::uint64_t>::max() / work_batch_vdf::kWindowSize)
-        throw std::invalid_argument("Work group round overflow");
-    detail::Writer out(kEncodedGroupBytes); out.Header({'W', 'G', 'R', 'P'}, kGroupVersion);
+    if (!detail::ValidGroupShape(group, group.anchors.size()))
+        throw std::invalid_argument("Invalid Work group dimensions");
+    detail::Writer out(EncodedGroupSize(group.anchors.size())); out.Header({'W', 'G', 'R', 'P'}, kGroupVersion);
     detail::WriteGroup(out, group); return std::move(out.bytes);
 }
 [[nodiscard]] inline bool DecodeGroup(std::span<const std::uint8_t> bytes, Group& group) noexcept {
-    if (bytes.size() != kEncodedGroupBytes) return false;
-    detail::Reader in(bytes); Group decoded;
-    if (!in.Header({'W', 'G', 'R', 'P'}, kGroupVersion) || !detail::ReadGroup(in, decoded) || !in.Done()) return false;
-    group = decoded; return true;
+    if (bytes.size() < EncodedGroupSize(1) || bytes.size() > kMaxEncodedGroupBytes ||
+        (bytes.size() - 6 - kGroupFixedBytes) % kGroupRoundBytes != 0) return false;
+    const auto groupSize = (bytes.size() - 6 - kGroupFixedBytes) / kGroupRoundBytes;
+    try {
+        detail::Reader in(bytes); Group decoded;
+        if (!in.Header({'W', 'G', 'R', 'P'}, kGroupVersion) ||
+            !detail::ReadGroup(in, decoded, groupSize) || !in.Done()) return false;
+        group = std::move(decoded); return true;
+    } catch (...) { return false; }
 }
 [[nodiscard]] inline std::vector<std::uint8_t> EncodeCommit(const Commit& record) { return detail::Encode(record); }
 [[nodiscard]] inline std::vector<std::uint8_t> EncodeReveal(const Reveal& record) { return detail::Encode(record); }
@@ -703,11 +745,12 @@ public:
         const bool grouped = decoded.context.proofVersion == kGroupVersion;
         if (!in.Header({'W', 'T', 'K', 'T'}, decoded.context.proofVersion) || !detail::ReadContext(in, decoded.context) ||
             !in.Bytes(decoded.publicKey) || !in.U32(count) || count == 0 || count > (grouped ? kMaxGroups : kMaxWorks) ||
-            decoded.context.matureRounds == 0 || (grouped && work_batch_vdf::GroupCount(decoded.context.matureRounds) == 0) ||
-            bytes.size() != kTicketHeaderBytes + std::size_t(count) * (grouped ? kGroupBytes : kWorkBytes) + crypto_sign_BYTES) return false;
+            decoded.context.matureRounds == 0 || (grouped && (count > decoded.context.groups ||
+                work_batch_vdf::GroupCount(decoded.context.matureRounds, decoded.context.groupSize) == 0)) ||
+            bytes.size() != kTicketHeaderBytes + std::size_t(count) * (grouped ? GroupBytes(decoded.context.groupSize) : kWorkBytes) + crypto_sign_BYTES) return false;
         if (grouped) {
             decoded.groups.resize(count);
-            for (auto& group : decoded.groups) if (!detail::ReadGroup(in, group)) return false;
+            for (auto& group : decoded.groups) if (!detail::ReadGroup(in, group, decoded.context.groupSize)) return false;
         } else {
             decoded.works.resize(count);
             for (auto& work : decoded.works) if (!detail::ReadWork(in, work)) return false;

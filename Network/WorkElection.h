@@ -210,23 +210,25 @@ filesystem::path WorkOutputPath(uint64_t round,const WorkElection::Digest& ancho
 filesystem::path WorkGroupPath(uint64_t group,const WorkElection::Digest& lastAnchor) {
     return workGroupDirectory/(to_string(group)+"-"+U32ToHex(lastAnchor)+".group");
 }
-bool ReadLocalWorkGroup(uint64_t index,const array<WorkElection::Digest,8>& anchors,WorkElection::Group& group) {
+bool ReadLocalWorkGroup(uint64_t index,const vector<WorkElection::Digest>& anchors,WorkElection::Group& group) {
+    if (anchors.size()!=VdfConsensus::config.workGroupSize) throw runtime_error("Invalid Work group length");
     lock_guard lock(workDiskMutex);const auto key=make_pair(index,anchors.back());
-    const auto bytes=ReadWorkFile(WorkGroupPath(index,anchors.back()),WorkElection::kEncodedGroupBytes);
+    const auto bytes=ReadWorkFile(WorkGroupPath(index,anchors.back()),WorkElection::EncodedGroupSize(anchors.size()));
     if (bytes.empty()) {workLocalGroups.erase(key);return false;}
     const auto encodedHash=WorkMessageHash(0,bytes);
     if (auto item=workLocalGroups.find(key);item!=workLocalGroups.end()) {
         if (item->second.encodedHash==encodedHash) {group=item->second.group;return group.anchors==anchors;}
         workLocalGroups.erase(item);
     }
-    if (!WorkElection::DecodeGroup(bytes,group)||group.index!=index) throw runtime_error("Invalid cached Work group");
+    if (!WorkElection::DecodeGroup(bytes,group)||group.index!=index||group.outputs.size()!=anchors.size())
+        throw runtime_error("Invalid cached Work group");
     if (group.anchors!=anchors) return false;
     const auto started=GetSteadyTime();
     const bool valid=WorkElection::VerifyGroup(group,genesisRoot,vdfPublicKey,VdfConsensus::config.workIterations);
     workProofVerifyNs+=GetSteadyTime()-started;workProofChecks++;
     if (!valid) throw runtime_error("Cached Work group failed verification");
     if (workLocalGroups.size()>=64) workLocalGroups.erase(workLocalGroups.begin());
-    workLocalGroups.emplace(key,VerifiedLocalWorkGroup{group,encodedHash});workDiskHits+=8;return true;
+    workLocalGroups.emplace(key,VerifiedLocalWorkGroup{group,encodedHash});workDiskHits+=anchors.size();return true;
 }
 void SaveLocalWorkOutput(const WorkElection::OutputRecord& record) {
     lock_guard lock(workDiskMutex);const auto path=WorkOutputPath(record.input.round,record.input.anchor);
@@ -235,6 +237,8 @@ void SaveLocalWorkOutput(const WorkElection::OutputRecord& record) {
     if (!existing) workStoredOutputs++;
 }
 void SaveLocalWorkGroup(const WorkElection::Group& group) {
+    if (group.anchors.size()!=VdfConsensus::config.workGroupSize||group.outputs.size()!=group.anchors.size())
+        throw runtime_error("Invalid Work group length");
     lock_guard lock(workDiskMutex);const auto path=WorkGroupPath(group.index,group.anchors.back());
     const bool existing=filesystem::exists(path);
     const auto bytes=WorkElection::EncodeGroup(group);
@@ -512,10 +516,11 @@ bool PrepareWorkBlock(uint64_t height,const array<uint8_t,32>& parent,VdfConsens
 }
 
 void RunWorkGroupComputation() {
+    const auto groupSize=VdfConsensus::config.workGroupSize;
     uint64_t next=0;WorkElection::Output previous{};WorkElection::Digest priorAnchor{};
-    vector<WorkElection::OutputRecord> records;records.reserve(8);
+    vector<WorkElection::OutputRecord> records;records.reserve(groupSize);
     while (nodeRunning) {
-        WorkElection::Digest anchor{};array<WorkElection::Digest,8> groupAnchors{};
+        WorkElection::Digest anchor{};vector<WorkElection::Digest> groupAnchors(groupSize);
         bool available=false,completeGroup=false;
         {
             shared_lock lock(dbCommitMutex);
@@ -525,17 +530,17 @@ void RunWorkGroupComputation() {
             }
             if (next<completed) {
                 anchor=DBWorkAnchor(next);available=true;
-                completeGroup=next%8==0&&completed-next>=8;
+                completeGroup=next%groupSize==0&&completed-next>=groupSize;
                 if (completeGroup) for (size_t i=0;i<groupAnchors.size();++i) groupAnchors[i]=DBWorkAnchor(next+i);
             }
         }
         if (!available) {this_thread::sleep_for(milliseconds(50));continue;}
-        // A complete group proves all eight stored outputs. An unfinished
-        // group has no proof yet, so restart recomputes at most seven rounds.
+        // A complete group proves every stored output. An unfinished group
+        // has no proof yet, so restart recomputes fewer than groupSize rounds.
         if (completeGroup) {
             WorkElection::Group group;
-            if (ReadLocalWorkGroup(next/8,groupAnchors,group)&&group.previousOutput==previous) {
-                previous=group.outputs.back();priorAnchor=group.anchors.back();next+=8;
+            if (ReadLocalWorkGroup(next/groupSize,groupAnchors,group)&&group.previousOutput==previous) {
+                previous=group.outputs.back();priorAnchor=group.anchors.back();next+=groupSize;
                 workLocalCompleted=next;continue;
             }
         }
@@ -544,9 +549,9 @@ void RunWorkGroupComputation() {
         workComputeNs+=GetSteadyTime()-started;workComputedRounds++;
         SaveLocalWorkOutput(record);records.push_back(record);
         previous=record.output;priorAnchor=anchor;++next;
-        if (records.size()==8) {
+        if (records.size()==groupSize) {
             const auto proofStarted=GetSteadyTime();
-            auto group=WorkElection::CreateGroup(genesisRoot,vdfPublicKey,(next-1)/8,records,VdfConsensus::config.workIterations);
+            auto group=WorkElection::CreateGroup(genesisRoot,vdfPublicKey,(next-1)/groupSize,records,VdfConsensus::config.workIterations);
             workComputeNs+=GetSteadyTime()-proofStarted;workComputedGroups++;
             SaveLocalWorkGroup(group);records.clear();workLocalCompleted=next;
         }
@@ -619,7 +624,7 @@ void RunWorkControl() {
                 const auto context=WorkRules::TicketContextFor(state,VdfConsensus::config);
                 if (!attemptedTicket||*attemptedTicket!=context) {attemptedTicket=context;ownTicket.reset();lastTicketAttempt=0;lastTicketBroadcast=0;}
                 WorkElection::Ticket ranked;ranked.context=context;ranked.publicKey=vdfPublicKey;
-                const bool hasHistory=context.proofVersion==WorkElection::kGroupVersion?context.matureRounds>=8:context.matureRounds!=0;
+                const bool hasHistory=context.proofVersion==WorkElection::kGroupVersion?context.matureRounds>=context.groupSize:context.matureRounds!=0;
                 if (hasHistory&&!ownTicket&&now-lastTicketAttempt>=500'000'000ULL&&
                         WorkTicketCollecting(ranked,state,slot)) {
                     lastTicketAttempt=now;
@@ -627,10 +632,10 @@ void RunWorkControl() {
                     map<uint64_t,WorkElection::Group> groups;bool complete=true;
                     if (context.proofVersion==WorkElection::kGroupVersion) {
                         for (const auto& sample:WorkElection::SampleGroups(context,vdfPublicKey)) {
-                            array<WorkElection::Digest,8> groupAnchors{};
+                            vector<WorkElection::Digest> groupAnchors(context.groupSize);
                             for (size_t i=0;i<groupAnchors.size();++i) groupAnchors[i]=anchors.at(sample.start+i);
                             WorkElection::Group group;
-                            if (!ReadLocalWorkGroup(sample.start/8,groupAnchors,group)) {complete=false;break;}
+                            if (!ReadLocalWorkGroup(sample.start/context.groupSize,groupAnchors,group)) {complete=false;break;}
                             groups.emplace(group.index,std::move(group));
                         }
                     } else {
@@ -721,7 +726,7 @@ nlohmann::json GetWorkStats() {
     const auto scheduled=WorkRules::Preview(state,previewSlot,VdfConsensus::config);
     const auto matureRounds=state.epoch?state.epoch-1:0;
     const auto sampleCount=VdfConsensus::config.workProofVersion==WorkElection::kGroupVersion?
-        min(matureRounds/8,uint64_t(VdfConsensus::config.workGroups))*8:
+        min(matureRounds/VdfConsensus::config.workGroupSize,VdfConsensus::config.workGroups)*VdfConsensus::config.workGroupSize:
         min(matureRounds,VdfConsensus::config.workGroups*VdfConsensus::config.workGroupSize);
     size_t pendingTickets,pendingBeacons,pendingBytes,priorityPending,parsingTickets;bool collectionClosed;
     {lock_guard lock(workQueueMutex);pendingTickets=workPendingTickets;pendingBeacons=workPendingBeacons;pendingBytes=workPendingBytes;priorityPending=workTicketQueue.Size();parsingTickets=workParsingTickets;collectionClosed=workTicketQueue.Closed();}

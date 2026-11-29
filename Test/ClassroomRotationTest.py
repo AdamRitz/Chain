@@ -56,7 +56,7 @@ def Main(args):
             assert actual[key] == expected[key], (key, actual, expected)
         assert actual['producer_limit'] == 5
         if expected.get('work_election'):
-            for key in ['work_election', 'work_iterations', 'work_groups', 'work_group_size']:
+            for key in ['work_election', 'work_proof_version', 'work_iterations', 'work_groups', 'work_group_size']:
                 assert actual[key] == expected[key], (key, actual, expected)
 
     def WaitFor(app, predicate, timeout):
@@ -77,7 +77,7 @@ def Main(args):
                              iterations=65536, slot_ms=200, start_time_ms=config['start_time_ms'],
                              fallback_slots=20, future_slots=1, producers=5,
                              consecutive_blocks=32, producer_timeout_slots=2,
-                             work_election=True, work_iterations=65536, work_groups=4, work_group_size=8,
+                             work_election=True, work_proof_version=2, work_iterations=3000000, work_groups=4, work_group_size=8,
                              commit_start_slot=80, commit_end_slot=90, reveal_end_slot=100,
                              ticket_end_slot=120, proof_end_slot=140,
                              bootstrap_producers=config['bootstrap_producers'])

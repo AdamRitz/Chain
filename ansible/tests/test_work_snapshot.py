@@ -41,7 +41,9 @@ def Archive(path, files):
 
 
 class WorkSnapshotTests(unittest.TestCase):
-    def Fixture(self, root, height=5281, proof_version=1):
+    def Fixture(self, root, height=None, proof_version=1, work_groups=4, work_group_size=8):
+        if height is None:
+            height = 1 + (work_groups * work_group_size + 1) * 160
         keys, files, identities = [], {}, []
         for n in range(5):
             key = SigningKey(bytes([n+1])*32)
@@ -53,7 +55,8 @@ class WorkSnapshotTests(unittest.TestCase):
             files[name] = str(path)
             identities.append({'id': name, 'public_key': public})
         accounts = {'base_fee': 0, 'accounts': [{'public_key': keys[0], 'balance': 1000}]}
-        genesis = MakeGenesis(accounts, identities, 200, work_proof_version=proof_version)
+        genesis = MakeGenesis(accounts, identities, 200, work_proof_version=proof_version,
+                              work_groups=work_groups, work_group_size=work_group_size)
         genesis['vdf']['start_time_ms'] = 1234000
         genesis_path = root/'genesis.json'
         genesis_path.write_text(json.dumps(genesis))
@@ -68,7 +71,7 @@ class WorkSnapshotTests(unittest.TestCase):
             previous = bytes(100)
             records = []
             for n in range((height-1)//160):
-                anchor, output = bytes([n])*32, bytes([n+1])*100
+                anchor, output = bytes([n % 256])*32, bytes([(n+1) % 256])*100
                 data = ((b'WORK\x01\0' if proof_version == 1 else b'WOUT\x02\0')+
                         struct.pack('<Q', n)+anchor+previous+output)
                 data += bytes(100) if proof_version == 1 else b''
@@ -79,19 +82,21 @@ class WorkSnapshotTests(unittest.TestCase):
             if proof_version == 2:
                 groups = snapshot.Native(base/'groups-v2')
                 groups.mkdir()
-                for g in range(len(records)//8):
-                    rows = records[g*8:g*8+8]
+                for g in range(len(records)//work_group_size):
+                    rows = records[g*work_group_size:(g+1)*work_group_size]
                     data = (b'WGRP\x02\0'+struct.pack('<Q', g)+b''.join(row[14:46] for row in rows)+
                             rows[0][46:146]+b''.join(row[146:246] for row in rows)+bytes(100))
                     (groups/(str(g)+'-'+rows[-1][14:46].hex()+'.group')).write_bytes(data)
         record = {'schema': 1, 'genesis': str(genesis_path), 'genesis_sha256': snapshot.Digest(genesis_path),
                   'chain_id': chain, 'head': 'cd'*32, 'height': height, 'transactions': 0, 'proof_version': proof_version,
+                  'work_groups': work_groups, 'work_group_size': work_group_size,
                   'ledger_archive': str(ledger), 'ledger_sha256': snapshot.Digest(ledger),
                   'work_directory': str(work_root), 'identity_files': files}
         anchors = root/'anchors.json'
         anchors.write_text(json.dumps({'chain_id': chain, 'height': height, 'head': record['head'], 'iterations': 65536,
             'proof_version': proof_version,
-            'anchors': [{'round': n, 'anchor': (bytes([n])*32).hex()} for n in range((height-1)//160)]}))
+            'work_groups': work_groups, 'work_group_size': work_group_size,
+            'anchors': [{'round': n, 'anchor': (bytes([n % 256])*32).hex()} for n in range((height-1)//160)]}))
         record.update(anchors_file=str(anchors), anchors_sha256=snapshot.Digest(anchors))
         path = root/'snapshot.json'
         path.write_text(json.dumps(record))
@@ -126,6 +131,64 @@ class WorkSnapshotTests(unittest.TestCase):
             self.assertEqual(len(list((base/'outputs-v2').iterdir())), 33)
             self.assertEqual(len(list((base/'groups-v2').iterdir())), 4)
             self.assertTrue((staging/'node0.tar.gz').is_file())
+
+    def test_v2_configurable_groups_prepare_restore(self):
+        for groups, size in ((3, 32), (4, 32), (1, 1), (4, 64)):
+            with self.subTest(groups=groups, size=size), Temporary() as temporary:
+                root = Path(temporary).resolve()
+                path, plan, accounts, output, source, keys = self.Fixture(
+                    root, proof_version=2, work_groups=groups, work_group_size=size)
+                _, _, ready = snapshot.Prepare(path, plan, accounts, output)
+                self.assertEqual((ready['work_groups'], ready['work_group_size']), (groups, size))
+                own = ready['work_archives']['node0']
+                rounds = groups * size + 1
+                with tarfile.open(own['archive']) as archive:
+                    files = [item for item in archive.getmembers() if item.name.endswith('.group')]
+                    self.assertEqual(len(files), rounds // size)
+                    self.assertTrue(all(item.size == 214 + 132 * size for item in files))
+                staging = root/'test'/'.work-snapshots'/'custom'
+                staging.mkdir(parents=True)
+                shutil.copyfile(ready['ledger_archive'], staging/'ledger.tar.gz')
+                shutil.copyfile(own['archive'], staging/'node0.tar.gz')
+                metadata = {'chain_id': ready['chain_id'], 'public_key': keys[0], 'rounds': rounds,
+                            'proof_version': 2, 'work_groups': groups, 'work_group_size': size,
+                            'iterations': 65536, 'ledger_sha256': ready['ledger_sha256'], 'work_sha256': own['sha256']}
+                restored = snapshot.Restore(root/'test', 'custom', 'node0', metadata)
+                base = snapshot.Native(restored/'work-vdf'/source['chain_id']/keys[0]/'65536')
+                self.assertEqual(len(list((base/'outputs-v2').iterdir())), rounds)
+                self.assertEqual(len(list((base/'groups-v2').iterdir())), rounds // size)
+
+    def test_group_parameters_must_match_genesis_and_anchors(self):
+        for target in ('snapshot', 'anchors'):
+            for parameter in ('work_groups', 'work_group_size'):
+                with self.subTest(target=target, parameter=parameter), Temporary() as temporary:
+                    path, plan, accounts, output, record, _ = self.Fixture(
+                        Path(temporary).resolve(), proof_version=2, work_groups=3, work_group_size=32)
+                    if target == 'snapshot':
+                        record[parameter] += 1
+                    else:
+                        anchors = Path(record['anchors_file'])
+                        value = json.loads(anchors.read_text())
+                        value[parameter] += 1
+                        anchors.write_text(json.dumps(value))
+                        record['anchors_sha256'] = snapshot.Digest(anchors)
+                    path.write_text(json.dumps(record))
+                    with self.assertRaises(ValueError):
+                        snapshot.Prepare(path, plan, accounts, output)
+
+    def test_existing_eight_round_metadata_without_group_parameters(self):
+        with Temporary() as temporary:
+            path, plan, accounts, output, record, _ = self.Fixture(Path(temporary).resolve(), proof_version=2)
+            anchors = Path(record['anchors_file'])
+            value = json.loads(anchors.read_text())
+            for key in ('work_groups', 'work_group_size'):
+                record.pop(key)
+                value.pop(key)
+            anchors.write_text(json.dumps(value))
+            record['anchors_sha256'] = snapshot.Digest(anchors)
+            path.write_text(json.dumps(record))
+            _, _, ready = snapshot.Prepare(path, plan, accounts, output)
+            self.assertEqual((ready['work_groups'], ready['work_group_size']), (4, 8))
 
     def test_v2_missing_group_changed_group_or_output_rejected(self):
         for mode in ('missing', 'anchor', 'previous', 'output', 'index', 'tail', 'version'):

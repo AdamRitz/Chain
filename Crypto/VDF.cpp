@@ -1,6 +1,7 @@
 #include "VDF.h"
 #include "WorkBatchVdf.h"
 
+#include <algorithm>
 #include <chrono>
 #include <limits>
 #include <mutex>
@@ -253,21 +254,22 @@ Statement SingleStatement(const Context& context, integer& discriminant,
     return result;
 }
 form MultiExponentiate(std::span<const form> bases,
-                       const std::array<integer, kWindowSize>& coefficients,
+                       std::span<const integer> coefficients,
                        integer& discriminant, integer& limit, PulmarkReducer& reducer) {
-    static_assert(kWindowSize == 8);
-    if (bases.size() != kWindowSize) throw std::invalid_argument("Work batch requires eight bases");
+    if (bases.empty() || bases.size() > kMaxGroupSize || bases.size() != coefficients.size())
+        throw std::invalid_argument("Work batch requires 1..64 bases and matching coefficients");
     for (const auto& coefficient : coefficients) {
         if (mpz_sgn(coefficient.impl) < 0 || coefficient.num_bits() > 128)
             throw std::invalid_argument("Work batch coefficient must fit 128 bits");
     }
     // Each table contains all subset products of four bases. Across one bit
     // column, square once and multiply at most one entry from each table.
-    std::array<std::array<form, 16>, 2> tables;
+    std::vector<std::array<form, 16>> tables((bases.size() + 3) / 4);
     for (std::size_t group = 0; group < tables.size(); ++group) {
         auto& table = tables[group];
         table[0] = form::identity(discriminant);
-        for (unsigned mask = 1; mask < table.size(); ++mask) {
+        const auto width = std::min<std::size_t>(4, bases.size() - group * 4);
+        for (unsigned mask = 1; mask < (1u << width); ++mask) {
             unsigned bit = 0;
             while (!(mask & (1u << bit))) ++bit;
             const auto rest = mask ^ (1u << bit);
@@ -281,15 +283,19 @@ form MultiExponentiate(std::span<const form> bases,
     }
     auto result = form::identity(discriminant);
     bool started = false;
+    std::vector<unsigned> masks(tables.size());
     for (int bit = 127; bit >= 0; --bit) {
-        std::array<unsigned, 2> masks{};
+        std::fill(masks.begin(), masks.end(), 0);
+        bool any = false;
         for (std::size_t group = 0; group < tables.size(); ++group) {
-            for (unsigned offset = 0; offset < 4; ++offset) {
+            const auto width = std::min<std::size_t>(4, bases.size() - group * 4);
+            for (unsigned offset = 0; offset < width; ++offset) {
                 if (mpz_tstbit(coefficients[group * 4 + offset].impl, static_cast<mp_bitcnt_t>(bit)))
                     masks[group] |= 1u << offset;
             }
+            any = any || masks[group] != 0;
         }
-        if (!started && !masks[0] && !masks[1]) continue;
+        if (!started && !any) continue;
         if (started) {
             nudupl_form(result, result, discriminant, limit);
             reducer.reduce(result);
@@ -309,11 +315,12 @@ form MultiExponentiate(std::span<const form> bases,
 }
 Statement BatchStatement(const Context& context, integer& discriminant,
                          std::span<const Record> records, Timings* timings) {
-    if (records.size() != kWindowSize) throw std::invalid_argument("Work batch requires eight rounds");
-    if (records.front().input.round > std::numeric_limits<std::uint64_t>::max() - (kWindowSize - 1))
+    if (!context.groupSize || context.groupSize > kMaxGroupSize || records.size() != context.groupSize)
+        throw std::invalid_argument("Work batch length must match the configured group size (1..64)");
+    if (records.front().input.round > std::numeric_limits<std::uint64_t>::max() - (context.groupSize - 1))
         throw std::invalid_argument("Work batch round overflow");
     std::vector<form> xs, ys;
-    xs.reserve(kWindowSize); ys.reserve(kWindowSize);
+    xs.reserve(records.size()); ys.reserve(records.size());
     for (std::size_t i = 0; i < records.size(); ++i) {
         if (records[i].input.round != records.front().input.round + i ||
             (i && records[i].input.previousOutput != records[i - 1].output))
@@ -334,7 +341,7 @@ Statement BatchStatement(const Context& context, integer& discriminant,
     Statement result{form::identity(discriminant), form::identity(discriminant), std::move(transcript)};
     integer limit = root(-discriminant, 4);
     PulmarkReducer reducer;
-    std::array<integer, kWindowSize> coefficients;
+    std::vector<integer> coefficients(records.size());
     for (std::size_t i = 0; i < records.size(); ++i) {
         auto seed = Domain("Chain/WorkBatch/RandomExponent/v1");
         Append(seed, digest); U64(seed, i);
@@ -377,23 +384,27 @@ bool VerifyStatement(Statement& statement, integer& discriminant,
 
 } // namespace
 
-std::uint64_t GroupCount(std::uint64_t completedRounds) noexcept {
-    return completedRounds / kWindowSize;
+std::uint64_t GroupCount(std::uint64_t completedRounds, std::uint32_t groupSize) noexcept {
+    return groupSize && groupSize <= kMaxGroupSize ? completedRounds / groupSize : 0;
 }
-std::uint64_t GroupFirstRound(std::uint64_t group) {
-    if (group > std::numeric_limits<std::uint64_t>::max() / kWindowSize)
+std::uint64_t GroupFirstRound(std::uint64_t group, std::uint32_t groupSize) {
+    if (!groupSize || groupSize > kMaxGroupSize)
+        throw std::invalid_argument("Work group size must be in [1, 64]");
+    if (group > std::numeric_limits<std::uint64_t>::max() / groupSize)
         throw std::overflow_error("Work group round overflow");
-    return group * kWindowSize;
+    return group * groupSize;
 }
-bool IsGroupComplete(std::uint64_t completedRounds) noexcept {
-    return completedRounds != 0 && completedRounds % kWindowSize == 0;
+bool IsGroupComplete(std::uint64_t completedRounds, std::uint32_t groupSize) noexcept {
+    return groupSize && groupSize <= kMaxGroupSize && completedRounds != 0 && completedRounds % groupSize == 0;
 }
 std::vector<std::uint64_t> SampleGroups(
     const Context& context, const Digest& seed, std::uint64_t completedRounds,
     std::size_t requestedGroups) {
     if (!vdf::ValidIterations(context.iterations))
         throw std::invalid_argument("Invalid Work batch iterations");
-    const auto available = GroupCount(completedRounds);
+    if (!context.groupSize || context.groupSize > kMaxGroupSize)
+        throw std::invalid_argument("Work group size must be in [1, 64]");
+    const auto available = GroupCount(completedRounds, context.groupSize);
     const auto count = std::min<std::uint64_t>(available, requestedGroups);
     if (!count) return {};
     if (count == available) {
@@ -406,6 +417,8 @@ std::vector<std::uint64_t> SampleGroups(
     U64(transcript, kVersion); Append(transcript, context.chainId);
     Append(transcript, context.publicKey); U64(transcript, context.iterations);
     Append(transcript, seed); U64(transcript, completedRounds); U64(transcript, requestedGroups);
+    // Keep eight-round sampling byte-for-byte compatible with existing chains.
+    if (context.groupSize != kWindowSize) U64(transcript, context.groupSize);
     const auto digest = Hash(transcript);
     std::uint64_t counter = 0;
     auto uniform = [&](std::uint64_t bound) {
@@ -437,6 +450,8 @@ struct Engine::Impl {
     integer discriminant;
     explicit Impl(const Context& value) : context(value) {
         if (!vdf::ValidIterations(context.iterations)) throw std::invalid_argument("Invalid Work batch iterations");
+        if (!context.groupSize || context.groupSize > kMaxGroupSize)
+            throw std::invalid_argument("Work group size must be in [1, 64]");
         discriminant = SharedDiscriminant(context.chainId);
     }
 };
@@ -505,14 +520,16 @@ bool Engine::BatchVerify(std::span<const Record> records, const Proof& proof, Ti
     } catch (...) { return false; }
 }
 Proof Engine::ProveGroup(std::uint64_t group, std::span<const Record> records, Timings* timings) const {
-    if (records.size() != kWindowSize || records.front().input.round != GroupFirstRound(group))
+    if (records.size() != impl_->context.groupSize ||
+        records.front().input.round != GroupFirstRound(group, impl_->context.groupSize))
         throw std::invalid_argument("Work records do not match the fixed group");
     return BatchProve(records, timings);
 }
 bool Engine::VerifyGroup(std::uint64_t group, std::span<const Record> records,
                         const Proof& proof, Timings* timings) const noexcept {
     try {
-        if (records.size() != kWindowSize || records.front().input.round != GroupFirstRound(group))
+        if (records.size() != impl_->context.groupSize ||
+            records.front().input.round != GroupFirstRound(group, impl_->context.groupSize))
             return false;
         return BatchVerify(records, proof, timings);
     } catch (...) { return false; }
@@ -578,7 +595,30 @@ bool testing::CheckMultiExponentiation() noexcept {
         if (!check(identities)) return false;
         auto repeated = bases;
         repeated.fill(bases.front());
-        return check(repeated);
+        if (!check(repeated)) return false;
+        // Exercise partial final tables and the largest supported group. The
+        // base values may repeat: this compares arithmetic with separate powers.
+        for (std::size_t count : {1u, 3u, 4u, 7u, 9u, 32u, 64u}) {
+            std::vector<form> values;
+            std::vector<integer> powers;
+            values.reserve(count); powers.reserve(count);
+            for (std::size_t i = 0; i < count; ++i) {
+                values.push_back(i % 5 != 4 ? bases[i % bases.size()] : form::identity(discriminant));
+                std::array<std::uint8_t, 16> bytes{};
+                for (std::size_t j = 0; j < bytes.size(); ++j)
+                    bytes[j] = static_cast<std::uint8_t>(i * 29 + j * 17);
+                powers.emplace_back(bytes.data(), bytes.size());
+            }
+            auto actual = MultiExponentiate(values, powers, discriminant, limit, reducer);
+            auto expected = form::identity(discriminant);
+            for (std::size_t i = 0; i < count; ++i) {
+                auto power = FastPowFormNucomp(values[i], discriminant, powers[i], limit, reducer);
+                nucomp_form(expected, expected, power, discriminant, limit);
+                reducer.reduce(expected);
+            }
+            if (Encode(actual, discriminant) != Encode(expected, discriminant)) return false;
+        }
+        return true;
     } catch (...) { return false; }
 }
 

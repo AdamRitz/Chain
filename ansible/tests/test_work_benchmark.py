@@ -57,11 +57,17 @@ class WorkBenchmarkTests(unittest.TestCase):
             self.assertEqual(json.loads((out/'test-plan.json').read_text())['minimum_work_startup_seconds'], 1088)
             self.assertEqual(json.loads((out/'dataset.json').read_text())['required_count'], 8)
 
-    def test_v2_requires_eight_rounds_and_matching_running_version(self):
+    def test_v2_group_parameters_and_matching_running_version(self):
         from work_genesis import MakeGenesis
         identities = [{'id': 'node', 'public_key': 'ab'*32}]
-        with self.assertRaisesRegex(ValueError, 'eight'):
-            MakeGenesis({'accounts': []}, identities, 200, work_proof_version=2, work_group_size=1)
+        for groups, size in ((4, 1), (3, 32), (4, 32), (4, 64), (32, 8)):
+            config = MakeGenesis({'accounts': []}, identities, 200, work_proof_version=2,
+                                 work_groups=groups, work_group_size=size)['vdf']
+            self.assertEqual((config['work_groups'], config['work_group_size']), (groups, size))
+        for groups, size in ((0, 8), (33, 8), (4, 0), (1, 65), (5, 64), (True, 8), (4, '32')):
+            with self.subTest(groups=groups, size=size), self.assertRaises(ValueError):
+                MakeGenesis({'accounts': []}, identities, 200, work_proof_version=2,
+                            work_groups=groups, work_group_size=size)
         self.assertNotIn('work_proof_version', MakeGenesis({'accounts': []}, identities, 200)['vdf'])
         config = {'vdf': {'enabled': True, 'work_election': True, 'work_proof_version': 2}}
         rows = self.Rows()

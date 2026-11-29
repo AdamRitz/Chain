@@ -52,10 +52,18 @@ def ProofVersion(value):
     return value
 
 
-def RecordName(name, version):
+def WorkParameters(config):
+    groups, size = config.get('work_groups', 4), config.get('work_group_size', 8)
+    if (type(groups) is not int or not 1 <= groups <= 32 or
+            type(size) is not int or not 1 <= size <= 64 or groups * size > 256):
+        raise ValueError('Work requires 1..32 groups, 1..64 rounds per group and at most 256 sampled rounds')
+    return groups, size
+
+
+def RecordName(name, version, group_size=8):
     path = PurePosixPath(name)
     kinds = {'proofs': ('work', 346)} if version == 1 else {
-        'outputs-v2': ('output', 246), 'groups-v2': ('group', 1270)}
+        'outputs-v2': ('output', 246), 'groups-v2': ('group', 214 + 132 * group_size)}
     if len(path.parts) != 2 or path.parts[0] not in kinds:
         raise ValueError('Unexpected Work record directory')
     extension, size = kinds[path.parts[0]]
@@ -65,17 +73,18 @@ def RecordName(name, version):
     return path.parts[0], int(match[1]), match[2], size
 
 
-def CheckRecords(records, rounds, version, expected_anchors=None):
+def CheckRecords(records, rounds, version, expected_anchors=None, *, group_size=8):
     """Check disk encoding and history links; work_prepare/node verify the VDF equations."""
     ProofVersion(version)
+    WorkParameters({'work_groups': 1, 'work_group_size': group_size})
     outputs, groups = {}, {}
     for name, data in records.items():
-        kind, number, anchor, size = RecordName(name, version)
+        kind, number, anchor, size = RecordName(name, version, group_size)
         target = groups if kind == 'groups-v2' else outputs
         if len(data) != size or number in target:
             raise ValueError('Invalid or duplicate Work record')
         target[number] = (anchor, data)
-    if set(outputs) != set(range(rounds)) or set(groups) != (set(range(rounds//8)) if version == 2 else set()):
+    if set(outputs) != set(range(rounds)) or set(groups) != (set(range(rounds//group_size)) if version == 2 else set()):
         raise ValueError('Every identity must have all completed Work rounds and groups')
     previous = bytes(100)
     for number in range(rounds):
@@ -90,13 +99,16 @@ def CheckRecords(records, rounds, version, expected_anchors=None):
                 raise ValueError('Work output has incorrect encoding, round, anchor or previous output')
             previous = data[146:246]
     for index, (anchor, data) in groups.items():
-        first = index*8
-        expected = [outputs[number] for number in range(first, first+8)]
+        first = index*group_size
+        expected = [outputs[number] for number in range(first, first+group_size)]
+        anchors_end = 14 + 32 * group_size
+        previous_end = anchors_end + 100
+        outputs_end = previous_end + 100 * group_size
         if (data[:6] != b'WGRP\x02\x00' or struct.unpack_from('<Q', data, 6)[0] != index or
-                anchor != expected[-1][0] or data[14:270] != b''.join(bytes.fromhex(row[0]) for row in expected) or
-                data[270:370] != expected[0][1][46:146] or
-                data[370:1170] != b''.join(row[1][146:246] for row in expected)):
-            raise ValueError('Work group differs from its eight output records')
+                anchor != expected[-1][0] or data[14:anchors_end] != b''.join(bytes.fromhex(row[0]) for row in expected) or
+                data[anchors_end:previous_end] != expected[0][1][46:146] or
+                data[previous_end:outputs_end] != b''.join(row[1][146:246] for row in expected)):
+            raise ValueError('Work group differs from its output records')
 
 
 def Prepare(path, plan, accounts, output):
@@ -114,9 +126,10 @@ def Prepare(path, plan, accounts, output):
     genesis = json.loads(genesis_path.read_text(encoding='utf-8'))
     config = genesis.get('vdf', {})
     version = ProofVersion(config.get('work_proof_version', 1))
-    if ProofVersion(record.get('proof_version', 1)) != version or (version == 2 and config.get('work_group_size', 8) != 8):
-        raise ValueError('Snapshot Work proof version differs from genesis')
-    sample_count = config.get('work_groups', 4)*config.get('work_group_size', 8)
+    groups, group_size = WorkParameters(config)
+    if ProofVersion(record.get('proof_version', 1)) != version or WorkParameters(record) != (groups, group_size):
+        raise ValueError('Snapshot Work parameters differ from genesis')
+    sample_count = groups * group_size
     if (not config.get('work_election') or config.get('epoch_blocks') != 160 or
             type(height) is not int or height < 1+(sample_count+1)*160):
         raise ValueError('Snapshot lacks a complete mature Work history')
@@ -131,6 +144,7 @@ def Prepare(path, plan, accounts, output):
     if (anchors_record.get('chain_id') != chain or anchors_record.get('height') != height or
             anchors_record.get('head') != head or anchors_record.get('iterations') != config['work_iterations'] or
             ProofVersion(anchors_record.get('proof_version', 1)) != version or
+            WorkParameters(anchors_record) != (groups, group_size) or
             len(anchors) != rounds or any(row.get('round') != number for number, row in enumerate(anchors))):
         raise ValueError('Snapshot historical anchors do not match the stopped ledger')
     expected_anchors = [Hash(row['anchor']) for row in anchors]
@@ -158,11 +172,11 @@ def Prepare(path, plan, accounts, output):
                 raise ValueError('Missing Work records for node '+node)
             for proof in Native(directory).iterdir():
                 name = str(PurePosixPath(kind)/proof.name)
-                _, _, _, size = RecordName(name, version)
+                _, _, _, size = RecordName(name, version, group_size)
                 if proof.is_symlink() or not proof.is_file() or proof.stat().st_size != size:
                     raise ValueError('Unexpected Work record directory entry')
                 records[name], files[name] = proof.read_bytes(), proof
-        CheckRecords(records, rounds, version, expected_anchors)
+        CheckRecords(records, rounds, version, expected_anchors, group_size=group_size)
         archive = archive_dir/(node+'.tar.gz')
         with tarfile.open(archive, 'w:gz') as target:
             for name, proof in sorted(files.items()):
@@ -171,25 +185,26 @@ def Prepare(path, plan, accounts, output):
     if len(set(public)) != len(public) or public[:5] != config.get('bootstrap_producers'):
         raise ValueError('Snapshot identities do not match its original bootstrap committee')
     snapshot = {'schema': 1, 'chain_id': chain, 'head': head, 'height': height, 'rounds': rounds,
-                'proof_version': version,
+                'proof_version': version, 'work_groups': groups, 'work_group_size': group_size,
                 'transactions': 0, 'iterations': config['work_iterations'],
                 'ledger_archive': str(ledger), 'ledger_sha256': record['ledger_sha256'],
                 'work_archives': work_archives}
     return genesis, {node: str(File(identities[node])) for node in ids}, snapshot
 
 
-def Extract(archive, expected, destination, *, work_prefix=None, rounds=0, proof_version=1):
+def Extract(archive, expected, destination, *, work_prefix=None, rounds=0, proof_version=1, group_size=8):
     """Read only regular archive files, with explicit paths and byte limits."""
     archive = File(archive)
     if Digest(archive) != Hash(expected):
         raise ValueError('Snapshot archive SHA256 mismatch')
     total, names, records = 0, set(), {}
     version = ProofVersion(proof_version)
+    WorkParameters({'work_groups': 1, 'work_group_size': group_size})
     # Accept the existing v1 call shape ending in /proofs.
     base = PurePosixPath(work_prefix) if work_prefix else None
     if base and version == 1 and base.name == 'proofs':
         base = base.parent
-    entry_limit = max(100000, rounds+(rounds//8 if version == 2 else 0)+16) if base else 100000
+    entry_limit = max(100000, rounds+(rounds//group_size if version == 2 else 0)+16) if base else 100000
     with tarfile.open(archive, 'r:gz') as source:
         for member in source:
             path = PurePosixPath(member.name)
@@ -211,7 +226,7 @@ def Extract(archive, expected, destination, *, work_prefix=None, rounds=0, proof
                 if not path.is_relative_to(base):
                     raise ValueError('Work archive belongs to a different identity')
                 name = str(path.relative_to(base))
-                _, _, _, size = RecordName(name, version)
+                _, _, _, size = RecordName(name, version, group_size)
                 if member.size != size:
                     raise ValueError('Invalid or duplicate Work archive record')
                 records[name] = path
@@ -229,7 +244,7 @@ def Extract(archive, expected, destination, *, work_prefix=None, rounds=0, proof
                 shutil.copyfileobj(incoming, output)
     if work_prefix:
         CheckRecords({name: Native(destination/Path(str(path))).read_bytes() for name, path in records.items()},
-                     rounds, version)
+                     rounds, version, group_size=group_size)
     elif not (destination/'CURRENT').is_file() or not any(destination.glob('MANIFEST-*')):
         raise ValueError('Ledger archive lacks RocksDB metadata')
 
@@ -243,6 +258,7 @@ def Restore(root, run, node, metadata):
     chain, key = Hash(metadata['chain_id']), Hash(metadata['public_key'])
     rounds, iterations = metadata['rounds'], metadata['iterations']
     version = ProofVersion(metadata.get('proof_version', 1))
+    groups, group_size = WorkParameters(metadata)
     if type(rounds) is not int or not 1 <= rounds <= 100000 or type(iterations) is not int or not 4096 <= iterations <= 100000000:
         raise ValueError('Invalid restored Work parameters')
     destination = directory/(node+'-db')
@@ -254,7 +270,7 @@ def Restore(root, run, node, metadata):
         Extract(directory/'ledger.tar.gz', metadata['ledger_sha256'], temporary)
         prefix = PurePosixPath('work-vdf')/chain/key/str(iterations)
         Extract(directory/(node+'.tar.gz'), metadata['work_sha256'], temporary,
-                work_prefix=str(prefix), rounds=rounds, proof_version=version)
+                work_prefix=str(prefix), rounds=rounds, proof_version=version, group_size=group_size)
         temporary.rename(destination)
     finally:
         if temporary.exists():

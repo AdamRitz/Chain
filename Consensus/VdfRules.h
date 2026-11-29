@@ -101,7 +101,6 @@ inline void ValidateConfig(const Config& value) {
     if (value.workElection) {
         if (!value.enabled || !value.producerRotation || !value.consecutiveBlocks ||
             (value.workProofVersion != 1 && value.workProofVersion != 2) ||
-            (value.workProofVersion == 2 && value.workGroupSize != 8) ||
             value.workIterations < vdf_election::kMinIterations || value.workIterations > vdf::kMaxIterations ||
             !value.workGroups || value.workGroups > 32 || !value.workGroupSize || value.workGroupSize > 64 ||
             value.workGroups * value.workGroupSize > 256 ||

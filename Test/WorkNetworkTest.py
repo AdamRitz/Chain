@@ -31,7 +31,9 @@ def Ticket(data):
     mature, iterations, groups, group_size = struct.unpack_from('<QQII', data, 110)
     public = data[134:166]
     count, = struct.unpack_from('<I', data, 166)
-    record_size = 1264 if version == 2 else 340
+    Require(1 <= groups <= 32 and 1 <= group_size <= 64 and groups * group_size <= 256,
+            'Work ticket group parameters')
+    record_size = 208 + 132 * group_size if version == 2 else 340
     Require(0 < count <= (32 if version == 2 else 256) and len(data) == 234 + count * record_size,
             'Work ticket exact length')
     VerifyKey(public).verify(Hash(b'Chain/WorkElection/TicketSignature/v1' + data[:-64]), data[-64:])
@@ -40,9 +42,9 @@ def Ticket(data):
         offset = 170 + index * record_size
         round_number, = struct.unpack_from('<Q', data, offset)
         if version == 2:
-            for member in range(8):
+            for member in range(group_size):
                 at = offset + 8 + member * 32
-                works.append({'round': round_number * 8 + member, 'anchor': data[at:at + 32].hex()})
+                works.append({'round': round_number * group_size + member, 'anchor': data[at:at + 32].hex()})
         else:
             works.append({'round': round_number, 'anchor': data[offset + 8:offset + 40].hex()})
     score = Hash(b'Chain/WorkElection/Ticket/v1' + data[6:38] + data[38:46] + data[78:110] + public)

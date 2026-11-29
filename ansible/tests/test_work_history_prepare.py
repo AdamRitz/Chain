@@ -19,7 +19,7 @@ from work_genesis import MakeGenesis
 
 
 class WorkHistoryTests(unittest.TestCase):
-    def Prepare(self, root, proof_version=1, work_iterations=65536):
+    def Prepare(self, root, proof_version=1, work_iterations=65536, work_groups=4, work_group_size=8):
         prepared = root / 'prepared'
         prepared.mkdir()
         private = prepared / 'identities'
@@ -35,7 +35,8 @@ class WorkHistoryTests(unittest.TestCase):
             identities.append({'id': name, 'public_key': bytes(key.verify_key).hex()})
             files[name] = str(path)
         genesis = MakeGenesis({'accounts': [], 'base_fee': 1}, identities, 200,
-                              work_proof_version=proof_version, work_iterations=work_iterations)
+                              work_proof_version=proof_version, work_iterations=work_iterations,
+                              work_groups=work_groups, work_group_size=work_group_size)
         history.Save(prepared / 'genesis.json', genesis)
         history.Save(prepared / 'identities.json', identities)
         history.Save(prepared / 'variables.json', {'chain_cluster_identity_files': files,
@@ -78,7 +79,22 @@ class WorkHistoryTests(unittest.TestCase):
                 run.Collect(0)
             anchors = json.loads((run.output / 'anchors.json').read_text())
             self.assertEqual(anchors['iterations'], 3_000_000)
+            self.assertEqual((anchors['work_groups'], anchors['work_group_size']), (4, 8))
             self.assertEqual(len(anchors['anchors']), 33)
+
+    def test_history_height_follows_genesis_group_parameters(self):
+        for groups, size in ((3, 32), (4, 32), (1, 1), (4, 64)):
+            with self.subTest(groups=groups, size=size), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                prepared, _, _ = self.Prepare(root, proof_version=2, work_iterations=3_000_000,
+                                               work_groups=groups, work_group_size=size)
+                binary = root / 'boost'
+                binary.write_bytes(b'offline fixture')
+                run = history.History(binary, prepared, root / 'out', 2400)
+                self.assertEqual(run.required_rounds, groups * size + 1)
+                self.assertEqual(run.target_height, 1 + (groups * size + 1) * 160)
+                self.assertEqual(run.report['target_height'], run.target_height)
+                self.assertEqual(run.nodes, {})
 
     def test_invalid_work_iterations_rejected_before_process_start(self):
         with tempfile.TemporaryDirectory() as temporary:

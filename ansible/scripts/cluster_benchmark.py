@@ -201,13 +201,14 @@ def Validate(context):
             raise ValueError('Work identities must be distinct and match the bootstrap committee')
         snapshot = context.get('snapshot', {})
         if snapshot:
-            from work_snapshot import File, Hash
+            from work_snapshot import File, Hash, WorkParameters
             minimum_height = 1+(1+genesis['vdf']['work_groups']*genesis['vdf']['work_group_size'])*160
             if (snapshot.get('schema') != 1 or snapshot.get('transactions') != 0 or
                     type(snapshot.get('height')) is not int or snapshot['height'] < minimum_height or
                     snapshot.get('rounds') != (snapshot['height']-1)//160 or
                     snapshot.get('iterations') != genesis['vdf']['work_iterations'] or
                     snapshot.get('proof_version', 1) != genesis['vdf'].get('work_proof_version', 1) or
+                    WorkParameters(snapshot) != WorkParameters(genesis['vdf']) or
                     set(snapshot.get('work_archives', {})) != set(context['node_ids'])):
                 raise ValueError('Invalid prepared Work snapshot metadata')
             Hash(snapshot['chain_id']); Hash(snapshot['head'])

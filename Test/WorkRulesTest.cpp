@@ -50,8 +50,31 @@ void TestConfigurationAndCodec(const Fixture& f) {
     Require(groupedBytes.size() == legacy::EncodeConfig(f.config).size() &&
         legacy::detail::Read64(groupedBytes.data() + 96) == 2 &&
         groupedBytes != legacy::EncodeConfig(f.config), "Aggregate proof version is not bound to genesis");
-    grouped.workGroupSize = 7;
-    Reject([&] { legacy::ValidateConfig(grouped); }, "Aggregate proof accepted a non-eight group size");
+    for (const auto size : {1ULL, 7ULL, 16ULL, 32ULL, 64ULL}) {
+        grouped.workGroupSize = size;
+        legacy::ValidateConfig(grouped);
+        const auto configured = legacy::EncodeConfig(grouped);
+        Require(configured.size() == groupedBytes.size() &&
+            legacy::detail::Read64(configured.data() + 112) == grouped.workGroups &&
+            legacy::detail::Read64(configured.data() + 120) == size && configured != groupedBytes,
+            "Group length is not written into genesis parameters");
+    }
+    grouped.workGroupSize = 32; grouped.workGroups = 3;
+    const auto threeGroups = legacy::EncodeConfig(grouped);
+    Require(legacy::detail::Read64(threeGroups.data() + 112) == 3 &&
+        threeGroups != groupedBytes, "Sampled group count is not written into genesis parameters");
+    for (const auto size : std::array<std::uint64_t, 3>{0, 65, std::numeric_limits<std::uint64_t>::max()}) {
+        auto invalid = grouped; invalid.workGroupSize = size;
+        Reject([&] { legacy::ValidateConfig(invalid); }, "Invalid group length accepted");
+    }
+    for (const auto count : std::array<std::uint64_t, 3>{0, 33, std::numeric_limits<std::uint64_t>::max()}) {
+        auto invalid = grouped; invalid.workGroups = count;
+        Reject([&] { legacy::ValidateConfig(invalid); }, "Invalid sampled group count accepted");
+    }
+    grouped.workGroups = 4; grouped.workGroupSize = 64;
+    legacy::ValidateConfig(grouped);
+    grouped.workGroups = 5;
+    Reject([&] { legacy::ValidateConfig(grouped); }, "More than 256 sampled rounds accepted");
     grouped = f.config; grouped.workProofVersion = 3;
     Reject([&] { legacy::ValidateConfig(grouped); }, "Unknown Work proof version accepted");
     auto changed = f.config; changed.bootstrapProducers[0][0] ^= 1;

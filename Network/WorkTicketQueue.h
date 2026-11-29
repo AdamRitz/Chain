@@ -2,6 +2,7 @@
 
 #include "../Crypto/WorkElection.h"
 #include <algorithm>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <set>
@@ -12,8 +13,11 @@ using work_election::Digest;
 using work_election::Ticket;
 
 inline constexpr std::size_t kCollectionCapacity = 2048;
-// Limit raw message bytes. Decoded tickets and queue indexes use additional memory.
-inline constexpr std::size_t kCollectionByteLimit = 32 * 1024 * 1024;
+// Reserve enough raw-message budget for every identity at the largest legal
+// ticket size (v1 or v2). Storage is allocated only as tickets arrive; decoded
+// tickets and indexes use additional memory. The receive path shares this bound.
+static_assert(kCollectionCapacity <= std::numeric_limits<std::size_t>::max() / work_election::kMaxTicketBytes);
+inline constexpr std::size_t kCollectionByteLimit = kCollectionCapacity * work_election::kMaxTicketBytes;
 inline constexpr std::size_t kSelectionSize = 5;
 
 inline bool TicketLess(const Ticket& left, const Ticket& right) {

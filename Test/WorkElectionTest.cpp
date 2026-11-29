@@ -516,9 +516,9 @@ void TestGroupTicket(const SecretKey& key) {
     catch (const std::invalid_argument&) { rejected = true; }
     Require(rejected, "Nonaligned records produced fixed group");
     rejected = false;
-    try { (void)CreateGroup(context.chainId, publicKey, 0, std::span<const OutputRecord>(records).first(7), context.iterations); }
+    try { (void)CreateGroup(context.chainId, publicKey, 0, std::span<const OutputRecord>{}, context.iterations); }
     catch (const std::invalid_argument&) { rejected = true; }
-    Require(rejected, "Incomplete records produced fixed group");
+    Require(rejected, "Empty records produced fixed group");
     for (std::uint64_t rounds : {std::uint64_t(7), std::uint64_t(8), std::uint64_t(31)}) {
         auto shortContext = context; shortContext.matureRounds = rounds;
         if (rounds < 8) {
@@ -534,6 +534,134 @@ void TestGroupTicket(const SecretKey& key) {
     }
 }
 
+
+void TestConfigurableGroupSampling(const SecretKey& key) {
+    Context context; context.proofVersion = kGroupVersion;
+    const auto publicKey = Public(key);
+    for (const std::uint32_t size : {1U, 7U, 16U, 32U, 64U}) {
+        context.groupSize = size;
+        for (const std::uint32_t count : {1U, 3U, 4U, 32U}) {
+            context.groups = count;
+            if (std::uint64_t(count) * size > kMaxWorks) {
+                Require(!detail::ValidContext(context), "Oversized sampling context accepted");
+                continue;
+            }
+            for (const std::uint64_t rounds : {std::uint64_t(0), std::uint64_t(size - 1),
+                    std::uint64_t(size), std::uint64_t(size) * count - 1,
+                    std::uint64_t(size) * count, std::uint64_t(10000),
+                    std::numeric_limits<std::uint64_t>::max()}) {
+                context.matureRounds = rounds;
+                const auto sampled = SampleGroups(context, publicKey);
+                Require(sampled.size() == std::min<std::uint64_t>(count, rounds / size),
+                        "Configurable group count mismatch");
+                std::uint64_t previousEnd = 0;
+                for (const auto& group : sampled) {
+                    Require(group.count == size && group.start % size == 0 &&
+                        group.start >= previousEnd && group.start < rounds && group.count <= rounds - group.start,
+                        "Configurable sample exceeds complete aligned history");
+                    previousEnd = group.start + group.count;
+                }
+                Require(sampled == SampleGroups(context, publicKey), "Configurable sampling is not deterministic");
+            }
+        }
+        Group group; group.index = 3;
+        group.anchors.resize(size); group.outputs.resize(size);
+        for (std::size_t i = 0; i < size; ++i) {
+            group.anchors[i] = Anchor(3 * size + i);
+            group.outputs[i].front() = static_cast<std::uint8_t>(i);
+        }
+        auto bytes = EncodeGroup(group);
+        Require(bytes.size() == EncodedGroupSize(size) && bytes.size() == 214 + 132 * size,
+            "Configurable group encoded size mismatch");
+        Group decoded;
+        Require(DecodeGroup(bytes, decoded) && decoded == group, "Configurable group record roundtrip failed");
+        const auto saved = decoded;
+        bytes.pop_back();
+        Require(!DecodeGroup(bytes, decoded) && decoded == saved, "Truncated variable group changed destination");
+        bytes = EncodeGroup(group); bytes.push_back(0);
+        Require(!DecodeGroup(bytes, decoded) && decoded == saved, "Trailing variable group bytes accepted");
+        group.outputs.pop_back();
+        Require(!VerifyGroup(group, context.chainId, publicKey, context.iterations),
+                "Unequal group vectors accepted");
+        bool rejected = false;
+        try { (void)EncodeGroup(group); } catch (const std::invalid_argument&) { rejected = true; }
+        Require(rejected, "Unequal group vectors encoded");
+    }
+    for (const auto size : {std::size_t(0), kMaxGroupSize + 1, std::numeric_limits<std::size_t>::max()}) {
+        bool rejected = false;
+        try { (void)EncodedGroupSize(size); } catch (const std::invalid_argument&) { rejected = true; }
+        Require(rejected, "Unbounded encoded group size accepted");
+    }
+    Require(kEncodedGroupBytes == 1270 && kGroupBytes == 1264 &&
+            kMaxEncodedGroupBytes == EncodedGroupSize(64), "Default group codec constants changed");
+}
+
+void TestConfigurableGroupTicket(const SecretKey& key, std::uint32_t count, std::uint32_t size) {
+    Context context; context.chainId[0] = 83; context.targetEpoch = 103; context.anchor[0] = 21;
+    context.randomSeed[0] = 45; context.groups = count; context.groupSize = size;
+    context.matureRounds = std::uint64_t(count) * size; context.proofVersion = kGroupVersion;
+    context.iterations = chain::vdf_election::kMinIterations;
+    const auto publicKey = Public(key);
+    std::vector<OutputRecord> records;
+    std::vector<Group> groups;
+    Output previous{};
+    for (std::uint64_t round = 0; round < context.matureRounds; ++round) {
+        records.push_back(CreateOutput(context.chainId, publicKey, round, Anchor(round), previous, context.iterations));
+        previous = records.back().output;
+        if ((round + 1) % size == 0)
+            groups.push_back(CreateGroup(context.chainId, publicKey, round / size,
+                std::span<const OutputRecord>(records).last(size), context.iterations));
+    }
+    const GroupLookup lookup = [&](std::uint64_t index, Group& group) {
+        if (index >= groups.size()) return false;
+        group = groups[index]; return true;
+    };
+    const AnchorLookup anchors = [](std::uint64_t round, Digest& digest) { digest = Anchor(round); return true; };
+    const auto ticket = CreateTicket(context, key, {}, lookup);
+    Require(ticket.groups.size() == count && TicketSampleCount(ticket) == std::size_t(count) * size &&
+        TicketProofCount(ticket) == count, "Configurable ticket dimensions mismatch");
+    Digest anchor{};
+    for (std::uint64_t round = 0; round < context.matureRounds; ++round)
+        Require(TicketAnchor(ticket, round, anchor) && anchor == Anchor(round), "Configurable anchor lookup failed");
+    Require(!TicketAnchor(ticket, context.matureRounds, anchor), "Configurable anchor lookup exceeded history");
+    ProofVerifier verifier;
+    VerificationCache cache;
+    Require(VerifyTicket(ticket, context, anchors, nullptr, &cache, &verifier), "Valid variable group ticket rejected");
+    const auto bytes = EncodeTicket(ticket);
+    Require(bytes.size() == EncodedTicketSize(ticket) && bytes.size() ==
+        kTicketHeaderBytes + count * GroupBytes(size) + crypto_sign_BYTES, "Variable ticket encoded size mismatch");
+    Ticket decoded;
+    Require(DecodeTicket(bytes, decoded) && decoded == ticket && VerifyTicketSignature(decoded),
+        "Variable ticket codec changed signature");
+    Require(VerifyTicket(decoded, context, anchors, nullptr, &cache), "Variable ticket cache lookup failed");
+    auto changed = ticket; changed.groups[0].outputs.pop_back();
+    Require(!VerifyTicketSignature(changed) && !VerifyTicket(changed, context, anchors),
+        "Wrong group vector length accepted in ticket");
+    bool rejected = false;
+    try { (void)EncodeTicket(changed); } catch (const std::invalid_argument&) { rejected = true; }
+    Require(rejected, "Wrong group vector length encoded in ticket");
+    changed = ticket; changed.groups[0].proof.back() ^= 1; SignTicket(changed, key);
+    Require(!VerifyTicket(changed, context, anchors, nullptr, &cache, &verifier), "Invalid variable proof accepted");
+    changed = ticket; changed.groups[0].outputs.back()[0] ^= 1; SignTicket(changed, key);
+    Require(!VerifyTicket(changed, context, anchors, nullptr, &cache), "Modified variable output accepted");
+    auto invalidBytes = bytes; invalidBytes.push_back(0);
+    Require(!DecodeTicket(invalidBytes, decoded), "Trailing variable ticket bytes accepted");
+    invalidBytes = bytes; invalidBytes[kTicketHeaderBytes - 4 - 32 - 4] = static_cast<std::uint8_t>(size + 1);
+    Require(!DecodeTicket(invalidBytes, decoded), "Ticket encoded with incompatible group length accepted");
+    auto fewer = context; --fewer.groups;
+    Require(!VerifyTicket(ticket, fewer, anchors), "Ticket reused with a different group count");
+    auto shorter = context; --shorter.groupSize;
+    Require(!VerifyTicket(ticket, shorter, anchors), "Ticket reused with a different group length");
+    rejected = false;
+    try {
+        (void)CreateTicket(context, key, {}, [&](std::uint64_t index, Group& group) {
+            if (!lookup(index, group)) return false;
+            group.anchors.pop_back(); return true;
+        });
+    } catch (const std::invalid_argument&) { rejected = true; }
+    Require(rejected, "Local group length mismatch produced a ticket");
+}
+
 } // namespace
 
 int main() {
@@ -542,6 +670,7 @@ int main() {
         const auto key = MakeKey(42);
         TestBeacon(key); TestSampling(key); TestTicket(key); TestCacheCoalescing();
         TestParallelExecutor(); TestBlockPriority(false); TestBlockPriority(true); TestParallelTicket(key); TestGroupTicket(key);
+        TestConfigurableGroupSampling(key); TestConfigurableGroupTicket(key, 2, 3); TestConfigurableGroupTicket(key, 3, 32);
         std::cout << "Work election checks passed\n";
         return 0;
     } catch (const std::exception& error) {

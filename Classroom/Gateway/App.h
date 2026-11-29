@@ -684,7 +684,7 @@ class ClassroomApp {
                 sodium_memzero(key.private_key.data(), key.private_key.size());
                 sodium_memzero(anchor.private_key.data(), anchor.private_key.size());
                 constexpr uint64_t slotMs = 200;
-                auto workIterations=request.contains("work_iterations")?ReadUserNumber(request.at("work_iterations")):65536;
+                auto workIterations=request.contains("work_iterations")?ReadUserNumber(request.at("work_iterations")):3000000;
                 auto workGroups=request.contains("work_groups")?ReadUserNumber(request.at("work_groups")):4;
                 auto workGroupSize=request.contains("work_group_size")?ReadUserNumber(request.at("work_group_size")):8;
                 array<uint8_t,32> producerKey{};
@@ -699,7 +699,7 @@ class ClassroomApp {
                     {"iterations", 65536}, {"slot_ms", slotMs},
                     {"start_time_ms", uint64_t(NowMs()) / slotMs * slotMs},
                     {"fallback_slots", 20}, {"future_slots", 1}, {"producers", 5},
-                    {"work_election",true}, {"work_iterations",workIterations},
+                    {"work_election",true}, {"work_proof_version",2}, {"work_iterations",workIterations},
                     {"work_groups",workGroups}, {"work_group_size",workGroupSize},
                     {"commit_start_slot",80}, {"commit_end_slot",90}, {"reveal_end_slot",100},
                     {"ticket_end_slot",120}, {"proof_end_slot",140},
@@ -1315,6 +1315,7 @@ class ClassroomApp {
             {"future_slots", number("future_slots", defaults.futureSlots)}, {"producer_limit", 5}};
         if (settings.value("work_election",false)) {
             result["work_election"]=true;
+            result["work_proof_version"]=number("work_proof_version",defaults.workProofVersion);
             result["work_iterations"]=number("work_iterations",defaults.workIterations);
             result["work_groups"]=number("work_groups",defaults.workGroups);
             result["work_group_size"]=number("work_group_size",defaults.workGroupSize);

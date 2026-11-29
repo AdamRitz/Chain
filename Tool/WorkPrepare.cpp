@@ -112,6 +112,7 @@ struct Inputs {
     work::Digest chain{};
     std::uint64_t iterations = 65536;
     std::uint16_t proofVersion = work::kVersion;
+    std::uint32_t groups = 4, groupSize = 8;
     std::vector<work::Digest> anchors;
     std::vector<work::PublicKey> identities;
 };
@@ -131,6 +132,17 @@ Inputs Load(const Options& options) {
             throw std::invalid_argument("proof_version must be 1 or 2");
         result.proofVersion = version.get<std::uint16_t>();
     }
+    const auto readParameter = [&](const char* name, std::uint32_t fallback, std::size_t maximum) {
+        if (!manifest.contains(name)) return fallback;
+        const auto& value = manifest.at(name);
+        if (!value.is_number_unsigned() || value.get<std::uint64_t>() == 0 || value.get<std::uint64_t>() > maximum)
+            throw std::invalid_argument(std::string(name) + " is outside its supported range");
+        return value.get<std::uint32_t>();
+    };
+    result.groups = readParameter("work_groups", result.groups, work::kMaxGroups);
+    result.groupSize = readParameter("work_group_size", result.groupSize, work::kMaxGroupSize);
+    if (std::uint64_t(result.groups) * result.groupSize > work::kMaxWorks)
+        throw std::invalid_argument("work_groups * work_group_size must not exceed 256");
     const auto& anchors = manifest.at("anchors");
     if (!anchors.is_array() || anchors.empty() || anchors.size() > 100000)
         throw std::invalid_argument("anchors must contain 1..100000 consecutive rounds");
@@ -224,19 +236,21 @@ void PrepareGroups(const fs::path& base, const Inputs& input, const work::Public
                    std::size_t& round, Counts& counts, const std::atomic<bool>& stop) {
     const auto outputs = base / "outputs-v2", groups = base / "groups-v2";
     fs::create_directories(outputs);fs::create_directories(groups);
+    const auto groupSize = std::size_t(input.groupSize);
     work::Output previous{};
     while (round < input.anchors.size() && !stop.load()) {
-        const auto index = round / 8, count = std::min<std::size_t>(8, input.anchors.size() - round);
+        const auto index = round / groupSize, count = std::min(groupSize, input.anchors.size() - round);
         const auto path = groups / (std::to_string(index) + "-" + Hex(input.anchors[round + count - 1]) + ".group");
-        if (count == 8 && (fs::exists(path) || fs::is_symlink(path))) {
+        if (count == groupSize && (fs::exists(path) || fs::is_symlink(path))) {
             work::Group group;
-            const auto bytes = ReadRecord(path, work::kEncodedGroupBytes);
+            const auto bytes = ReadRecord(path, work::EncodedGroupSize(groupSize));
             if (!work::DecodeGroup(bytes, group) || group.index != index || group.previousOutput != previous ||
+                group.anchors.size() != groupSize || group.outputs.size() != groupSize ||
                 !std::equal(group.anchors.begin(), group.anchors.end(), input.anchors.begin() + round) ||
                 !work::VerifyGroup(group, input.chain, key, input.iterations))
                 throw std::runtime_error("Existing Work group failed context, previous output or VDF verification; file preserved");
             ++counts.reused;++counts.reusedGroups;
-            for (std::size_t i = 0; i < 8; ++i, ++round) {
+            for (std::size_t i = 0; i < groupSize; ++i, ++round) {
                 work::OutputRecord record{{round, group.anchors[i], previous}, group.outputs[i]};
                 if (StoreOutput(outputs, record)) ++counts.generated;else ++counts.reused;
                 ++counts.reusedOutputs;previous = record.output;
@@ -250,7 +264,7 @@ void PrepareGroups(const fs::path& base, const Inputs& input, const work::Public
             if (StoreOutput(outputs, record)) ++counts.generated;else ++counts.reused;
             ++counts.generatedOutputs;previous = record.output;records.push_back(std::move(record));
         }
-        if (count == 8) {
+        if (count == groupSize) {
             auto group = work::CreateGroup(input.chain, key, index, records, input.iterations);
             if (!work::VerifyGroup(group, input.chain, key, input.iterations))
                 throw std::runtime_error("Generated Work group failed VDF verification");
@@ -326,17 +340,18 @@ Json Prepare(const Options& options, const Inputs& input) {
     if (!firstError.empty()) throw std::runtime_error(firstError);
     const auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     Json result = { {"status", "prepared"}, {"chain_id", Hex(input.chain)}, {"iterations", input.iterations},
-             {"proof_version", input.proofVersion},
+             {"proof_version", input.proofVersion}, {"work_groups", input.groups}, {"work_group_size", input.groupSize},
              {"identities", completed.load()}, {"rounds_per_identity", input.anchors.size()},
              {"files", counts.generated.load() + counts.reused.load()}, {"generated", counts.generated.load()}, {"reused", counts.reused.load()},
              {"record_bytes", input.proofVersion == work::kGroupVersion ? work::kEncodedOutputRecordBytes : work::kEncodedWorkBytes},
              {"threads", count}, {"elapsed_seconds", elapsed} };
     if (input.proofVersion == work::kGroupVersion) {
         result.update({{"output_records", completed.load() * input.anchors.size()},
-            {"group_proofs", completed.load() * (input.anchors.size() / 8)}, {"group_record_bytes", work::kEncodedGroupBytes},
+            {"group_proofs", completed.load() * (input.anchors.size() / input.groupSize)},
+            {"group_record_bytes", work::EncodedGroupSize(input.groupSize)},
             {"generated_outputs", counts.generatedOutputs.load()}, {"reused_outputs", counts.reusedOutputs.load()},
             {"generated_groups", counts.generatedGroups.load()}, {"reused_groups", counts.reusedGroups.load()},
-            {"tail_rounds", input.anchors.size() % 8}});
+            {"tail_rounds", input.anchors.size() % input.groupSize}});
     }
     return result;
 }
