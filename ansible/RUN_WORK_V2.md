@@ -4,9 +4,21 @@
 
 用户已确认正式 Work VDF 迭代次数为 **3000000**。入口读取同目录 `work-parameters.json`，要求 `confirmed_by_user=true`、`work_iterations=3000000`，同时检查已有创世配置和快照。此前速度对比和预计算使用 65536，两套数据分开保留；原小 T 入口已停用。
 
-同一文件可以设置 `work_groups`、`work_group_size` 和 `work_election_version`，新建时省略则为 4、16、2。例如 `{"confirmed_by_user":true,"work_iterations":3000000,"work_groups":4,"work_group_size":16,"work_election_version":2}`。这些值写入创世配置并参与链 ID；改变参数需要新的创世和对应历史，已有快照参数不一致时入口会停止。下文服务器目录记录此前 4×8 版本的部署位置；本次修改尚未编译、测试、部署或生成新历史，使用新版入口前需更新发布包和准备目录。
+同一文件可以设置 `work_groups`、`work_group_size` 和 `work_election_version`，新建时省略则为 4、16、2。例如 `{"confirmed_by_user":true,"work_iterations":3000000,"work_groups":4,"work_group_size":16,"work_election_version":2}`。这些值写入创世配置并参与链 ID；改变参数需要新的创世和对应历史，已有快照参数不一致时入口会停止。下文默认服务器目录记录此前 4×8 版本的部署位置；4×16 版本使用独立准备目录和对应的发布包。
 
 ## 一键入口
+
+入口支持 `CHAIN_WORK_ROOT`、`CHAIN_WORK_PROFILE`、`CHAIN_WORK_RELEASE` 三个环境变量，分别选择准备目录、100 节点计划目录和发布版本。默认值保持下文原部署路径；发布包名称为 `$CHAIN_WORK_RELEASE.tar.gz`。Python 和 Ansible 可通过 `CHAIN_WORK_PYTHON`、`CHAIN_WORK_ANSIBLE` 指定。各准备目录独立保存 `work-parameters.json`、`build-completed.json`、`package.json`、`controller-tools` 和 `history-v2-001/snapshot.json`。
+
+本次 4×16、选举版本 2 的本地历史已完成，目标目录为 `/opt/chain-work-group16-3000000-20261129`。上传后先用服务器的 RocksDB 导入 `ledger-kv.bin`，逐项核对键值，再更新账本归档及 `snapshot.json`；VDF 文件继续复用。准备好发布包后可按以下方式运行离线恢复准备；`RELEASE_ID` 必须与该目录已验证的包名称一致：
+
+```bash
+CHAIN_WORK_ROOT=/opt/chain-work-group16-3000000-20261129 \
+CHAIN_WORK_RELEASE="$RELEASE_ID" \
+bash /opt/chain-work-group16-3000000-20261129/run-tps.sh prepare-snapshot check-group16-001
+```
+
+同样的环境变量用于 `test`。未设置覆盖变量时仍使用旧目录和 `work-group-001`，因此新目录的控制脚本应显式保存对应的根目录与发布版本。
 
 脚本为 `ansible/run_work_100_v2.sh`，部署在控制机的 `/opt/chain-work-group-3000000-20261129/run-tps.sh`。节点源码保存在 `/opt/chain-vdf/releases/vdf/work-group-001/source`，部署和历史准备脚本保存在新目录的 `controller-tools`。部署包为 `/opt/chain-work-group-3000000-20261129/work-group-001.tar.gz`。完整编译、回归和打包成功后，脚本要求同目录的 `build-completed.json` 中 `ok=true`，读取 `package.json` 的 SHA256，再校验并解包。
 

@@ -1,11 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
-ROOT=/opt/chain-work-group-3000000-20261129
-PROFILE=/opt/chain-continuous32-20261126
+ROOT=${CHAIN_WORK_ROOT:-/opt/chain-work-group-3000000-20261129}
+PROFILE=${CHAIN_WORK_PROFILE:-/opt/chain-continuous32-20261126}
 SOURCE="$ROOT/controller-tools"
-PYTHON=/opt/chain-vdf/setup/venv/bin/python
-ANSIBLE=/opt/chain-vdf/setup/venv/bin/ansible-playbook
-RELEASE=work-group-001
+PYTHON=${CHAIN_WORK_PYTHON:-/opt/chain-vdf/setup/venv/bin/python}
+ANSIBLE=${CHAIN_WORK_ANSIBLE:-/opt/chain-vdf/setup/venv/bin/ansible-playbook}
+RELEASE=${CHAIN_WORK_RELEASE:-work-group-001}
+[[ "$ROOT" == /* && "$ROOT" != / && "$ROOT/" != */../* &&
+   "$PROFILE" == /* && "$PROFILE" != / && "$PROFILE/" != */../* ]] || {
+    printf 'CHAIN_WORK_ROOT and CHAIN_WORK_PROFILE must be absolute directories below / without .. components.\n' >&2; exit 2;
+}
+[[ "$RELEASE" =~ ^[A-Za-z0-9_-]{1,60}$ ]] || {
+    printf 'CHAIN_WORK_RELEASE must contain 1..60 letters, digits, underscores or hyphens.\n' >&2; exit 2;
+}
+[[ -x "$PYTHON" ]] || { printf 'Python is not executable: %s\n' "$PYTHON" >&2; exit 2; }
 MODE=${1:-}
 [[ -n "$MODE" ]] || { printf 'Usage: %s {prepare|prepare-history|prepare-snapshot|test} [run-name]\n' "$0" >&2; exit 2; }
 RUN=${2:-work100-v2-$(date +%Y%m%d-%H%M%S)}
@@ -66,7 +74,7 @@ fi
 [[ -f "$ROOT/build-completed.json" && -f "$ROOT/package.json" ]]
 "$PYTHON" -c 'import json,sys; assert json.load(open(sys.argv[1])).get("ok") is True' "$ROOT/build-completed.json"
 SHA=$("$PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["sha256"])' "$ROOT/package.json")
-PACKAGE="$ROOT/work-group-001.tar.gz"
+PACKAGE="$ROOT/$RELEASE.tar.gz"
 exec 9>"$ROOT/series.lock"
 flock -n 9
 "$PYTHON" -B "$SOURCE/ansible/scripts/stage_release.py" --archive "$PACKAGE" \
@@ -117,6 +125,9 @@ PY
 fi
 [[ -f "$SNAPSHOT" ]] || { printf 'Prepared Work snapshot is missing: %s\n' "$SNAPSHOT" >&2; exit 1; }
 "$PYTHON" -c 'import json,sys; assert json.load(open(sys.argv[1]))["proof_version"]==2' "$SNAPSHOT"
+[[ -x "$ANSIBLE" && -f "$PROFILE/connection-env.json" && -f "$PROFILE/sync-clock.sh" ]] || {
+    printf 'Ansible or cluster connection files are missing.\n' >&2; exit 2;
+}
 if [[ -z ${CHAIN_SSH_PASSWORD:-} ]]; then
     read -r -s -p 'SSH root password: ' CHAIN_SSH_PASSWORD
     printf '\n'
