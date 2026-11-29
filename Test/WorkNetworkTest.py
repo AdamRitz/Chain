@@ -1,6 +1,6 @@
 """Four-node Work election regression with four real historical proof groups.
 
-The test keeps 200 ms slots and uses a 30-block v1 round or a 25-block v2 round,
+The test keeps 200 ms slots and uses a 30-block v1 round or a 40-block v2 round,
 four groups of historical Work, and 4096 iterations. Nodes 0 and 1 form the initial committee. Node 3
 computes Work and joins by sending its ticket; node 2 only verifies the chain.
 Nodes collect tickets before ticket_end_slot, then verify them in score order
@@ -19,7 +19,7 @@ import traceback
 
 from nacl.signing import SigningKey, VerifyKey
 
-from NetworkTest import ExeName, FLAGS, SendFrame
+from NetworkTest import ExeName, FLAGS, SendFrame, Frame, ReadAll
 from VdfNetworkTest import Case, Hash, Json, Merkle, Query, Require, Transaction
 
 
@@ -150,14 +150,17 @@ class WorkCase(Case):
                        'work_group_size': 1, 'commit_start_slot': 2, 'commit_end_slot': 5,
                        'reveal_end_slot': 8, 'ticket_end_slot': 20, 'proof_end_slot': 26}
         if proof_version == 2:
-            self.config.update(work_proof_version=2, work_group_size=8, epoch_blocks=25,
-                               consecutive_blocks=5, commit_start_slot=0, commit_end_slot=2,
-                               reveal_end_slot=4, ticket_end_slot=16, proof_end_slot=23)
+            self.config.update(work_proof_version=2, work_group_size=8, epoch_blocks=40,
+                               consecutive_blocks=8, commit_start_slot=0, commit_end_slot=2,
+                               reveal_end_slot=4, ticket_end_slot=16, proof_end_slot=36)
             # All scores are broadcast during collection. Reserve separate time
             # after collection for full proof verification and block inclusion.
+            # Three four-group tickets must all finish before the v1 election
+            # includes the batch. The former 1.4 seconds was insufficient when
+            # other CPU work ran concurrently; use the production four seconds.
             Require(self.config['ticket_end_slot'] - self.config['reveal_end_slot'] >= 10 and
-                    (self.config['proof_end_slot'] - self.config['ticket_end_slot']) * self.config['slot_ms'] >= 1200,
-                    'Work v2 test allows ticket collection and at least 1.2 seconds for verification')
+                    (self.config['proof_end_slot'] - self.config['ticket_end_slot']) * self.config['slot_ms'] >= 4000,
+                    'Work v2 test allows ticket collection and four seconds for verification')
         self.keys = [SigningKey(Hash(f'Chain/WorkNetwork/test-only/{i}'.encode())) for i in range(4)]
         self.public = [bytes(key.verify_key).hex() for key in self.keys]
         self.config['bootstrap_producers'] = self.public[:2]
@@ -381,21 +384,42 @@ def FullGroupElection(case, rows):
     return {**evidence, 'common_height': height, 'common_hash': heads[0]['hash']}
 
 
+def LegacyWorkTickets(port):
+    """A peer without the capability must continue receiving type 62 bodies."""
+    tickets = []
+    with socket.create_connection(('127.0.0.1', port), timeout=3) as connection:
+        connection.sendall(b'\x02' + Frame(50) + Frame(35))
+        while True:
+            kind, size = struct.unpack('<BI', ReadAll(connection, 5))
+            Require(size <= 2 * 1024 * 1024, 'Bounded legacy Work response')
+            data = ReadAll(connection, size)
+            if kind == 36:
+                break
+            Require(kind in (60, 61, 62), 'Legacy peer receives no inventory protocol frames')
+            if kind == 62:
+                tickets.append(Ticket(data))
+    return tickets
+
+
 def Exercise(case):
     case.Start()
     for index in range(2):
         SendFrame(case.ports[index], 1, Transaction(case.keys[index], bytes(case.keys[2].verify_key), 7 + index))
 
     collection_previous, collection_checks = {}, 0
+    legacy_tickets = []
 
     def elected():
-        nonlocal collection_checks
+        nonlocal collection_checks, legacy_tickets
         rows = [case.Stats(i) for i in range(len(case.keys))]
         for index, row in enumerate(rows):
             current = row['vdf']
             Require(current['work_collection_capacity'] == 2048 and current['work_selection_size'] == 5,
                     'Collect up to 2048 tickets and select five valid tickets')
             phase = current['phase']
+            if (not legacy_tickets and current['work_priority_pending'] and
+                    case.config['reveal_end_slot'] + 1 <= phase < case.config['ticket_end_slot'] - 2):
+                legacy_tickets = LegacyWorkTickets(case.ports[index])
             if case.config['reveal_end_slot'] + 2 <= phase < case.config['ticket_end_slot'] - 2:
                 previous = collection_previous.get(index)
                 if previous and previous['epoch'] == current['epoch'] and previous['slot'] < current['slot']:
@@ -421,6 +445,11 @@ def Exercise(case):
     rows = case.Wait(elected, 'network proof verification, four-group history and elected next round')
     Require(collection_checks > 0, 'Observed collection without ticket proof verification')
     case.report['collection_checks'] = collection_checks
+    Require(legacy_tickets, 'Legacy type 50 request returns full Work tickets')
+    case.report['legacy_ticket_count'] = len(legacy_tickets)
+    for counter in ('work_inventory_sent', 'work_inventory_received', 'work_ticket_requests_sent', 'work_ticket_bodies_sent'):
+        Require(sum(row[counter] for row in rows) > 0, 'Work inventory protocol exercised: ' + counter)
+    Require(all(row['work_ticket_inventory'] == 1 for row in rows), 'Work inventory capability advertised')
     Require(all(row['vdf']['work_verify_threads'] == 2 for row in rows), 'Two proof workers configured on each node')
     Require(rows[2]['vdf']['work_computed'] == 0, 'Observer only verifies received Work tickets')
     case.report['snapshots']['before_stop'] = {str(i): row for i, row in enumerate(rows)}

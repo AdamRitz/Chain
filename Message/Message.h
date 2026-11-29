@@ -2,6 +2,7 @@
 #define CHAIN_MESSAGE_H
 #include <span>
 #include "../Network/VdfPeerProtocol.h"
+#include "../Network/WorkTicketRelay.h"
 #include "../DB/DB.h"
 #include "../Time/Time.h"
 using namespace std;
@@ -66,6 +67,8 @@ bool VerifyMessageSize(uint8_t type,uint32_t size) {
                 chain::work_election::kWorkBytes+announcementBytes&&
                 size<=chain::work_election::kMaxTicketBytes+announcementBytes;
         }
+        case 63:return chain::work_relay::ValidSize(size,chain::work_relay::kInventoryLimit);
+        case 64:return chain::work_relay::ValidSize(size,chain::work_relay::kRequestLimit);
         case 45:return size>0&&size<=maxProtocolTx;
         default:return false;
     }

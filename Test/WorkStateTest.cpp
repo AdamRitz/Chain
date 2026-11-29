@@ -255,6 +255,166 @@ struct Branch {
     }
 };
 
+void TestWorkBlockValidationReuse(const std::filesystem::path& directory,
+                                 const std::vector<Wallet>& wallets) {
+    struct Restore {
+        legacy::Config config=legacy::config;
+        decltype(legacy::currentTimeMs) clock=legacy::currentTimeMs;
+        election::Digest genesis=genesisRoot;
+        ~Restore() {
+            db.reset(); ClearVdfExtensionCache(); ClearWorkStateCache();
+            legacy::config=config; legacy::currentTimeMs=clock; genesisRoot=genesis;
+        }
+    } restore;
+    InitDB(directory.string(),true); GenerateGenesisBlock();
+    Branch branch(DBReadCurrentBlock(),wallets,0,5);
+    const auto first=branch.Add();
+    const auto validate=[&](const std::vector<std::uint8_t>& bytes,bool committing=false) {
+        std::shared_lock lock(dbCommitMutex);
+        return DBValidateVdfBlock(bytes,committing);
+    };
+    auto checks=workBlockChecks.load();
+    auto hits=workBlockCacheHits.load();
+    Require(DBCheckBlockUsers(first.second),"Initial Work candidate was rejected");
+    Require(workBlockChecks==checks+1&&workBlockCacheHits==hits+1,
+        "Candidate preparation and account execution repeated Work validation");
+    {
+        UserMap changed;
+        std::shared_lock lock(dbCommitMutex);
+        Require(DBApplyBlockUsers(first.second,changed),"Repeated account execution rejected a valid Work block");
+    }
+    Require(workBlockChecks==checks+1&&workBlockCacheHits==hits+2,
+        "Account execution did not reuse successful Work validation");
+    Require(DBCommitBlock(first.first.hash,first.second),"Cached Work block could not commit");
+    Require(workBlockChecks==checks+1&&workBlockCacheHits==hits+3,
+        "Candidate, execution and commit did not share one Work validation");
+    hits=workBlockCacheHits.load();
+    Require(!validate(first.second)&&workBlockCacheHits==hits,
+        "Changed parent height reused the previous block's Work validation");
+
+    const auto next=branch.Add();
+    const auto slot=next.first.vdf->slot;
+    legacy::currentTimeMs=[slot] {return (slot-1)*legacy::config.slotMs;};
+    Require(DBCheckBlockUsers(next.second),"Permitted future-slot candidate was rejected");
+    checks=workBlockChecks.load(); hits=workBlockCacheHits.load();
+    Require(!DBCommitBlock(next.first.hash,next.second)&&workBlockCacheHits==hits,
+        "Cached future-slot candidate committed before its slot");
+    legacy::currentTimeMs=[slot] {return (slot-2)*legacy::config.slotMs;};
+    Require(!validate(next.second)&&workBlockCacheHits==hits,
+        "Cached candidate bypassed the future-slot limit after clock correction");
+    legacy::currentTimeMs=[slot] {return slot*legacy::config.slotMs;};
+
+    auto altered=next.first;
+    altered.vdf->signature[0]^=1;
+    const auto badSignature=SerializeBlockALL(altered);
+    Require(altered.hash==next.first.hash,"Signature fixture unexpectedly changed its header hash");
+    Require(!validate(badSignature)&&!validate(badSignature)&&workBlockCacheHits==hits,
+        "Changed signature or a previous failure reused successful Work validation");
+    altered=next.first;
+    rules::Delta badDelta;
+    Require(rules::DecodeDelta(*altered.vdf->work,badDelta),"Work fixture delta is malformed");
+    badDelta.version=2;
+    altered.vdf->work=rules::EncodeDelta(badDelta);
+    const auto badWork=SerializeBlockALL(altered);
+    Require(altered.hash==next.first.hash,"Work fixture unexpectedly changed its header hash");
+    Require(!validate(badWork)&&!validate(badWork)&&workBlockCacheHits==hits,
+        "Changed Work bytes or a failed delta reused successful validation");
+
+    const auto originalConfig=legacy::config;
+    std::swap(legacy::config.bootstrapProducers[0],legacy::config.bootstrapProducers[1]);
+    Require(!validate(next.second)&&workBlockCacheHits==hits,
+        "Changed bootstrap committee reused another configuration's state");
+    legacy::config=originalConfig;
+    Require(validate(next.second),"Restored configuration could not reuse its valid block");
+    const auto oldGenesis=genesisRoot;
+    genesisRoot[0]^=1;
+    checks=workBlockChecks.load(); hits=workBlockCacheHits.load();
+    Require(!validate(next.second)&&workBlockCacheHits==hits,
+        "Changed genesis reused validation of another chain's signed commit");
+    genesisRoot=oldGenesis;
+    Require(validate(next.second),"Restored genesis lost successful Work validation");
+    {
+        std::unique_lock lock(dbCommitMutex);
+        InvalidateExecutionCache();
+    }
+    checks=workBlockChecks.load(); hits=workBlockCacheHits.load();
+    Require(validate(next.second)&&workBlockChecks==checks+1&&workBlockCacheHits==hits,
+        "Changed database state version reused a previous Work validation");
+    Require(DBCommitBlock(next.first.hash,next.second),"Work block did not commit when its slot arrived");
+    Require(SameState(CurrentState(),branch.state),"Cached Work validation changed the committed state");
+    const auto pending=branch.Add();
+    legacy::currentTimeMs=[] {return std::uint64_t{100000}*legacy::config.slotMs;};
+    Require(validate(pending.second),"Pending Work block could not be prepared before reopening");
+    const auto sizeBefore=workBlocks.size();
+    Require(sizeBefore>0&&sizeBefore<=maxWorkBlocks,"Work validation cache is empty or exceeds its bound");
+    db.reset(); InitDB(directory.string(),true); GenerateGenesisBlock();
+    Require(workBlocks.empty(),"Database reopening retained successful block checks");
+    checks=workBlockChecks.load(); hits=workBlockCacheHits.load();
+    Require(validate(pending.second)&&workBlockChecks==checks+1&&workBlockCacheHits==hits,
+        "Database reopening reused a check from the previous database instance");
+}
+
+void TestTwoStageRelayCollection(rules::State state,const election::Ticket& ticket,const Wallet& wallet) {
+    struct Restore {
+        legacy::Config config=legacy::config;
+        decltype(legacy::currentTimeMs) clock=legacy::currentTimeMs;
+        chain::work_queue::TicketQueue queue=workTicketQueue;
+        chain::work_relay::State relay=workRelay;
+        decltype(workVerifiedMessages) verified=workVerifiedMessages;
+        decltype(workVerifiedOrder) order=workVerifiedOrder;
+        uint64_t start=workCollectionStartSlot,phase=workCollectionPhase;
+        uint8_t stage=workCollectionStage;
+        ~Restore() {
+            std::lock_guard queueLock(workQueueMutex);
+            std::lock_guard relayLock(workRelayMutex);
+            legacy::config=config;legacy::currentTimeMs=clock;
+            workTicketQueue=std::move(queue);workRelay=std::move(relay);
+            workVerifiedMessages=std::move(verified);workVerifiedOrder=std::move(order);
+            workCollectionStartSlot=start;workCollectionPhase=phase;workCollectionStage=stage;
+        }
+    } restore;
+    Require(workPendingTickets==0&&workTicketQueue.Size()==0,"Relay phase test inherited queued tickets");
+    legacy::config.workElectionVersion=2;
+    legacy::config.commitStartSlot=40;legacy::config.commitEndSlot=50;legacy::config.revealEndSlot=60;
+    legacy::config.ticketEndSlot=80;legacy::config.firstProofEndSlot=100;
+    legacy::config.secondTicketEndSlot=120;legacy::config.proofEndSlot=140;
+    state.seedReady=true;state.frozen=false;state.firstStageComplete=false;
+    const auto context=rules::TicketContextFor(state,legacy::config);
+    Require(context==ticket.context&&wallet.public_key==ticket.publicKey,"Relay phase ticket context changed");
+    const auto announcement=rules::MakeAnnouncement(ticket,wallet.private_key);
+    const auto body=std::make_shared<const std::vector<uint8_t>>(EncodeWorkTicketMessage(ticket,&announcement));
+    const auto hash=chain::work_relay::MessageHash(*body);
+    const auto relayContext=chain::work_relay::ContextHash(context);
+    const auto update=[&](uint64_t phase) {
+        const auto slot=state.startSlot+phase;
+        legacy::currentTimeMs=[slot] {return slot*legacy::config.slotMs;};
+        std::shared_lock lock(dbCommitMutex);UpdateWorkCollectionLocked(state,slot);
+    };
+    const auto hasBody=[&] {
+        std::lock_guard lock(workRelayMutex);return workRelay.Body(relayContext,hash)==body;
+    };
+    update(60);
+    Require(!workTicketQueue.Closed()&&WorkRelayContext()==std::optional(relayContext),
+        "First collection did not enable ticket inventories");
+    {
+        std::lock_guard lock(workRelayMutex);
+        Require(workRelay.Store(relayContext,hash,body),"First collection could not retain a valid ticket body");
+    }
+    update(80);
+    Require(workTicketQueue.Closed()&&!WorkRelayContext()&&hasBody(),
+        "First verification did not stop relay while retaining ticket bodies");
+    update(100);
+    Require(!workTicketQueue.Closed()&&WorkRelayContext()==std::optional(relayContext)&&hasBody(),
+        "Second collection did not reopen the same context and retain its bodies");
+    update(120);
+    Require(workTicketQueue.Closed()&&!WorkRelayContext()&&hasBody(),
+        "Second verification did not stop relay while retaining ticket bodies");
+    state.firstStageComplete=true;
+    update(100);
+    Require(!WorkRelayContext()&&!workTicketQueue.Context()&&!hasBody(),
+        "Completed first-stage election retained a collection or relay body");
+}
+
 void TestPreparedTicketBroadcastTiming(const std::filesystem::path& directory,
                                      const std::vector<Wallet>& wallets) {
     struct Restore {
@@ -312,6 +472,14 @@ void TestPreparedTicketBroadcastTiming(const std::filesystem::path& directory,
             }, nullptr, &rules::proofCache), "Broadcast fixture ticket is invalid");
     }
     std::sort(candidates.begin(), candidates.end(), rules::TicketLess);
+    bool relayChecked=false;
+    for (unsigned seed=8;seed<15;++seed) {
+        const auto wallet=Seeded(static_cast<std::uint8_t>(seed));
+        if (wallet.public_key==candidates.front().publicKey) {
+            TestTwoStageRelayCollection(state,candidates.front(),wallet);relayChecked=true;break;
+        }
+    }
+    Require(relayChecked,"Relay phase test did not find its ticket identity");
     const auto checkFullSelection = [&](const rules::State& current) {
         Require(WorkTicketCompetitive(candidates[0], current),
             "Five worse verified tickets excluded an already collected better ticket");
@@ -573,6 +741,7 @@ int main(int argc, char** argv) {
         Require(CurrentState().committee == std::vector<election::PublicKey>{wallets[6].public_key},
                 "Restart restored the wrong branch committee");
         db.reset(); ClearForkCache();
+        TestWorkBlockValidationReuse(directory / "validation-reuse",wallets);
         TestPreparedTicketBroadcastTiming(directory / "broadcast", wallets);
         TestTwoStageStateRecovery(directory / "two-stage", wallets);
         std::cout << "Work state checks passed. Database: " << directory.string() << '\n';

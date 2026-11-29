@@ -1,0 +1,935 @@
+{
+  "base_commit": "958ffaba9eddfe57812eb57fb7488eba22cacc75",
+  "background_work_threads": 20,
+  "initial_unit_tests": [
+    {
+      "name": "ChainCorrectness",
+      "seconds": 0.952771,
+      "status": "run",
+      "failure": null
+    },
+    {
+      "name": "AccountCorrectness",
+      "seconds": 0.780941,
+      "status": "run",
+      "failure": null
+    },
+    {
+      "name": "ForkStateCorrectness",
+      "seconds": 60.025,
+      "status": "fail",
+      "failure": "Timeout"
+    },
+    {
+      "name": "ThroughputCorrectness",
+      "seconds": 0.256153,
+      "status": "run",
+      "failure": null
+    },
+    {
+      "name": "FlowCorrectness",
+      "seconds": 0.846388,
+      "status": "run",
+      "failure": null
+    },
+    {
+      "name": "SendBudgetCorrectness",
+      "seconds": 0.0590722,
+      "status": "run",
+      "failure": null
+    },
+    {
+      "name": "CompactRelayCorrectness",
+      "seconds": 0.392518,
+      "status": "run",
+      "failure": null
+    },
+    {
+      "name": "TransactionRelayCorrectness",
+      "seconds": 0.511437,
+      "status": "run",
+      "failure": null
+    },
+    {
+      "name": "ExecutionReuseCorrectness",
+      "seconds": 0.848827,
+      "status": "run",
+      "failure": null
+    },
+    {
+      "name": "RelayTransportCorrectness",
+      "seconds": 0.125008,
+      "status": "run",
+      "failure": null
+    },
+    {
+      "name": "BlockPackingCorrectness",
+      "seconds": 3.40952,
+      "status": "run",
+      "failure": null
+    },
+    {
+      "name": "WorkElectionCorrectness",
+      "seconds": 49.6851,
+      "status": "run",
+      "failure": null
+    },
+    {
+      "name": "WorkRulesCorrectness",
+      "seconds": 2.5036,
+      "status": "run",
+      "failure": null
+    },
+    {
+      "name": "WorkTicketQueueCorrectness",
+      "seconds": 0.327987,
+      "status": "run",
+      "failure": null
+    },
+    {
+      "name": "WorkTicketRelayCorrectness",
+      "seconds": 0.0267434,
+      "status": "run",
+      "failure": null
+    },
+    {
+      "name": "VdfRulesCorrectness",
+      "seconds": 2.89706,
+      "status": "run",
+      "failure": null
+    },
+    {
+      "name": "VdfBlockCorrectness",
+      "seconds": 2.65221,
+      "status": "run",
+      "failure": null
+    },
+    {
+      "name": "VdfStateCorrectness",
+      "seconds": 3.36511,
+      "status": "run",
+      "failure": null
+    },
+    {
+      "name": "WorkStateCorrectness",
+      "seconds": 7.27557,
+      "status": "run",
+      "failure": null
+    }
+  ],
+  "fork_retry": {
+    "exit_code": 0,
+    "timing": "elapsed_seconds=75.57\nuser_seconds=138.51\nsystem_seconds=3.03\nmaximum_rss_kb=547776\ncommand_exit=0"
+  },
+  "final_tests": [
+    {
+      "name": "WorkTicketRelayCorrectness",
+      "seconds": 0.0161425,
+      "status": "run",
+      "failure": null
+    },
+    {
+      "name": "WorkStateCorrectness",
+      "seconds": 6.70466,
+      "status": "run",
+      "failure": null
+    },
+    {
+      "name": "RelayOptimizationNetwork",
+      "seconds": 9.81003,
+      "status": "run",
+      "failure": null
+    },
+    {
+      "name": "WorkNetwork",
+      "seconds": 41.9701,
+      "status": "run",
+      "failure": null
+    },
+    {
+      "name": "WorkGroupNetwork",
+      "seconds": 222.923,
+      "status": "fail",
+      "failure": "Failed"
+    },
+    {
+      "name": "ChainNetwork",
+      "seconds": 7.81383,
+      "status": "run",
+      "failure": null
+    },
+    {
+      "name": "AccountNetwork",
+      "seconds": 2.41911,
+      "status": "run",
+      "failure": null
+    },
+    {
+      "name": "ForkNetwork",
+      "seconds": 2.05409,
+      "status": "run",
+      "failure": null
+    },
+    {
+      "name": "EvmNetwork",
+      "seconds": 4.15936,
+      "status": "run",
+      "failure": null
+    },
+    {
+      "name": "ExperimentNetwork",
+      "seconds": 7.91023,
+      "status": "run",
+      "failure": null
+    },
+    {
+      "name": "AdmissionNetwork",
+      "seconds": 13.6813,
+      "status": "run",
+      "failure": null
+    }
+  ],
+  "group_retry": [
+    {
+      "name": "WorkGroupNetwork",
+      "seconds": 279.832,
+      "status": "run",
+      "failure": null
+    }
+  ],
+  "group_initial_failure": {
+    "source": "/var/tmp/chain-work-cache-relay-final-20261129T104503Z/work-group-network",
+    "read_method": "rocksdb_open_for_read_only with WAL recovery enabled; no node started",
+    "checked_utc": "2026-11-29T11:08:05.675765+00:00",
+    "fixture": {
+      "epoch_blocks": 25,
+      "slot_ms": 200,
+      "ticket_end_slot": 16,
+      "proof_end_slot": 23,
+      "verification_seconds": 1.4,
+      "work_iterations": 4096,
+      "work_groups": 4,
+      "work_group_size": 8
+    },
+    "nodes": {
+      "0": {
+        "height": 1090,
+        "head": "3123ce8cdd2e99de7032c03cb5ba924fb6f054eb5fcdc95b79d2d5596dd2b809",
+        "chain_transactions": 2,
+        "reorganizations": 0,
+        "work_ticket_cache_size": 99
+      },
+      "1": {
+        "height": 1090,
+        "head": "3123ce8cdd2e99de7032c03cb5ba924fb6f054eb5fcdc95b79d2d5596dd2b809",
+        "chain_transactions": 2,
+        "reorganizations": 0,
+        "work_ticket_cache_size": 100
+      },
+      "2": {
+        "height": 1090,
+        "head": "3123ce8cdd2e99de7032c03cb5ba924fb6f054eb5fcdc95b79d2d5596dd2b809",
+        "chain_transactions": 2,
+        "reorganizations": 0,
+        "work_ticket_cache_size": 102
+      },
+      "3": {
+        "height": 1090,
+        "head": "3123ce8cdd2e99de7032c03cb5ba924fb6f054eb5fcdc95b79d2d5596dd2b809",
+        "chain_transactions": 2,
+        "reorganizations": 0,
+        "work_ticket_cache_size": 100
+      }
+    },
+    "epochs": [
+      {
+        "epoch": 0,
+        "ticket_count": 0,
+        "sample_counts": [],
+        "ticket_heights": [],
+        "finalization_height": 25
+      },
+      {
+        "epoch": 1,
+        "ticket_count": 0,
+        "sample_counts": [],
+        "ticket_heights": [],
+        "finalization_height": 50
+      },
+      {
+        "epoch": 2,
+        "ticket_count": 0,
+        "sample_counts": [],
+        "ticket_heights": [],
+        "finalization_height": 75
+      },
+      {
+        "epoch": 3,
+        "ticket_count": 0,
+        "sample_counts": [],
+        "ticket_heights": [],
+        "finalization_height": 100
+      },
+      {
+        "epoch": 4,
+        "ticket_count": 0,
+        "sample_counts": [],
+        "ticket_heights": [],
+        "finalization_height": 125
+      },
+      {
+        "epoch": 5,
+        "ticket_count": 0,
+        "sample_counts": [],
+        "ticket_heights": [],
+        "finalization_height": 150
+      },
+      {
+        "epoch": 6,
+        "ticket_count": 0,
+        "sample_counts": [],
+        "ticket_heights": [],
+        "finalization_height": 175
+      },
+      {
+        "epoch": 7,
+        "ticket_count": 0,
+        "sample_counts": [],
+        "ticket_heights": [],
+        "finalization_height": 200
+      },
+      {
+        "epoch": 8,
+        "ticket_count": 0,
+        "sample_counts": [],
+        "ticket_heights": [],
+        "finalization_height": 225
+      },
+      {
+        "epoch": 9,
+        "ticket_count": 3,
+        "sample_counts": [
+          8,
+          8,
+          8
+        ],
+        "ticket_heights": [
+          247,
+          247,
+          247
+        ],
+        "finalization_height": 250
+      },
+      {
+        "epoch": 10,
+        "ticket_count": 3,
+        "sample_counts": [
+          8,
+          8,
+          8
+        ],
+        "ticket_heights": [
+          272,
+          272,
+          272
+        ],
+        "finalization_height": 275
+      },
+      {
+        "epoch": 11,
+        "ticket_count": 3,
+        "sample_counts": [
+          8,
+          8,
+          8
+        ],
+        "ticket_heights": [
+          297,
+          297,
+          297
+        ],
+        "finalization_height": 300
+      },
+      {
+        "epoch": 12,
+        "ticket_count": 3,
+        "sample_counts": [
+          8,
+          8,
+          8
+        ],
+        "ticket_heights": [
+          322,
+          322,
+          322
+        ],
+        "finalization_height": 325
+      },
+      {
+        "epoch": 13,
+        "ticket_count": 3,
+        "sample_counts": [
+          8,
+          8,
+          8
+        ],
+        "ticket_heights": [
+          347,
+          347,
+          347
+        ],
+        "finalization_height": 350
+      },
+      {
+        "epoch": 14,
+        "ticket_count": 3,
+        "sample_counts": [
+          8,
+          8,
+          8
+        ],
+        "ticket_heights": [
+          371,
+          371,
+          371
+        ],
+        "finalization_height": 375
+      },
+      {
+        "epoch": 15,
+        "ticket_count": 3,
+        "sample_counts": [
+          8,
+          8,
+          8
+        ],
+        "ticket_heights": [
+          396,
+          396,
+          396
+        ],
+        "finalization_height": 400
+      },
+      {
+        "epoch": 16,
+        "ticket_count": 3,
+        "sample_counts": [
+          8,
+          8,
+          8
+        ],
+        "ticket_heights": [
+          421,
+          421,
+          421
+        ],
+        "finalization_height": 425
+      },
+      {
+        "epoch": 17,
+        "ticket_count": 3,
+        "sample_counts": [
+          16,
+          16,
+          16
+        ],
+        "ticket_heights": [
+          447,
+          447,
+          447
+        ],
+        "finalization_height": 450
+      },
+      {
+        "epoch": 18,
+        "ticket_count": 3,
+        "sample_counts": [
+          16,
+          16,
+          16
+        ],
+        "ticket_heights": [
+          473,
+          473,
+          473
+        ],
+        "finalization_height": 475
+      },
+      {
+        "epoch": 19,
+        "ticket_count": 3,
+        "sample_counts": [
+          16,
+          16,
+          16
+        ],
+        "ticket_heights": [
+          497,
+          497,
+          497
+        ],
+        "finalization_height": 500
+      },
+      {
+        "epoch": 20,
+        "ticket_count": 3,
+        "sample_counts": [
+          16,
+          16,
+          16
+        ],
+        "ticket_heights": [
+          522,
+          522,
+          522
+        ],
+        "finalization_height": 525
+      },
+      {
+        "epoch": 21,
+        "ticket_count": 3,
+        "sample_counts": [
+          16,
+          16,
+          16
+        ],
+        "ticket_heights": [
+          547,
+          547,
+          547
+        ],
+        "finalization_height": 550
+      },
+      {
+        "epoch": 22,
+        "ticket_count": 3,
+        "sample_counts": [
+          16,
+          16,
+          16
+        ],
+        "ticket_heights": [
+          574,
+          574,
+          574
+        ],
+        "finalization_height": 575
+      },
+      {
+        "epoch": 23,
+        "ticket_count": 3,
+        "sample_counts": [
+          16,
+          16,
+          16
+        ],
+        "ticket_heights": [
+          598,
+          598,
+          598
+        ],
+        "finalization_height": 600
+      },
+      {
+        "epoch": 24,
+        "ticket_count": 3,
+        "sample_counts": [
+          16,
+          16,
+          16
+        ],
+        "ticket_heights": [
+          622,
+          622,
+          622
+        ],
+        "finalization_height": 625
+      },
+      {
+        "epoch": 25,
+        "ticket_count": 3,
+        "sample_counts": [
+          24,
+          24,
+          24
+        ],
+        "ticket_heights": [
+          649,
+          649,
+          649
+        ],
+        "finalization_height": 650
+      },
+      {
+        "epoch": 26,
+        "ticket_count": 0,
+        "sample_counts": [],
+        "ticket_heights": [],
+        "finalization_height": 675
+      },
+      {
+        "epoch": 27,
+        "ticket_count": 0,
+        "sample_counts": [],
+        "ticket_heights": [],
+        "finalization_height": 700
+      },
+      {
+        "epoch": 28,
+        "ticket_count": 0,
+        "sample_counts": [],
+        "ticket_heights": [],
+        "finalization_height": 725
+      },
+      {
+        "epoch": 29,
+        "ticket_count": 0,
+        "sample_counts": [],
+        "ticket_heights": [],
+        "finalization_height": 750
+      },
+      {
+        "epoch": 30,
+        "ticket_count": 0,
+        "sample_counts": [],
+        "ticket_heights": [],
+        "finalization_height": 775
+      },
+      {
+        "epoch": 31,
+        "ticket_count": 0,
+        "sample_counts": [],
+        "ticket_heights": [],
+        "finalization_height": 800
+      },
+      {
+        "epoch": 32,
+        "ticket_count": 3,
+        "sample_counts": [
+          24,
+          24,
+          24
+        ],
+        "ticket_heights": [
+          824,
+          824,
+          824
+        ],
+        "finalization_height": 825
+      },
+      {
+        "epoch": 33,
+        "ticket_count": 0,
+        "sample_counts": [],
+        "ticket_heights": [],
+        "finalization_height": 850
+      },
+      {
+        "epoch": 34,
+        "ticket_count": 0,
+        "sample_counts": [],
+        "ticket_heights": [],
+        "finalization_height": 875
+      },
+      {
+        "epoch": 35,
+        "ticket_count": 0,
+        "sample_counts": [],
+        "ticket_heights": [],
+        "finalization_height": 900
+      },
+      {
+        "epoch": 36,
+        "ticket_count": 0,
+        "sample_counts": [],
+        "ticket_heights": [],
+        "finalization_height": 925
+      },
+      {
+        "epoch": 37,
+        "ticket_count": 0,
+        "sample_counts": [],
+        "ticket_heights": [],
+        "finalization_height": 950
+      },
+      {
+        "epoch": 38,
+        "ticket_count": 0,
+        "sample_counts": [],
+        "ticket_heights": [],
+        "finalization_height": 975
+      },
+      {
+        "epoch": 39,
+        "ticket_count": 0,
+        "sample_counts": [],
+        "ticket_heights": [],
+        "finalization_height": 1000
+      },
+      {
+        "epoch": 40,
+        "ticket_count": 0,
+        "sample_counts": [],
+        "ticket_heights": [],
+        "finalization_height": 1025
+      },
+      {
+        "epoch": 41,
+        "ticket_count": 0,
+        "sample_counts": [],
+        "ticket_heights": [],
+        "finalization_height": 1050
+      },
+      {
+        "epoch": 42,
+        "ticket_count": 0,
+        "sample_counts": [],
+        "ticket_heights": [],
+        "finalization_height": 1075
+      },
+      {
+        "epoch": 43,
+        "ticket_count": 0,
+        "sample_counts": [],
+        "ticket_heights": [],
+        "finalization_height": null
+      }
+    ],
+    "full_32_sample_tickets": 0
+  },
+  "work_network": {
+    "work-network": {
+      "status": "passed",
+      "legacy_ticket_count": 3,
+      "collection_checks": 168,
+      "config": {
+        "bootstrap_producers": [
+          "5c14365d4746dd31619fe6274583ab60f38ebec16f2bf439264c6746856cf5a8",
+          "787f62484456f6ac5cb7adcaed5bb15476b30daa62685a12bdd4519e7110db88"
+        ],
+        "commit_end_slot": 5,
+        "commit_start_slot": 2,
+        "consecutive_blocks": 6,
+        "enabled": true,
+        "epoch_blocks": 30,
+        "fallback_slots": 20,
+        "future_slots": 2,
+        "iterations": 4096,
+        "producer_rotation": true,
+        "producer_timeout_slots": 8,
+        "producers": 5,
+        "proof_end_slot": 26,
+        "reveal_end_slot": 8,
+        "slot_ms": 200,
+        "start_time_ms": 1795949480200,
+        "ticket_end_slot": 20,
+        "work_election": true,
+        "work_election_version": 1,
+        "work_group_size": 1,
+        "work_groups": 4,
+        "work_iterations": 4096
+      },
+      "full_group_election": {
+        "adopted_hash": "f4cffa80e99294b5ad16f759d9cd6d7ba0fe0b75981c0b372effb57a7e72e7c7",
+        "adopted_height": 182,
+        "committee": [
+          "787f62484456f6ac5cb7adcaed5bb15476b30daa62685a12bdd4519e7110db88",
+          "39847ea9d8e2643a0601898841e71312abb2578edbef8f79858383b0e7235fc2",
+          "5c14365d4746dd31619fe6274583ab60f38ebec16f2bf439264c6746856cf5a8"
+        ],
+        "common_hash": "f4cffa80e99294b5ad16f759d9cd6d7ba0fe0b75981c0b372effb57a7e72e7c7",
+        "common_height": 182,
+        "election_epoch": 5,
+        "election_hash": "849af6c47f1486fe449957409cb55b9494d2325c02a485f212da03328ab94c0e",
+        "election_height": 178,
+        "sample_count": 4,
+        "ticket_hash": "bacc2a742ea99e91787e99560a6cc976ab3f28a375a3bddb7c71b545fa5f7ba4",
+        "ticket_height": 176,
+        "ticket_public_key": "787f62484456f6ac5cb7adcaed5bb15476b30daa62685a12bdd4519e7110db88"
+      },
+      "audit": {
+        "adopted_committees": 6,
+        "blocks": 182,
+        "elections_with_tickets": 4,
+        "first_nonbootstrap_ticket": {
+          "committee": [
+            "5c14365d4746dd31619fe6274583ab60f38ebec16f2bf439264c6746856cf5a8",
+            "787f62484456f6ac5cb7adcaed5bb15476b30daa62685a12bdd4519e7110db88"
+          ],
+          "epoch": 2,
+          "hash": "43d3f3bcbb79de11dee0d34a5673d5f8c877b8617525e60125a744aeda785d2d",
+          "height": 84,
+          "producer": "787f62484456f6ac5cb7adcaed5bb15476b30daa62685a12bdd4519e7110db88",
+          "public_key": "39847ea9d8e2643a0601898841e71312abb2578edbef8f79858383b0e7235fc2",
+          "target_epoch": 3
+        },
+        "four_group_tickets": 3,
+        "tickets": 12
+      },
+      "work_restored": {},
+      "nodes": {
+        "0": {
+          "height": 182,
+          "head": "f4cffa80e99294b5ad16f759d9cd6d7ba0fe0b75981c0b372effb57a7e72e7c7",
+          "chain_transactions": 2,
+          "reorganizations": 0
+        },
+        "1": {
+          "height": 182,
+          "head": "f4cffa80e99294b5ad16f759d9cd6d7ba0fe0b75981c0b372effb57a7e72e7c7",
+          "chain_transactions": 2,
+          "reorganizations": 0
+        },
+        "2": {
+          "height": 182,
+          "head": "f4cffa80e99294b5ad16f759d9cd6d7ba0fe0b75981c0b372effb57a7e72e7c7",
+          "chain_transactions": 2,
+          "reorganizations": 0
+        },
+        "3": {
+          "height": 182,
+          "head": "f4cffa80e99294b5ad16f759d9cd6d7ba0fe0b75981c0b372effb57a7e72e7c7",
+          "chain_transactions": 2,
+          "reorganizations": 0
+        }
+      },
+      "counters": {
+        "work_inventory_sent": 190,
+        "work_inventory_received": 177,
+        "work_ticket_requests_sent": 36,
+        "work_ticket_bodies_sent": 36,
+        "work_block_checks": 724,
+        "work_block_cache_hits": 2174
+      }
+    },
+    "work-group-network": {
+      "status": "passed",
+      "legacy_ticket_count": 3,
+      "collection_checks": 949,
+      "config": {
+        "bootstrap_producers": [
+          "5c14365d4746dd31619fe6274583ab60f38ebec16f2bf439264c6746856cf5a8",
+          "787f62484456f6ac5cb7adcaed5bb15476b30daa62685a12bdd4519e7110db88"
+        ],
+        "commit_end_slot": 2,
+        "commit_start_slot": 0,
+        "consecutive_blocks": 8,
+        "enabled": true,
+        "epoch_blocks": 40,
+        "fallback_slots": 20,
+        "future_slots": 2,
+        "iterations": 4096,
+        "producer_rotation": true,
+        "producer_timeout_slots": 8,
+        "producers": 5,
+        "proof_end_slot": 36,
+        "reveal_end_slot": 4,
+        "slot_ms": 200,
+        "start_time_ms": 1795950446600,
+        "ticket_end_slot": 16,
+        "work_election": true,
+        "work_election_version": 1,
+        "work_group_size": 8,
+        "work_groups": 4,
+        "work_iterations": 4096,
+        "work_proof_version": 2
+      },
+      "full_group_election": {
+        "adopted_hash": "cbcdc72dd5c566fa9850a16dc817a8667b107a154b1f31ed17fde3f32cb8eb32",
+        "adopted_height": 1362,
+        "committee": [
+          "39847ea9d8e2643a0601898841e71312abb2578edbef8f79858383b0e7235fc2",
+          "787f62484456f6ac5cb7adcaed5bb15476b30daa62685a12bdd4519e7110db88",
+          "5c14365d4746dd31619fe6274583ab60f38ebec16f2bf439264c6746856cf5a8"
+        ],
+        "common_hash": "cbcdc72dd5c566fa9850a16dc817a8667b107a154b1f31ed17fde3f32cb8eb32",
+        "common_height": 1362,
+        "election_epoch": 33,
+        "election_hash": "f323f883f246a590f080b90f2539068281c7ba9d0a6247fa5a947c2f63547a82",
+        "election_height": 1358,
+        "sample_count": 32,
+        "ticket_hash": "452d12a448b02d92bd50def68fb6fccd2c30a48f1082e8c72def894c281f1557",
+        "ticket_height": 1345,
+        "ticket_public_key": "39847ea9d8e2643a0601898841e71312abb2578edbef8f79858383b0e7235fc2"
+      },
+      "audit": {
+        "adopted_committees": 34,
+        "blocks": 1367,
+        "elections_with_tickets": 25,
+        "first_nonbootstrap_ticket": {
+          "committee": [
+            "5c14365d4746dd31619fe6274583ab60f38ebec16f2bf439264c6746856cf5a8",
+            "787f62484456f6ac5cb7adcaed5bb15476b30daa62685a12bdd4519e7110db88"
+          ],
+          "epoch": 9,
+          "hash": "4685d6248e1cfbd7552e42d81b551ab26ef656f71f772619184fde9024a5509c",
+          "height": 381,
+          "producer": "5c14365d4746dd31619fe6274583ab60f38ebec16f2bf439264c6746856cf5a8",
+          "public_key": "39847ea9d8e2643a0601898841e71312abb2578edbef8f79858383b0e7235fc2",
+          "target_epoch": 10
+        },
+        "four_group_tickets": 3,
+        "tickets": 75
+      },
+      "work_restored": {
+        "0": {
+          "work_completed": 32,
+          "work_disk_hits": 32,
+          "work_computed": 0,
+          "work_groups_computed": 0
+        },
+        "1": {
+          "work_completed": 32,
+          "work_disk_hits": 32,
+          "work_computed": 0,
+          "work_groups_computed": 0
+        },
+        "3": {
+          "work_completed": 32,
+          "work_disk_hits": 32,
+          "work_computed": 2,
+          "work_groups_computed": 0
+        }
+      },
+      "nodes": {
+        "0": {
+          "height": 1362,
+          "head": "cbcdc72dd5c566fa9850a16dc817a8667b107a154b1f31ed17fde3f32cb8eb32",
+          "chain_transactions": 2,
+          "reorganizations": 0
+        },
+        "1": {
+          "height": 1362,
+          "head": "cbcdc72dd5c566fa9850a16dc817a8667b107a154b1f31ed17fde3f32cb8eb32",
+          "chain_transactions": 2,
+          "reorganizations": 0
+        },
+        "2": {
+          "height": 1362,
+          "head": "cbcdc72dd5c566fa9850a16dc817a8667b107a154b1f31ed17fde3f32cb8eb32",
+          "chain_transactions": 2,
+          "reorganizations": 0
+        },
+        "3": {
+          "height": 1362,
+          "head": "cbcdc72dd5c566fa9850a16dc817a8667b107a154b1f31ed17fde3f32cb8eb32",
+          "chain_transactions": 2,
+          "reorganizations": 0
+        }
+      },
+      "counters": {
+        "work_inventory_sent": 1338,
+        "work_inventory_received": 1285,
+        "work_ticket_requests_sent": 225,
+        "work_ticket_bodies_sent": 225,
+        "work_block_checks": 5444,
+        "work_block_cache_hits": 16334
+      }
+    }
+  },
+  "binaries_sha256": {
+    "boost": "f79bce344a4ef7c90d56a043c648854e726b76f04984bbd31bfab156899e72bd",
+    "sender": "30dd8098dea0f16547070c4e8a8fbb10c3357c8963fe3f18e73ae21bfbd2cf41",
+    "evm_sender": "941db2237cee33e37d2eb7a25abbb4cd817682a371f1e0eb3e2f9a0ccdfe8b57"
+  }
+}

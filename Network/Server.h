@@ -421,7 +421,7 @@ awaitable<void> session(uint64_t key,shared_ptr<Peer> peer) {
         // Extra slots only admit authenticated selected producers. Until the
         // challenge completes, process negotiation and identity frames only.
         if (IsPendingVdfPeer(peer)&&type!=13&&type!=14&&type!=56&&type!=57) continue;
-        if (peer->blockOnly&&(MessageSendPriority(type)==SendPriority::Transaction||type==49||type==50||type==60||type==61||type==62)) { ClosePeer(peer);co_return; }
+        if (peer->blockOnly&&(MessageSendPriority(type)==SendPriority::Transaction||type==49||type==50||type==60||type==61||type==62||type==63||type==64)) { ClosePeer(peer);co_return; }
         if (type==1||type==10||type==44||type==2||type==7||type==17||type==18||type==22) {
             co_await ProcessMessage(peer,type,std::move(data));
         } else if ((type==39||type==51||type==52)&&peer->port) {
@@ -452,6 +452,8 @@ awaitable<void> session(uint64_t key,shared_ptr<Peer> peer) {
             // A saturated proof queue drops this copy. Type 50 retries and
             // periodic gossip recover it without blocking later block frames.
             QueueWorkMessage(type,std::move(data),PeerId(peer));
+        } else if ((type==63||type==64)&&VdfConsensus::config.workElection&&peer->port&&peer->workTicketInventory) {
+            ReceiveWorkTicketRelay(peer,type,data);
         } else if (type==56&&VdfProducerMeshEnabled()&&peer->port) {
             ReceiveVdfPeerChallenge(peer,data);
         } else if (type==57&&VdfProducerMeshEnabled()&&peer->port) {
@@ -485,6 +487,12 @@ awaitable<void> session(uint64_t key,shared_ptr<Peer> peer) {
                 peer->fragments=fragmentMessages&&enabled("message_fragments");
                 peer->blockRelayProtocol=peer->blockOnly||enabled("vdf_block_connection");
                 peer->capabilitiesReceived=true;
+                const auto workInventory=capabilities.find("work_ticket_inventory");
+                const bool wasWorkInventory=peer->workTicketInventory.exchange(workInventory!=capabilities.end()&&
+                    workInventory->is_number_unsigned()&&workInventory->get<uint64_t>()==1);
+                if(!wasWorkInventory&&peer->workTicketInventory&&VdfConsensus::config.workElection&&!peer->blockOnly) {
+                    peer->workRecordsSentAt=0;SendWorkRecords(peer);
+                }
                 auto mesh=capabilities.find("vdf_peer_protocol");
                 peer->vdfPeerProtocol|=mesh!=capabilities.end()&&mesh->is_number_unsigned()&&mesh->get<uint64_t>()==1;
                 auto instance=capabilities.find("relay_instance");

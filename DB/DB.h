@@ -106,15 +106,39 @@ deque<array<uint8_t,32>> vdfExtensionOrder;
 constexpr size_t maxVdfExtensions=512;
 atomic<uint64_t> vdfExtensionCacheHits{0},vdfExtensionLoads{0},vdfExtensionReadBytes{0};
 mutex workStateMutex;
-unordered_map<array<uint8_t,32>,shared_ptr<const chain::work_consensus::State>,GetMapHash> workStates;
+struct CachedWorkState {
+    array<uint8_t,32> genesis{};
+    chain::vdf_consensus::Config settings;
+    shared_ptr<const chain::work_consensus::State> state;
+};
+unordered_map<array<uint8_t,32>,CachedWorkState,GetMapHash> workStates;
 deque<array<uint8_t,32>> workStateOrder;
 mutex workAnchorMutex;
-unordered_map<array<uint8_t,32>,array<uint8_t,32>,GetMapHash> workAnchors;
+struct CachedWorkAnchor {
+    array<uint8_t,32> genesis{},anchor{};
+    uint64_t round=0,epochBlocks=0;
+};
+unordered_map<array<uint8_t,32>,CachedWorkAnchor,GetMapHash> workAnchors;
 deque<array<uint8_t,32>> workAnchorOrder;
 atomic<uint64_t> workStateCacheHits{0},workStateReplays{0},workAnchorCacheHits{0};
+struct CachedWorkBlock {
+    array<uint8_t,32> parent{},genesis{};
+    chain::vdf_consensus::Config settings;
+    uint64_t version=0,height=0,slot=0;
+    shared_ptr<const chain::work_consensus::State> state;
+};
+mutex workBlockMutex;
+unordered_map<array<uint8_t,32>,CachedWorkBlock,GetMapHash> workBlocks;
+deque<array<uint8_t,32>> workBlockOrder;
+constexpr size_t maxWorkBlocks=64;
+atomic<uint64_t> workBlockChecks{0},workBlockCacheHits{0},workBlockCacheMisses{0};
+void ClearWorkBlockCache() {
+    lock_guard lock(workBlockMutex); workBlocks.clear(); workBlockOrder.clear();
+}
 void ClearWorkStateCache() {
     { lock_guard lock(workStateMutex); workStates.clear(); workStateOrder.clear(); }
     { lock_guard lock(workAnchorMutex); workAnchors.clear(); workAnchorOrder.clear(); }
+    ClearWorkBlockCache();
     chain::work_consensus::proofCache.Clear();
 }
 void ClearVdfExtensionCache() {
@@ -123,6 +147,7 @@ void ClearVdfExtensionCache() {
 }
 void InvalidateExecutionCache() {
     dbStateVersion++;
+    ClearWorkBlockCache();
     lock_guard lock(executionMutex); executionCache.clear(); executionBytes=0;
 }
 string DBEvmKey(const char* prefix,const evmc::address& address) {
@@ -718,7 +743,10 @@ array<uint8_t,32> DBWorkAnchor(uint64_t round) {
     if (last==array<uint8_t,32>{}) throw runtime_error("Missing Work round header");
     {
         lock_guard lock(workAnchorMutex);
-        if (auto found=workAnchors.find(last);found!=workAnchors.end()) { workAnchorCacheHits++; return found->second; }
+        if (auto found=workAnchors.find(last);found!=workAnchors.end()&&found->second.genesis==genesisRoot&&
+            found->second.round==round&&found->second.epochBlocks==settings.epochBlocks) {
+            workAnchorCacheHits++; return found->second.anchor;
+        }
     }
     vector<uint8_t> bytes(16+settings.epochBlocks*32);
     chain::vdf_consensus::detail::Write64(bytes.data(),round);
@@ -731,7 +759,7 @@ array<uint8_t,32> DBWorkAnchor(uint64_t round) {
     const auto anchor=chain::vdf_election::detail::Hash("Chain/VdfConsensus/Anchor/v1",{genesisRoot,bytes});
     {
         lock_guard lock(workAnchorMutex);
-        if (workAnchors.emplace(last,anchor).second) {
+        if (workAnchors.insert_or_assign(last,CachedWorkAnchor{genesisRoot,anchor,round,settings.epochBlocks}).second) {
             workAnchorOrder.push_back(last);
             while (workAnchorOrder.size()>16384) {workAnchors.erase(workAnchorOrder.front());workAnchorOrder.pop_front();}
         }
@@ -742,7 +770,7 @@ void DBRememberWorkState(const array<uint8_t,32>& hash,shared_ptr<const chain::w
     // The complete block hash binds its parent history and election records.
     // This immutable consensus state contains no mutable account/database data.
     lock_guard lock(workStateMutex);
-    if (workStates.emplace(hash,std::move(state)).second) {
+    if (workStates.insert_or_assign(hash,CachedWorkState{genesisRoot,chain::vdf_consensus::config,std::move(state)}).second) {
         workStateOrder.push_back(hash);
         while (workStateOrder.size()>512) {workStates.erase(workStateOrder.front());workStateOrder.pop_front();}
     }
@@ -770,7 +798,8 @@ shared_ptr<const chain::work_consensus::State> DBWorkState() {
     const auto hash=DBReadCurrentBlock();
     const auto cached=[&](const array<uint8_t,32>& key)->shared_ptr<const rules::State> {
         lock_guard lock(workStateMutex);
-        if (auto found=workStates.find(key);found!=workStates.end()) {workStateCacheHits++;return found->second;}
+        if (auto found=workStates.find(key);found!=workStates.end()&&found->second.genesis==genesisRoot&&
+            found->second.settings==settings) {workStateCacheHits++;return found->second.state;}
         return {};
     };
     if (auto state=cached(hash)) return state;
@@ -818,38 +847,79 @@ chain::work_consensus::State DBWorkStateForNextBlock(uint64_t height,uint64_t sl
         return rules::ForNextEpoch(*parent,slot,DBReadCurrentBlock(),settings);
     return *parent;
 }
-// Generic block encoding, transaction signatures and the bound Merkle root are
-// checked before this function. Eligibility is checked again for this parent
-// before either a cached execution or fork replay can commit the block.
+// Callers hold dbCommitMutex and have checked the complete block's encoding,
+// transaction signatures and Merkle root. Successful Work checks are bound to
+// every encoded byte and this parent/configuration. Parent and clock checks
+// always run again, including when account execution is already cached.
 bool DBValidateVdfBlock(const vector<uint8_t>& data,bool committing) {
     using namespace chain::vdf_consensus;
     if (data.size()<112) return false;
-    optional<Extension> extension;
-    if (!ReadVdfExtension(data,extension)) return false;
     const auto height=ReadU64(data.data()+64);
-    if (!chain::vdf_consensus::config.enabled||height==1) return !extension;
-    if (!extension) return false;
-    if (committing&&chain::vdf_consensus::config.producerRotation&&extension->slot>CurrentSlot()) return false;
+    const auto& settings=chain::vdf_consensus::config;
+    if (!settings.enabled||height==1) {
+        optional<Extension> extension;
+        return ReadVdfExtension(data,extension)&&!extension;
+    }
     const auto parentHeight=DBReadBlockHeight();
     const auto parentHash=DBReadCurrentBlock();
     if (parentHeight==UINT64_MAX||height!=parentHeight+1||memcmp(data.data(),parentHash.data(),32)) return false;
     try {
         Digest hash{}; memcpy(hash.data(),data.data()+80,32);
-        if (!VerifySignature(*extension,hash)) return false;
-        if (chain::vdf_consensus::config.workElection) {
-            if (!extension->work||!extension->turn||extension->producerProof||!extension->candidates.empty()||
-                extension->slot<MinimumSlot(height)) return false;
+        const auto slotAllowed=[&](uint64_t slot) {
+            if (slot<MinimumSlot(height)) return false;
             const auto now=CurrentSlot();
-            if (extension->slot>now&&extension->slot-now>chain::vdf_consensus::config.futureSlots) return false;
+            if (committing&&settings.producerRotation&&slot>now) return false;
+            return slot<=now||slot-now<=settings.futureSlots;
+        };
+        Digest bodyHash{};
+        if (settings.workElection) {
+            // Block header hashes exclude signatures. Hash all bytes so an
+            // altered signature, Work record or transaction cannot reuse a pass.
+            bodyHash=chain::vdf_election::detail::Hash("Chain/WorkBlock/Validated/v1",{data});
+            optional<CachedWorkBlock> cached;
+            {
+                lock_guard lock(workBlockMutex);
+                if (auto found=workBlocks.find(bodyHash);found!=workBlocks.end()) {
+                    const auto& entry=found->second;
+                    if (entry.parent==parentHash&&entry.height==height&&entry.version==dbStateVersion&&
+                        entry.genesis==genesisRoot&&entry.settings==settings) cached=entry;
+                }
+            }
+            if (cached) {
+                if (!slotAllowed(cached->slot)) return false;
+                DBRememberWorkState(hash,cached->state);
+                workBlockCacheHits++;
+                return true;
+            }
+            workBlockCacheMisses++;
+        }
+        optional<Extension> extension;
+        if (!ReadVdfExtension(data,extension)||!extension) return false;
+        if (committing&&settings.producerRotation&&extension->slot>CurrentSlot()) return false;
+        if (!VerifySignature(*extension,hash)) return false;
+        if (settings.workElection) {
+            if (!extension->work||!extension->turn||extension->producerProof||!extension->candidates.empty()||
+                !slotAllowed(extension->slot)) return false;
             chain::work_consensus::Delta delta;
             if (!chain::work_consensus::DecodeDelta(*extension->work,delta)) return false;
             const auto parent=DBWorkStateForNextBlock(height,extension->slot);
             const chain::work_election::AnchorLookup lookup=[](uint64_t round,Digest& anchor) {
                 try {anchor=DBWorkAnchor(round);return true;} catch (...) {return false;}
             };
-            const auto state=chain::work_consensus::Advance(parent,delta,extension->slot,
-                extension->producer,*extension->turn,lookup,chain::vdf_consensus::config);
-            DBRememberWorkState(hash,make_shared<const chain::work_consensus::State>(state));
+            workBlockChecks++;
+            const auto state=make_shared<const chain::work_consensus::State>(chain::work_consensus::Advance(
+                parent,delta,extension->slot,extension->producer,*extension->turn,lookup,settings));
+            DBRememberWorkState(hash,state);
+            {
+                lock_guard lock(workBlockMutex);
+                if (workBlocks.insert_or_assign(bodyHash,CachedWorkBlock{parentHash,genesisRoot,settings,
+                    dbStateVersion,height,extension->slot,state}).second) {
+                    workBlockOrder.push_back(bodyHash);
+                    while (workBlockOrder.size()>maxWorkBlocks) {
+                        workBlocks.erase(workBlockOrder.front());workBlockOrder.pop_front();
+                    }
+                }
+            }
             return true;
         }
         if (extension->work) return false;

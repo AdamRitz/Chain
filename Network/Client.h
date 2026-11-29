@@ -16,6 +16,7 @@
 #include "Fragment.h"
 #include "EarlyRelay.h"
 #include "PeerMaintenance.h"
+#include "WorkTicketRelay.h"
 using namespace std;
 using namespace std::chrono;
 using namespace boost::asio;
@@ -85,6 +86,8 @@ struct Peer:enable_shared_from_this<Peer> {
     atomic<bool> shortCompact{false};
     atomic<bool> prefillCompact{false},txInventory{false},fragments{false};
     atomic<bool> blockRelayProtocol{false},capabilitiesReceived{false};
+    atomic<bool> workTicketInventory{false};
+    chain::work_relay::PeerState workTicketRelay; // connection strand only
     bool blockOnly=false; // Fixed before this connection enters peerPool.
     bool ordinarySlot=false; // Protected by peerMutex; transferred only when duplicate connections merge.
     bool relayCapabilitiesSent=false; // strand only; receiving support does not wait for the remote stats reply
@@ -246,7 +249,7 @@ void QueueData(const shared_ptr<Peer>& peer,shared_ptr<const vector<uint8_t>> da
 }
 void SendData(const shared_ptr<Peer>& peer,shared_ptr<const vector<uint8_t>> data) {
     if (!peer||!data||data->empty()||peer->closePosted) return;
-    if (peer->blockOnly&&(MessageSendPriority(data->front())==SendPriority::Transaction||data->front()==49||data->front()==50)) return;
+    if (peer->blockOnly&&(MessageSendPriority(data->front())==SendPriority::Transaction||data->front()==49||data->front()==50||(data->front()>=60&&data->front()<=64))) return;
     auto reservation=sendQueueBudget.TryReserve(peer->sendBudget,data->size(),maxSendBytes,true,
         MessageSendPriority(data->front())==SendPriority::Urgent);
     if (!reservation) { RejectSend(peer); return; }
@@ -259,7 +262,7 @@ void SendData(const shared_ptr<Peer>& peer,vector<uint8_t> data) {
 }
 bool TrySendGossip(const shared_ptr<Peer>& peer,shared_ptr<const vector<uint8_t>> data) {
     if (!peer||!data||data->empty()||peer->closePosted) return false;
-    if (peer->blockOnly&&(MessageSendPriority(data->front())==SendPriority::Transaction||data->front()==49||data->front()==50)) return false;
+    if (peer->blockOnly&&(MessageSendPriority(data->front())==SendPriority::Transaction||data->front()==49||data->front()==50||(data->front()>=60&&data->front()<=64))) return false;
     auto reservation=sendQueueBudget.TryReserve(peer->sendBudget,data->size(),maxSendBytes,false,
         MessageSendPriority(data->front())==SendPriority::Urgent);
     if (!reservation) { gossipDropped++; return false; }
@@ -774,7 +777,7 @@ nlohmann::json GetNodeStats() {
     auto height=snapshot.height,chainTx=snapshot.transactions,burned=snapshot.burned;
     auto userCount=snapshot.users,evmCount=snapshot.contracts; auto head=snapshot.hash;
     auto sends=sendQueueBudget.Snapshot();
-    nlohmann::json stats={{"relay_protocol",shortIds?2:1},{"relay_instance",NodeRelayInstance()},{"vdf_peer_protocol",VdfProducerMeshEnabled()?1:0},{"vdf_block_connection",VdfProducerMeshEnabled()},{"compact_prefill",shortIds&&compactPrefill},{"tx_inventory",txInventory},{"message_fragments",fragmentMessages},
+    nlohmann::json stats={{"work_ticket_inventory",1},{"relay_protocol",shortIds?2:1},{"relay_instance",NodeRelayInstance()},{"vdf_peer_protocol",VdfProducerMeshEnabled()?1:0},{"vdf_block_connection",VdfProducerMeshEnabled()},{"compact_prefill",shortIds&&compactPrefill},{"tx_inventory",txInventory},{"message_fragments",fragmentMessages},
         {"vdf",GetVdfStats()},{"received",receivedTx.load()},{"valid",validTx.load()},{"invalid",invalidTx.load()},
         {"duplicate",duplicateTx.load()},{"rejected",rejectedTx.load()},{"committed",committedTx.load()},
         {"pool",poolSize},{"ready_pool",readySize},{"pending",pendingVerify.load()},{"peak_pending",peakPendingVerify.load()},
@@ -834,6 +837,9 @@ nlohmann::json GetNodeStats() {
         {"missing_transactions",missingTransactions.load()},{"relay_suppressed",relaySuppressed.load()},
         {"sync_requests",syncRequests.load()},{"sync_retries",syncRetries.load()},{"sync_blocks",syncBlocks.load()},
         {"recent_transaction_hits",recentTransactionHits.load()},
+        {"work_inventory_sent",workInventorySent.load()},{"work_inventory_received",workInventoryReceived.load()},
+        {"work_ticket_requests_sent",workRequestsSent.load()},{"work_ticket_bodies_sent",workBodiesSent.load()},{"work_ticket_send_retries",workRelayRetries.load()},
+        {"work_block_checks",workBlockChecks.load()},{"work_block_cache_hits",workBlockCacheHits.load()},{"work_block_cache_misses",workBlockCacheMisses.load()},
         {"execution_cache_hits",executionCacheHits.load()},{"execution_cache_misses",executionCacheMisses.load()},
         {"execution_prefix_reuse",executionPrefixReuse},{"execution_prefix_hits",executionPrefixHits.load()},
         {"execution_prefix_transactions",executionPrefixTransactions.load()},{"native_execution_threads",nativeExecutionThreads},

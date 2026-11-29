@@ -5,6 +5,7 @@
 // transaction verification pool or waits on a socket coroutine.
 #include "../Consensus/WorkRules.h"
 #include "WorkTicketQueue.h"
+#include "WorkTicketRelay.h"
 #include <condition_variable>
 #include <filesystem>
 #include <fstream>
@@ -51,6 +52,9 @@ atomic<uint64_t> workStoredProofs{0};
 atomic<uint64_t> workStoredOutputs{0},workComputedGroups{0};
 constexpr size_t workQueueTicketLimit=chain::work_queue::kCollectionCapacity,workQueueBeaconLimit=64;
 constexpr size_t workQueueTicketByteLimit=chain::work_queue::kCollectionByteLimit,workQueueBeaconByteLimit=2*1024*1024;
+mutex workRelayMutex;
+chain::work_relay::State workRelay;
+atomic<uint64_t> workInventorySent{0},workInventoryReceived{0},workRequestsSent{0},workBodiesSent{0},workRelayRetries{0};
 
 array<uint8_t,32> WorkMessageHash(uint8_t type,span<const uint8_t> data) {
     array<uint8_t,32> hash{};crypto_generichash_state state;
@@ -184,6 +188,101 @@ template<class Record> bool StoreWorkBeacon(const Record& record) {
 }
 void PublishWorkMessage(uint8_t type,const vector<uint8_t>& encoded,uint64_t source=0) {
     BroadcastData(GenerateMessage(type,encoded),source);
+}
+
+optional<array<uint8_t,32>> WorkRelayContext() {
+    lock_guard lock(workQueueMutex);
+    if(!workTicketQueue.Context()||workTicketQueue.Closed()) return {};
+    const auto slot=VdfConsensus::CurrentSlot();
+    if(slot<workCollectionStartSlot) return {};
+    const auto phase=slot-workCollectionStartSlot;
+    if(!((phase>=VdfConsensus::config.revealEndSlot&&phase<VdfConsensus::config.ticketEndSlot)||
+            (VdfConsensus::config.workElectionVersion>=2&&phase>=VdfConsensus::config.firstProofEndSlot&&
+                phase<VdfConsensus::config.secondTicketEndSlot))) return {};
+    return chain::work_relay::ContextHash(*workTicketQueue.Context());
+}
+// The caller is on the connection strand. Return success only after the frame
+// and its byte reservation enter the actual per-connection send queue.
+bool QueueWorkRelayFrame(const shared_ptr<Peer>& peer,uint8_t type,span<const uint8_t> payload) {
+    if(peer->closed||peer->closePosted||peer->blockOnly) return false;
+    auto frame=make_shared<const vector<uint8_t>>(GenerateMessage(type,payload));
+    auto reservation=sendQueueBudget.TryReserve(peer->sendBudget,frame->size(),maxSendBytes,false,true);
+    if(!reservation) {gossipDropped++;return false;}
+    QueueData(peer,PendingSend{std::move(frame),std::move(reservation)});return !peer->closed;
+}
+void SendWorkInventory(const shared_ptr<Peer>& peer,const array<uint8_t,32>& context,vector<array<uint8_t,32>> hashes) {
+    post(peer->strand,[peer,context,hashes=std::move(hashes)]() mutable {
+        if(!peer->workTicketInventory||WorkRelayContext()!=optional(context)) return;
+        const auto now=GetSteadyTime();peer->workTicketRelay.SetContext(context);
+        erase_if(hashes,[&](const auto& hash){return !peer->workTicketRelay.Due(hash,now,false);});
+        for(size_t at=0;at<hashes.size();at+=chain::work_relay::kInventoryLimit) {
+            const auto chunk=span<const array<uint8_t,32>>(hashes).subspan(at,min(chain::work_relay::kInventoryLimit,hashes.size()-at));
+            const auto bytes=chain::work_relay::Encode(context,chunk,chain::work_relay::kInventoryLimit);
+            if(!QueueWorkRelayFrame(peer,63,bytes)) break;
+            for(const auto& hash:chunk) peer->workTicketRelay.Mark(hash,now,false);
+            workInventorySent+=chunk.size();
+        }
+    });
+}
+void SendWorkTicketBody(const shared_ptr<Peer>& peer,const array<uint8_t,32>& context,const array<uint8_t,32>& hash,
+        shared_ptr<const vector<uint8_t>> bytes) {
+    post(peer->strand,[peer,context,hash,bytes=std::move(bytes)] {
+        if(WorkRelayContext()!=optional(context)) return;
+        const auto now=GetSteadyTime();peer->workTicketRelay.SetContext(context);
+        if(!peer->workTicketRelay.Due(hash,now,true)||!QueueWorkRelayFrame(peer,62,*bytes)) return;
+        peer->workTicketRelay.Mark(hash,now,true);workBodiesSent++;
+    });
+}
+void PublishWorkTicket(const WorkElection::Context& ticketContext,const vector<uint8_t>& bytes,uint64_t source=0) {
+    const auto context=chain::work_relay::ContextHash(ticketContext),hash=WorkMessageHash(62,bytes);
+    auto body=make_shared<const vector<uint8_t>>(bytes);
+    {lock_guard lock(workRelayMutex);if(!workRelay.Store(context,hash,body)) return;}
+    auto peers=SelectBroadcastPeers(source,hash,0,true);
+    for(const auto& peer:peers) {
+        if(peer->workTicketInventory) SendWorkInventory(peer,context,{hash});
+        else SendWorkTicketBody(peer,context,hash,body);
+    }
+}
+void RetryWorkTicketRequests() {
+    const auto context=WorkRelayContext();if(!context) return;
+    map<uint64_t,shared_ptr<Peer>> peers;set<uint64_t> live;
+    {lock_guard lock(peerMutex);for(const auto& [key,peer]:peerPool)
+        if(!peer->closePosted&&peer->port&&!peer->blockOnly&&peer->workTicketInventory) {peers.emplace(key,peer);live.insert(key);}}
+    vector<chain::work_relay::Request> requests;
+    {
+        lock_guard queueLock(workQueueMutex);lock_guard relayLock(workRelayMutex);
+        requests=workRelay.Requests(*context,GetSteadyTime(),live,[](const auto& hash) {
+            return workActiveMessages.contains(hash)||workVerifiedMessages.contains(hash);
+        });
+    }
+    map<uint64_t,vector<chain::work_relay::Request>> grouped;
+    for(const auto& request:requests) grouped[request.peer].push_back(request);
+    for(auto& [key,items]:grouped) {
+        const auto peer=peers.at(key);
+        post(peer->strand,[peer,context=*context,items=std::move(items)] {
+            vector<array<uint8_t,32>> hashes;
+            {lock_guard lock(workRelayMutex);for(const auto& item:items) if(workRelay.Current(context,item)) hashes.push_back(item.hash);}
+            if(hashes.empty()) return;
+            const bool sent=peer->workTicketInventory&&WorkRelayContext()==optional(context)&&
+                QueueWorkRelayFrame(peer,64,chain::work_relay::Encode(context,hashes,chain::work_relay::kRequestLimit));
+            if(sent) workRequestsSent+=hashes.size();
+            else {lock_guard lock(workRelayMutex);for(const auto& item:items) workRelay.Failed(context,item);workRelayRetries+=hashes.size();}
+        });
+    }
+}
+void ReceiveWorkTicketRelay(const shared_ptr<Peer>& peer,uint8_t type,span<const uint8_t> bytes) {
+    array<uint8_t,32> context{};vector<array<uint8_t,32>> hashes;
+    if(!chain::work_relay::Decode(bytes,type==63?chain::work_relay::kInventoryLimit:chain::work_relay::kRequestLimit,context,hashes))
+        {ClosePeer(peer);return;}
+    if(WorkRelayContext()!=optional(context)) return;
+    if(type==63) {
+        {lock_guard lock(workRelayMutex);for(const auto& hash:hashes) workRelay.Observe(context,hash,PeerId(peer),GetSteadyTime());}
+        workInventoryReceived+=hashes.size();RetryWorkTicketRequests();
+    } else {
+        vector<pair<array<uint8_t,32>,shared_ptr<const vector<uint8_t>>>> bodies;
+        {lock_guard lock(workRelayMutex);for(const auto& hash:hashes) if(auto body=workRelay.Body(context,hash)) bodies.emplace_back(hash,std::move(body));}
+        for(auto& [hash,body]:bodies) SendWorkTicketBody(peer,context,hash,std::move(body));
+    }
 }
 
 // A seed is written before publishing its commitment. Restarting an epoch
@@ -327,7 +426,7 @@ void UpdateWorkCollectionLocked(const WorkRules::State& state,uint64_t slot) {
     lock_guard lock(workQueueMutex);
     if (!state.seedReady||state.frozen||WorkPhase(state,slot)>=VdfConsensus::config.proofEndSlot||
             WorkRules::CanFinalize(state,max(slot,state.startSlot),VdfConsensus::config)) {
-        ReleaseCollectedWorkLocked(workTicketQueue.Drain());workCollectionStartSlot=0;workCollectionStage=0;workCollectionPhase=0;return;
+        ReleaseCollectedWorkLocked(workTicketQueue.Drain());{lock_guard relayLock(workRelayMutex);workRelay.Reset({});}workCollectionStartSlot=0;workCollectionStage=0;workCollectionPhase=0;return;
     }
     const auto context=WorkRules::TicketContextFor(state,VdfConsensus::config);
     const auto phase=WorkPhase(state,slot);
@@ -338,6 +437,7 @@ void UpdateWorkCollectionLocked(const WorkRules::State& state,uint64_t slot) {
     if (!workTicketQueue.Matches(context)||state.startSlot!=workCollectionStartSlot||
             (phase<workCollectionPhase&&collection&&workTicketQueue.Closed())) {
         ReleaseCollectedWorkLocked(workTicketQueue.Reset(context));
+        {lock_guard relayLock(workRelayMutex);workRelay.Reset({});workRelay.Reset(chain::work_relay::ContextHash(context));}
         workVerifiedMessages.clear();workVerifiedOrder.clear();
         workCollectionStage=0;
     }
@@ -499,7 +599,7 @@ bool QueueWorkMessage(uint8_t type,vector<uint8_t> bytes,uint64_t source) {
                         {workInvalidMessages++;return;}
                     // Relay signed candidates during collection, without VDF
                     // checks. They cannot enter runtime winners or a block yet.
-                    auto relay=bytes;bool publish=false;
+                    auto relay=bytes;const auto relayContext=record.context;bool publish=false;
                     {
                         shared_lock dbLock(dbCommitMutex);
                         slot=VdfConsensus::CurrentSlot();const auto current=ReadWorkStateLocked(slot);
@@ -518,7 +618,7 @@ bool QueueWorkMessage(uint8_t type,vector<uint8_t> bytes,uint64_t source) {
                         if (VdfConsensus::config.workElectionVersion>=2) StoreWorkAnnouncement(context,announcement,current);
                         publish=VdfConsensus::config.workElectionVersion>=2||WorkPhase(current,slot)<VdfConsensus::config.ticketEndSlot;
                     }
-                    if (publish) PublishWorkMessage(type,relay,source);
+                    if (publish) PublishWorkTicket(relayContext,relay,source);
                     workTicketReady.notify_one();
                     WakeMainLoop();
                 }
@@ -540,6 +640,14 @@ void SendWorkRecords(const shared_ptr<Peer>& peer) {
     if (phase>=VdfConsensus::config.commitEndSlot&&phase<VdfConsensus::config.revealEndSlot)
         for (const auto& record:records.reveals) if (none_of(state.reveals.begin(),state.reveals.end(),[&](const auto& item){return item.publicKey==record.publicKey;}))
             SendData(peer,GenerateMessage(61,WorkElection::EncodeReveal(record)));
+    if(peer->workTicketInventory) {
+        if(const auto context=WorkRelayContext()) {
+            vector<array<uint8_t,32>> hashes;
+            {lock_guard lock(workRelayMutex);hashes=workRelay.Hashes(*context);}
+            SendWorkInventory(peer,*context,std::move(hashes));
+        }
+        return;
+    }
     vector<vector<uint8_t>> candidates;
     if (state.seedReady&&!state.frozen&&WorkRules::CollectionStage(state,max(slot,state.startSlot),VdfConsensus::config)) {
         lock_guard lock(workQueueMutex);
@@ -717,7 +825,7 @@ void RunWorkComputation() {
 }
 void RunWorkControl() {
     try {
-        uint64_t lastRequest=0,lastBroadcast=0,lastTicketAttempt=0,lastTicketBroadcast=0;
+        uint64_t lastRequest=0,lastBroadcast=0,lastTicketAttempt=0,lastTicketBroadcast=0,lastRelayRetry=0;
         optional<WorkElection::Context> attemptedTicket;
         shared_ptr<const WorkElection::Ticket> ownTicket;
         optional<WorkRules::Announcement> ownAnnouncement;
@@ -792,13 +900,13 @@ void RunWorkControl() {
                     QueueWorkMessage(62,EncodeWorkTicketMessage(*ownTicket,ownAnnouncement?&*ownAnnouncement:nullptr),0);
             }
             // Our signed ticket follows the same collection path as peer tickets.
-            // Retry its broadcast once a second while the collection is open.
+            // Repeat hashes once a second; send full tickets only to legacy peers.
             if (ownTicket&&now-lastTicketBroadcast>=1'000'000'000ULL&&WorkBroadcastScore(*ownTicket,state,slot)&&
                         none_of(state.pool.begin(),state.pool.end(),[](const auto& item){return item->publicKey==vdfPublicKey;})) {
                 const auto bytes=EncodeWorkTicketMessage(*ownTicket,ownAnnouncement?&*ownAnnouncement:nullptr);bool collected=false;
                 {lock_guard lock(workQueueMutex);collected=workActiveMessages.count(WorkMessageHash(62,bytes));}
                 if (collected) {
-                    PublishWorkMessage(62,bytes);
+                    PublishWorkTicket(ownTicket->context,bytes);
                     lastTicketBroadcast=now;
                 }
             }
@@ -809,6 +917,7 @@ void RunWorkControl() {
                 for (const auto& peer:peers) SendData(peer,GenerateMessage(50,{}));
                 lastRequest=now;
             }
+            if(now-lastRelayRetry>=100'000'000ULL) {RetryWorkTicketRequests();lastRelayRetry=now;}
             this_thread::sleep_for(milliseconds(20));
         }
     } catch (const exception& error) {
