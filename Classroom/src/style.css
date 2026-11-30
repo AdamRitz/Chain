@@ -1920,6 +1920,10 @@ footer button {
 .consensus-status div { min-width: 0; }
 .consensus-status dt { color: var(--muted); font-size: 12px; margin-bottom: 8px; }
 .consensus-status dd { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
+.work-compute-settings { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 16px; margin-top: 24px; }
+.work-compute-settings .field { margin: 0; }
+.work-compute-input { display: flex; align-items: center; gap: 8px; }
+.work-compute-input input { width: 100px; }
 .invite-summary { display: grid; gap: 10px; padding: 18px; margin: 18px 0; background: #f1f7f7; border: 1px solid #dfeaea; border-radius: 12px; overflow-wrap: anywhere; }
 .invite-summary strong { font-size: 17px; color: #214f51; }
 .invite-summary span { display: flex; gap: 8px; align-items: center; font-size: 13px; }

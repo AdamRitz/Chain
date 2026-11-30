@@ -50,6 +50,7 @@ int main(int argc,char* argv[]) {
             if (node["genesis"]) genesisPath=node["genesis"].as<string>();
             if (node["vdf_key"]) vdfKeyPath=node["vdf_key"].as<string>();
             if (node["vdf_bootstrap_produce"]) vdfBootstrapProduce=node["vdf_bootstrap_produce"].as<bool>();
+            if (node["work_compute_percent"]) workComputePercent=unsigned(ParseNumber(node["work_compute_percent"].as<string>(),0,100));
             if (node["io_threads"]) ioNum=node["io_threads"].as<int>();
             if (node["verify_threads"]) verifyNum=node["verify_threads"].as<int>();
             if (node["shared_compute"]) sharedComputeEnabled=node["shared_compute"].as<bool>();
@@ -97,6 +98,7 @@ int main(int argc,char* argv[]) {
             else if (name=="--genesis") genesisPath=value;
             else if (name=="--vdf-key") vdfKeyPath=value;
             else if (name=="--vdf-bootstrap-produce") vdfBootstrapProduce=ParseNumber(value,0,1)!=0;
+            else if (name=="--work-compute-percent") workComputePercent=unsigned(ParseNumber(value,0,100));
             else if (name=="--network-info") nodeNetworkInfoPath=value;
             else if (name=="--stop-file") stopFile=value;
             else if (name=="--bind") listenAddress=value;
@@ -172,6 +174,8 @@ int main(int argc,char* argv[]) {
         VdfConsensus::currentTimeMs=[] { return uint64_t(max(int64_t(0),GetLogicalTimeUs()/1000)); };
         if (!genesisPath.empty()) LoadGenesisUsers(genesisPath);
         InitDB(dataPath,sync);
+        if (workComputePercent!=100&&(!VdfConsensus::config.workElection||VdfConsensus::config.workProofVersion!=WorkElection::kGroupVersion))
+            throw invalid_argument("Work compute percent below 100 requires Work proof version 2");
         InitWallet();
         GenerateGenesisBlock();
         txpool.reserve(maxPoolTx);

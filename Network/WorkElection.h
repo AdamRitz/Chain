@@ -4,6 +4,7 @@
 // thread coordinates election messages; mathematical work uses ComputePool.
 #include "../Consensus/WorkRules.h"
 #include "../Crypto/WorkComputeControl.h"
+#include "../Crypto/WorkComputePolicy.h"
 #include "WorkTicketQueue.h"
 #include "WorkTicketRelay.h"
 #include <condition_variable>
@@ -29,7 +30,8 @@ deque<WorkRuntimeSet> workRuntimeSets;
 map<pair<uint64_t,array<uint8_t,32>>,WorkElection::Work> workLocalCache;
 struct VerifiedLocalWorkGroup {WorkElection::Group group;array<uint8_t,32> encodedHash;};
 map<pair<uint64_t,array<uint8_t,32>>,VerifiedLocalWorkGroup> workLocalGroups;
-filesystem::path workCacheDirectory,workOutputDirectory,workGroupDirectory,workSecretDirectory;
+filesystem::path workCacheDirectory,workOutputDirectory,workGroupDirectory,workSecretDirectory,workDecisionDirectory;
+unsigned workComputePercent=100;
 thread workControlThread;
 chain::work_queue::TicketQueue workTicketQueue;
 bool workTicketStopping=false;
@@ -75,6 +77,9 @@ atomic<uint64_t> workProofVerifyNs{0},workProofChecks{0};
 atomic<uint64_t> workLocalCompleted{0};
 atomic<uint64_t> workStoredProofs{0};
 atomic<uint64_t> workStoredOutputs{0},workComputedGroups{0};
+atomic<uint64_t> workAvailableVersion{1},workSkippedGroups{0},workScanRound{0},workOwnMissingGroups{0};
+atomic<uint64_t> workOwnTicketEpoch{0};
+atomic<bool> workOwnTicketReady{false};
 constexpr size_t workQueueTicketLimit=chain::work_queue::kCollectionCapacity,workQueueBeaconLimit=64;
 constexpr size_t workQueueTicketByteLimit=chain::work_queue::kCollectionByteLimit,workQueueBeaconByteLimit=2*1024*1024;
 mutex workRelayMutex;
@@ -787,23 +792,43 @@ bool PrepareWorkBlock(uint64_t height,const array<uint8_t,32>& parent,VdfConsens
     extension.work=WorkRules::EncodeDelta(delta);return true;
 }
 
+chain::work_compute::GroupDecision LoadWorkComputeDecision(uint64_t group) {
+    lock_guard lock(workDiskMutex);
+    const auto path=workDecisionDirectory/(to_string(group)+".choice");
+    const auto bytes=ReadWorkFile(path,16);
+    if (!bytes.empty()) return chain::work_compute::DecodeDecision(bytes,group);
+    if (filesystem::exists(path)) throw runtime_error("Empty saved Work compute decision");
+    const auto decision=chain::work_compute::ChooseGroup(group,workComputePercent,randombytes_uniform(100));
+    WriteWorkFile(path,chain::work_compute::EncodeDecision(decision),false);
+    return decision;
+}
 void RunWorkGroupComputation() {
     const auto groupSize=VdfConsensus::config.workGroupSize;
-    uint64_t next=0;WorkElection::Output previous{};WorkElection::Digest priorAnchor{};
+    uint64_t next=0,checked=0,lastComputedEnd=0;
+    WorkElection::Output previous{};WorkElection::Digest priorAnchor{};
     vector<WorkElection::OutputRecord> records;records.reserve(groupSize);
     while (nodeRunning) {
-        WorkElection::Digest anchor{};vector<WorkElection::Digest> groupAnchors(groupSize);
+        WorkElection::Digest anchor{};vector<WorkElection::Digest> groupAnchors;
         bool available=false,completeGroup=false;
         {
             shared_lock lock(dbCommitMutex);
             const auto completed=(DBReadBlockHeight()-1)/VdfConsensus::config.epochBlocks;
-            if (next&&(next>completed||DBWorkAnchor(next-1)!=priorAnchor)) {
-                next=0;previous={};priorAnchor={};records.clear();workLocalCompleted=0;
+            if (checked&&(checked>completed||DBWorkAnchor(checked-1)!=priorAnchor)) {
+                next=checked=lastComputedEnd=0;previous={};priorAnchor={};records.clear();
+                workLocalCompleted=0;workSkippedGroups=0;
             }
+            // next may point beyond the current history after skipping a group.
+            // Track the actual history separately so that this is not a reorg.
+            checked=min(next,completed);
+            if (checked) priorAnchor=DBWorkAnchor(checked-1);
+            workScanRound=checked;
             if (next<completed) {
                 anchor=DBWorkAnchor(next);available=true;
                 completeGroup=next%groupSize==0&&completed-next>=groupSize;
-                if (completeGroup) for (size_t i=0;i<groupAnchors.size();++i) groupAnchors[i]=DBWorkAnchor(next+i);
+                if (completeGroup) {
+                    groupAnchors.resize(groupSize);
+                    for (size_t i=0;i<groupAnchors.size();++i) groupAnchors[i]=DBWorkAnchor(next+i);
+                }
             }
         }
         if (!available) {this_thread::sleep_for(milliseconds(50));continue;}
@@ -811,21 +836,30 @@ void RunWorkGroupComputation() {
         // has no proof yet, so restart recomputes fewer than groupSize rounds.
         if (completeGroup) {
             WorkElection::Group group;
-            if (ReadLocalWorkGroup(next/groupSize,groupAnchors,group)&&group.previousOutput==previous) {
-                previous=group.outputs.back();priorAnchor=group.anchors.back();next+=groupSize;
+            if (ReadLocalWorkGroup(next/groupSize,groupAnchors,group)&&
+                    ((next&&lastComputedEnd!=next)||group.previousOutput==previous)) {
+                previous=group.outputs.back();priorAnchor=group.anchors.back();next+=groupSize;checked=lastComputedEnd=next;
                 workLocalCompleted=next;continue;
             }
+        }
+        if (next%groupSize==0) {
+            if (!LoadWorkComputeDecision(next/groupSize).Compute()) {
+                next+=groupSize;++workSkippedGroups;continue;
+            }
+            if (!lastComputedEnd) previous=chain::work_compute::InitialPrevious(
+                {genesisRoot,vdfPublicKey,VdfConsensus::config.workIterations,groupSize},next,anchor);
         }
         const auto started=GetSteadyTime();
         auto record=WorkElection::CreateOutput(genesisRoot,vdfPublicKey,next,anchor,previous,VdfConsensus::config.workIterations);
         workComputeNs+=GetSteadyTime()-started;workComputedRounds++;
         SaveLocalWorkOutput(record);records.push_back(record);
-        previous=record.output;priorAnchor=anchor;++next;
+        previous=record.output;priorAnchor=anchor;++next;checked=next;
         if (records.size()==groupSize) {
             const auto proofStarted=GetSteadyTime();
             auto group=WorkElection::CreateGroup(genesisRoot,vdfPublicKey,(next-1)/groupSize,records,VdfConsensus::config.workIterations);
             workComputeNs+=GetSteadyTime()-proofStarted;workComputedGroups++;
-            SaveLocalWorkGroup(group);records.clear();workLocalCompleted=next;
+            SaveLocalWorkGroup(group);records.clear();lastComputedEnd=next;workLocalCompleted=next;
+            ++workAvailableVersion;WakeWorkControl();
         }
     }
 }
@@ -848,6 +882,7 @@ void RunWorkComputation() {
                 work=WorkElection::CreateWork(genesisRoot,vdfPublicKey,next,anchor,previous,VdfConsensus::config.workIterations);
                 workComputeNs+=GetSteadyTime()-start;workComputedRounds++;
                 SaveLocalWork(work);
+                ++workAvailableVersion;WakeWorkControl();
             }
             previous=WorkElection::WorkOutput(work);priorAnchor=anchor;++next;workLocalCompleted=next;
         }
@@ -862,17 +897,34 @@ struct OwnWorkTicket {
     shared_ptr<const WorkElection::Ticket> ticket;
     optional<WorkRules::Announcement> announcement;
     bool preparing=false;
+    optional<uint64_t> checkedWorkVersion;
 };
 void PrepareOwnWorkTicket(const shared_ptr<OwnWorkTicket>& own,const WorkElection::Context& context) {
     // Snapshot branch anchors on the event thread. A compute worker must never
     // wait for a database lock while block execution waits for that same pool.
     const auto anchors=ReadWorkAnchors(context,vdfPublicKey);
+    own->checkedWorkVersion=workAvailableVersion.load();
+    // Missing files need no mathematical check or compute-pool task. Never
+    // generate missing historical Work in response to an election sample.
+    size_t missing=0;
+    {
+        lock_guard lock(workDiskMutex);
+        for (const auto& sample:WorkElection::SampleGroups(context,vdfPublicKey)) {
+            if (context.proofVersion==WorkElection::kGroupVersion) {
+                if (!filesystem::exists(WorkGroupPath(sample.start/context.groupSize,anchors.at(sample.start+sample.count-1)))) ++missing;
+            } else for (uint64_t round=sample.start;round<sample.start+sample.count;++round)
+                if (!filesystem::exists(WorkProofPath(round,anchors.at(round)))) ++missing;
+        }
+    }
+    workOwnMissingGroups=missing;
+    if (missing) return;
     own->preparing=true;++workAsyncTasks;
     auto complete=[own,context](shared_ptr<const WorkElection::Ticket> ticket,optional<WorkRules::Announcement> announcement) {
         PostWorkEvent([own,context,ticket=std::move(ticket),announcement=std::move(announcement)]() mutable {
             --workAsyncTasks;own->preparing=false;
             if (nodeRunning&&own->context&&*own->context==context) {
                 own->ticket=std::move(ticket);own->announcement=std::move(announcement);
+                workOwnTicketReady=bool(own->ticket);
             }
         },true);
     };
@@ -971,10 +1023,13 @@ void RunWorkControl() {
                 const auto context=WorkRules::TicketContextFor(state,VdfConsensus::config);
                 if (!attemptedTicket||*attemptedTicket!=context) {
                     attemptedTicket=context;ownTicket.reset();ownAnnouncement.reset();lastTicketAttempt=0;lastTicketBroadcast=0;
+                    own->checkedWorkVersion.reset();workOwnMissingGroups=0;workOwnTicketReady=false;
+                    workOwnTicketEpoch=context.targetEpoch;
                 }
                 WorkElection::Ticket ranked;ranked.context=context;ranked.publicKey=vdfPublicKey;
                 const bool hasHistory=context.proofVersion==WorkElection::kGroupVersion?context.matureRounds>=context.groupSize:context.matureRounds!=0;
-                if (hasHistory&&!ownTicket&&!own->preparing&&now-lastTicketAttempt>=500'000'000ULL&&
+                if (hasHistory&&!ownTicket&&!own->preparing&&(!own->checkedWorkVersion||*own->checkedWorkVersion!=workAvailableVersion.load())&&
+                        now-lastTicketAttempt>=500'000'000ULL&&
                         WorkTicketCollecting(ranked,state,slot)) {
                     lastTicketAttempt=now;PrepareOwnWorkTicket(own,context);
                 }
@@ -1022,9 +1077,12 @@ void InitializeWorkRuntime(const string& dataPath) {
     base=filesystem::path(native);
 #endif
     workCacheDirectory=base/"proofs";workOutputDirectory=base/"outputs-v2";workGroupDirectory=base/"groups-v2";
+    workDecisionDirectory=base/"compute-decisions"/to_string(VdfConsensus::config.workGroupSize);
     workSecretDirectory=base/"secrets";
     if (VdfConsensus::config.workProofVersion==WorkElection::kGroupVersion) {
         filesystem::create_directories(workOutputDirectory);filesystem::create_directories(workGroupDirectory);
+        if (filesystem::is_symlink(workDecisionDirectory)) throw runtime_error("Work compute decisions directory is a symlink");
+        filesystem::create_directories(workDecisionDirectory);
     } else filesystem::create_directories(workCacheDirectory);
     filesystem::create_directories(workSecretDirectory);
     filesystem::permissions(workSecretDirectory,filesystem::perms::owner_all,filesystem::perm_options::replace);
@@ -1079,6 +1137,9 @@ nlohmann::json GetWorkStats() {
         {"work_proof_version",VdfConsensus::config.workProofVersion},{"work_mature_rounds",matureRounds},{"work_sample_count",sampleCount},
         {"work_computed",workComputedRounds.load()},{"work_completed",workLocalCompleted.load()},{"work_stored",workStoredProofs.load()},{"work_disk_hits",workDiskHits.load()},
         {"work_stored_outputs",workStoredOutputs.load()},{"work_groups_computed",workComputedGroups.load()},
+        {"work_compute_percent",workComputePercent},{"work_groups_skipped",workSkippedGroups.load()},{"work_scan_round",workScanRound.load()},
+        {"work_own_missing_groups",state.seedReady&&workOwnTicketEpoch==state.epoch+1?workOwnMissingGroups.load():0},
+        {"work_own_ticket_ready",state.seedReady&&workOwnTicketEpoch==state.epoch+1&&workOwnTicketReady.load()},
         {"work_generation_ms",workComputeNs.load()/1e6},{"pending_proofs",pendingTickets},{"pending_beacons",pendingBeacons},{"pending_bytes",pendingBytes},
         {"work_verify_threads",chain::compute::GetPool().ThreadCount()},{"work_event_threads",1},{"work_generation_paused",chain::work_compute::GetControl().ActiveProofs()!=0},{"work_priority_pending",priorityPending},{"work_ticket_skipped",workSkippedTickets.load()},
         {"work_collection_capacity",workQueueTicketLimit},{"work_collection_byte_limit",workQueueTicketByteLimit},

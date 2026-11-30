@@ -29,6 +29,7 @@ import { BlockTransaction, CanSend, ChainDrafts, ChainLabel, FundingPending, Fun
 import { WalletActions, WalletIdentityChanged } from "./wallet";
 import { WalletPanel } from "./WalletPanel";
 import { NetworkPanel } from "./NetworkPanel";
+import { WorkComputeSettings } from "./WorkComputeSettings";
 import { InviteInput, InviteShare } from "./InviteDialogs";
 import { CanJoinPreview, ConnectionText, JoinText } from "./invite";
 import { BlockTable, Metric, Outbox, PanelTitle, Topology } from "./components";
@@ -941,10 +942,13 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
                       <div><dt>Work 迭代次数</dt><dd>{number(s.vdf.work_iterations)}</dd></div>
                       <div><dt>历史抽查</dt><dd>{s.vdf.work_groups} 组 × {s.vdf.work_group_size} 周期</dd></div>
                       <div><dt>本地 Work</dt><dd>{s.running ? number(s.vdf.work_stored || 0) : "—"}</dd></div>
+                      {s.running && <div><dt>本轮抽查</dt><dd>{s.vdf.work_own_missing_groups > 0 ? `缺 ${s.vdf.work_own_missing_groups} 组` : s.vdf.work_own_ticket_ready ? "可提交" : "等待抽查"}</dd></div>}
                     </>}
                     {s.vdf.producer_rotation && <div><dt>当前生产者</dt><dd className="mono" title={s.running && !s.connection_error ? s.vdf.scheduled_producer || "" : ""}>{s.running && !s.connection_error && s.vdf.scheduled_producer ? short(s.vdf.scheduled_producer, 12) : "—"}</dd></div>}
                   </>}
                 </dl>
+                {s.vdf?.work_election && s.vdf.work_proof_version === 2 &&
+                  <WorkComputeSettings key={network.id} status={s} action={action} />}
               </section>
               <NetworkPanel key={network.id} status={s} action={action} />
               <section className="panel">

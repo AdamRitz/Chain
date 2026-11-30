@@ -7,6 +7,7 @@ node:
   io_threads: 2
   shared_compute: true
   compute_threads: 2
+  work_compute_percent: 100
   candidate_threads: 1
   query_threads: 1
   block_ms: 50

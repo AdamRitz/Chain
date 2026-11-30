@@ -126,6 +126,7 @@ build/sender.exe --wallet secrets/alice.wallet.json --receiver <Bob公钥> --amo
 | `--genesis` | 已有库读取保存的配置；新库空分配 | 初始资金和基础费 |
 | `--io-threads` | 2 | 网络输入输出（Input/Output，I/O）线程 |
 | `--shared-compute` | 1 | 交易验签、区块交易验签和 Work 数学验证使用共享计算池 |
+| `--work-compute-percent` | 100 | 本机按整组生成 Work 的概率，0～100%；缺少本轮抽查组时不发选举票，见 [Work 说明](WORK_ELECTION_GUIDE.md#本机计算比例) |
 | `--compute-threads` | 2 | 共享计算池线程数 |
 | `--verify-threads` | 2 | `--shared-compute 0` 时的交易签名验证线程数 |
 | `--candidate-threads` | 1 | 区块、候选和摘要处理线程 |

@@ -104,6 +104,31 @@ void TestNetworkInfo(ClassroomApp &app, MockChain &chain) {
         }
     }
 }
+void TestWorkComputeSettings(ClassroomApp& app) {
+    const auto savedProfile=app.profile;
+    auto& settings=app.profile["genesis"]["vdf"];
+    settings["work_election"]=true;settings["work_proof_version"]=2;settings["work_group_size"]=16;
+    app.profile.erase("work_compute_percent");
+    Require(app.WorkComputePercent()==100,"Existing profile lost the default full Work computation");
+    const auto genesis=app.profile.at("genesis");
+    for (const unsigned percent:{20,0,100}) {
+        app.ConfigureWorkCompute({{"percent",percent}});
+        Require(app.WorkComputePercent()==percent&&app.VdfStatus().at("work_compute_percent")==percent,
+            "GUI Work compute percent not applied");
+        Require(ReadJson(app.NetworkDir()/"profile.json").at("work_compute_percent")==percent,
+            "GUI Work compute percent not saved");
+        Require(app.profile.at("genesis")==genesis&&!genesis.at("vdf").contains("work_compute_percent"),
+            "Local compute percent changed genesis");
+        Require(!ReadJson(app.NetworkDir()/"network-info.json").contains("work_compute_percent"),
+            "Local compute percent leaked into public chain metadata");
+    }
+    for (const Json& value:{Json(-1),Json(101),Json(20.5),Json(true)}) {
+        bool rejected=false;
+        try {app.ConfigureWorkCompute({{"percent",value}});} catch (const exception&) {rejected=true;}
+        Require(rejected&&app.WorkComputePercent()==100,"Invalid GUI compute percent accepted or changed settings");
+    }
+    app.profile=savedProfile;app.Persist();
+}
 Json Block(uint64_t height, char hash, char parent, const string &body = {}, char txHash = 'a') {
     Json txs = Json::array();
     if (!body.empty()) {
@@ -163,6 +188,7 @@ int main(int argc, char **argv) {
         }
         Require(invalid, "malformed ABI rejected");
         TestNetworkInfo(app, chain);
+        TestWorkComputeSettings(app);
         SaveJson(root / "result.json", {{"reorg_events", true},
                                         {"outbox_reorganized", true},
                                         {"shorter_chain", true},

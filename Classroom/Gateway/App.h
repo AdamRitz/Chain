@@ -578,6 +578,7 @@ class ClassroomApp {
                                        "12",
                                        "--max-block-txs",
                                        "6000"};
+                args.push_back("--work-compute-percent");args.push_back(to_string(WorkComputePercent()));
                 args.push_back("--seeds-file"); args.push_back(PathUtf8(node / "seeds.json"));
                 args.push_back("--network-info"); args.push_back(PathUtf8(directory / "network-info.json"));
                 if (ipv6) {
@@ -1297,6 +1298,24 @@ class ClassroomApp {
                           "DESC,json_extract(data,'$.tx_index') DESC,json_extract(data,'$.log_index') DESC LIMIT " +
                           to_string(limit) + " OFFSET " + to_string(offset));
     }
+    unsigned WorkComputePercent() const {
+        const auto value=profile.is_object()&&profile.contains("work_compute_percent")?ReadUserNumber(profile.at("work_compute_percent")):100;
+        if (value>100) throw invalid_argument("Work 计算比例需要在 0% 到 100% 之间");
+        return unsigned(value);
+    }
+    void ConfigureWorkCompute(const Json& request) {
+        const auto value=ReadUserNumber(request.at("percent"));
+        if (value>100) throw invalid_argument("Work 计算比例需要在 0% 到 100% 之间");
+        if (!profile.is_object()) throw runtime_error("请先创建或加入链");
+        const auto settings=VdfStatus();
+        if (!settings.value("work_election",false)||settings.value("work_proof_version",uint64_t(0))!=2)
+            throw runtime_error("当前链未使用分组 Work 证明");
+        if (value==WorkComputePercent()) return;
+        const bool running=!children.empty();
+        if (running) Stop();
+        profile["work_compute_percent"]=value;Persist();
+        if (running) Start();
+    }
     Json VdfStatus() const {
         if (!profile.is_object() || !profile.at("genesis").contains("vdf")) return {{"enabled", false}};
         const auto &settings = profile.at("genesis").at("vdf");
@@ -1320,6 +1339,7 @@ class ClassroomApp {
             result["work_iterations"]=number("work_iterations",defaults.workIterations);
             result["work_groups"]=number("work_groups",defaults.workGroups);
             result["work_group_size"]=number("work_group_size",defaults.workGroupSize);
+            result["work_compute_percent"]=WorkComputePercent();
             result["work_election_version"]=number("work_election_version",defaults.workElectionVersion);
             result["commit_start_slot"]=number("commit_start_slot",defaults.commitStartSlot);
             result["commit_end_slot"]=number("commit_end_slot",defaults.commitEndSlot);
@@ -1534,6 +1554,10 @@ class ClassroomApp {
         }
         if (action == "stop") {
             Stop(true);
+            return Status();
+        }
+        if (action == "work_compute_configure") {
+            ConfigureWorkCompute(request);
             return Status();
         }
         if (action == "select_wallet") {
