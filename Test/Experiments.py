@@ -51,6 +51,7 @@ class Load:
         self.every = max(1, int(rate/sample_hz))
         self.samples, self.sent, self.wire_transactions = [], 0, 0
         self.sample_cursor = 0
+        self.ingress_transactions, self.retry_batches, self.retry_transactions = collections.Counter(), 0, 0
         self.lock, self.stop = threading.Lock(), threading.Event()
         self.error, self.late_ms = None, []
         self.started = 0
@@ -61,8 +62,11 @@ class Load:
 
     def Run(self):
         sockets = {}
-        workers = concurrent.futures.ThreadPoolExecutor(len(self.cluster.nodes)) if self.parallel_ingress else None
-        def Send(index, payload):
+        socket_locks = [threading.Lock() for _ in self.cluster.nodes]
+        selector = getattr(self.cluster, 'select_ingress', None)
+        workers = concurrent.futures.ThreadPoolExecutor(getattr(self.cluster, 'ingress_workers', len(self.cluster.nodes))) if self.parallel_ingress else None
+        account_targets = {}
+        def SendUnlocked(index, payload):
             if index in self.cluster.offline:
                 if index in sockets: sockets.pop(index).close()
                 return 0
@@ -73,11 +77,37 @@ class Load:
                     connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                     connection.sendall(b'\x02'); sockets[index] = connection
                 sockets[index].sendall(Frame(10, payload))
+                with self.lock:
+                    self.ingress_transactions[self.cluster.nodes[index].get('id', str(index))] += len(payload)//176
                 return len(payload)//176
             except OSError:
                 if index in sockets: sockets.pop(index).close()
+                if selector:
+                    self.cluster.failed_ingress(index)
+                    raise
                 if index not in self.cluster.offline: raise
                 return 0
+        def Send(index, payload):
+            with socket_locks[index]:
+                return SendUnlocked(index, payload)
+        def SendWithRetry(index, payload):
+            for attempt in range(3):
+                try:
+                    if selector:
+                        targets = selector()
+                        if index not in targets:
+                            index = targets[0]
+                    return Send(index, payload)
+                except OSError:
+                    if not selector or attempt == 2:
+                        raise
+                    with self.lock:
+                        self.retry_batches += 1
+                        self.retry_transactions += len(payload)//176
+                    targets = [target for target in selector() if target not in self.cluster.offline]
+                    if not targets:
+                        raise RuntimeError('No ordinary ingress available for transaction retry')
+                    index = targets[0]
         try:
             with self.dataset.open('rb') as source, mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as data:
                 if len(data) < (self.dataset_offset+self.count)*176:
@@ -94,7 +124,7 @@ class Load:
                     for index in list(sockets):
                         if index in self.cluster.offline:
                             sockets.pop(index).close()
-                    active = [i for i in range(len(self.cluster.nodes)) if i not in self.cluster.offline]
+                    active = [i for i in (selector() if selector else range(len(self.cluster.nodes))) if i not in self.cluster.offline]
                     if not active:
                         raise RuntimeError('No live ingress nodes')
                     package = data[(self.dataset_offset+begin)*176:(self.dataset_offset+end)*176]
@@ -103,16 +133,19 @@ class Load:
                     else:
                         packages = collections.defaultdict(bytearray)
                         for offset in range(0, len(package), 176):
-                            owner = int.from_bytes(package[offset:offset+8], 'little') % len(self.cluster.nodes)
+                            account = package[offset:offset+32]
+                            owner = account_targets.get(account) if selector else int.from_bytes(account[:8], 'little') % len(self.cluster.nodes)
                             if owner not in active:
-                                owner = active[owner % len(active)]
+                                owner = active[int.from_bytes(account[:8], 'little') % len(active)]
+                                if selector:
+                                    account_targets[account] = owner
                             packages[owner].extend(package[offset:offset+176])
+                    sent_at = time.monotonic()
                     if workers:
-                        futures = [workers.submit(Send, index, payload) for index, payload in packages.items()]
+                        futures = [workers.submit(SendWithRetry, index, payload) for index, payload in packages.items()]
                         self.wire_transactions += sum(future.result() for future in futures)
                     else:
-                        self.wire_transactions += sum(Send(index, payload) for index, payload in packages.items())
-                    sent_at = time.monotonic()
+                        self.wire_transactions += sum(SendWithRetry(index, payload) for index, payload in packages.items())
                     with self.lock:
                         self.sent = end
                         self.late_ms.append(max(0, sent_at-scheduled)*1000)
@@ -166,10 +199,14 @@ def CheckSamples(cluster, load, flush=False):
     return confirmed
 
 
+RELAY_COUNTERS = ('tx_relay_build_ms', 'tx_relay_batches', 'tx_inventory_body_sent',
+                  'tx_inventory_hash_sent', 'tx_inventory_replies', 'missing_transactions',
+                  'compact_reconstructed', 'compact_full_fallbacks')
 RESOURCE_COUNTERS = ('process_cpu_seconds', 'network_bytes', 'network_sent_bytes',
-                     'process_write_bytes', 'db_write_ms')
+                     'process_write_bytes', 'db_write_ms') + RELAY_COUNTERS
 WORK_COUNTERS = ('work_generation_ms', 'work_proof_verify_ms', 'proof_checks',
-                 'work_ticket_checks', 'work_ticket_skipped', 'queue_rejected')
+                 'work_ticket_checks', 'work_ticket_skipped', 'queue_rejected',
+                 'work_generation_pause_ms', 'send_deadline_late_ms', 'send_deadlines', 'stale_proposals')
 
 
 class NodeResources:
@@ -225,6 +262,8 @@ class NodeResources:
                 'sent_bytes_per_second': Rate('network_sent_bytes'),
                 'process_write_bytes_per_second': Rate('process_write_bytes'),
                 'db_write_ms_per_second': Rate('db_write_ms'),
+                'transaction_relay': {key: {'delta': self.deltas[key] if self.seconds[key] else None,
+                                           'per_second': Rate(key)} for key in RELAY_COUNTERS},
                 'work': {key: {'delta': self.deltas[key] if self.seconds[key] else None,
                                'per_second': Rate(key)} for key in WORK_COUNTERS},
                 'measurement_reorganizations': self.reorganizations,
@@ -458,6 +497,8 @@ def LoadCase(cluster, case, plan, dataset, genesis, output):
         summary = {'offered_tps': case['rate'], 'achieved_send_tps': achieved, 'common_commit_tps': throughput,
                    'dataset_offset': dataset_offset, 'cumulative_sent_unique': cumulative_count,
                    'sent_unique': load.sent, 'sent_wire_copies': load.wire_transactions,
+                   'transaction_ingress_counts': dict(load.ingress_transactions),
+                   'retry_batches': load.retry_batches, 'retry_transactions': load.retry_transactions,
                    'p50_ms': Percentile(latency, .5), 'p95_ms': Percentile(latency, .95), 'p99_ms': Percentile(latency, .99),
                    'p99_after_send_ms': Percentile(sent_latency, .99), 'samples': len(samples),
                    'unresolved_samples': len(samples)-len(completed), 'deadline_ms': plan['deadline_ms'],

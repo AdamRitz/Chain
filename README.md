@@ -20,6 +20,10 @@ C++20 区块链原型，使用 Boost.Asio、libsodium、默克尔树、RocksDB �
 
 区块传播支持短 ID、验证后立即转发、按优先级发送和换节点补传。参数与消息格式见 [PROPAGATION_GUIDE.md](PROPAGATION_GUIDE.md)；1000 个以上节点的固定连接图、一次构建分发、Ansible 启停和压测见 [ansible/CLUSTER.md](ansible/CLUSTER.md)。
 
+委员会可通过 `--committee-tx-relay 0` 停止主动传播未打包交易，普通节点继续传播；交易接收、验签、紧凑区块及缺失交易回复照常执行。压测入口增加 `--ingress-exclude-committee`，自动把交易交给普通节点，并提前避开已确定的下一届名单。配置和对照方法见 [Ansible 说明](ansible/CLUSTER.md#委员会停止转发交易)。
+
+Work 默认在本机当班出块时暂停，交班后继续计算和补齐历史，可用 `--work-pause-while-producing 0` 关闭。发块使用确定的单调时间调度，保留已经到期的任务，并在发布前复查父块和出块资格。Work T、抽查分组、200毫秒区块时间和满块提前发送规则沿用原参数。实现与本地检查见 [验证记录](reports/2026-12-01-producer-load/REPORT.md)。
+
 本机 Windows 环境：
 
 ```powershell

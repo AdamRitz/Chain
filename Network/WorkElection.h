@@ -32,6 +32,7 @@ struct VerifiedLocalWorkGroup {WorkElection::Group group;array<uint8_t,32> encod
 map<pair<uint64_t,array<uint8_t,32>>,VerifiedLocalWorkGroup> workLocalGroups;
 filesystem::path workCacheDirectory,workOutputDirectory,workGroupDirectory,workSecretDirectory,workDecisionDirectory;
 unsigned workComputePercent=100;
+bool workPauseWhileProducing=true;
 thread workControlThread;
 chain::work_queue::TicketQueue workTicketQueue;
 bool workTicketStopping=false;
@@ -155,6 +156,13 @@ WorkRules::State ReadWorkState(uint64_t slot,uint64_t* previewSlot=nullptr) {
 }
 bool WorkMember(const WorkRules::State& state,const WorkElection::PublicKey& key) {
     return find(state.committee.begin(),state.committee.end(),key)!=state.committee.end();
+}
+void UpdateWorkProductionPause(const WorkRules::State& state,uint64_t slot) {
+    // With one member there is nobody to hand over to; keep accumulating Work.
+    const auto nextSlot=state.lastSlot==UINT64_MAX?slot:max(slot,state.lastSlot+1);
+    const auto schedule=WorkRules::Preview(state,nextSlot,VdfConsensus::config);
+    chain::work_compute::GetControl().SetProducing(workPauseWhileProducing&&produceBlocks&&
+        vdfIdentityReady&&state.committee.size()>1&&schedule&&schedule->producer==vdfPublicKey);
 }
 uint64_t WorkPhase(const WorkRules::State& state,uint64_t slot) {
     return slot>=state.startSlot?slot-state.startSlot:0;
@@ -725,6 +733,7 @@ bool PrepareWorkBlock(uint64_t height,const array<uint8_t,32>& parent,VdfConsens
     auto state=WorkRules::ForSlot(DBWorkStateForNextBlock(height,slot),slot,VdfConsensus::config);
     auto schedule=WorkRules::Preview(state,slot,VdfConsensus::config);
     if (!schedule||schedule->producer!=vdfPublicKey) return false;
+    UpdateWorkProductionPause(state,slot);
     WorkRules::Delta delta;delta.version=static_cast<uint8_t>(VdfConsensus::config.workElectionVersion);
     const auto records=ReadWorkSet(WorkRules::BeaconContextFor(state));
     const auto phase=WorkPhase(state,slot);
@@ -994,6 +1003,7 @@ void RunWorkControl() {
             DrainWorkEvents();
             ScheduleWorkTicketVerification();
             const auto slot=VdfConsensus::CurrentSlot();const auto state=ReadWorkState(slot);
+            UpdateWorkProductionPause(state,slot);
             const auto phase=WorkPhase(state,slot);const auto beacon=WorkRules::BeaconContextFor(state);
             const auto now=GetSteadyTime();
             if (secretContext&&(*secretContext!=beacon||phase>=VdfConsensus::config.revealEndSlot)) {
@@ -1067,6 +1077,7 @@ void RunWorkControl() {
     DrainWorkShutdown();
 }
 void InitializeWorkRuntime(const string& dataPath) {
+    chain::work_compute::GetControl().SetProducing(false);
     auto base=Utf8Path(dataPath)/"work-vdf"/U32ToHex(genesisRoot)/U32ToHex(vdfPublicKey)/to_string(VdfConsensus::config.workIterations);
 #ifdef _WIN32
     // Work paths contain full chain, identity and historical hashes. Use an
@@ -1099,6 +1110,7 @@ void InitializeWorkRuntime(const string& dataPath) {
     workControlThread=thread(RunWorkControl);
 }
 void StopWorkRuntime() {
+    chain::work_compute::GetControl().SetProducing(false);
     {lock_guard lock(workEventMutex);workEventAccepting=false;}
     {lock_guard lock(workQueueMutex);workTicketStopping=true;}
     WakeWorkControl();chain::work_compute::GetControl().Notify();
@@ -1141,7 +1153,12 @@ nlohmann::json GetWorkStats() {
         {"work_own_missing_groups",state.seedReady&&workOwnTicketEpoch==state.epoch+1?workOwnMissingGroups.load():0},
         {"work_own_ticket_ready",state.seedReady&&workOwnTicketEpoch==state.epoch+1&&workOwnTicketReady.load()},
         {"work_generation_ms",workComputeNs.load()/1e6},{"pending_proofs",pendingTickets},{"pending_beacons",pendingBeacons},{"pending_bytes",pendingBytes},
-        {"work_verify_threads",chain::compute::GetPool().ThreadCount()},{"work_event_threads",1},{"work_generation_paused",chain::work_compute::GetControl().ActiveProofs()!=0},{"work_priority_pending",priorityPending},{"work_ticket_skipped",workSkippedTickets.load()},
+        {"work_verify_threads",chain::compute::GetPool().ThreadCount()},{"work_event_threads",1},
+        {"work_pause_while_producing",workPauseWhileProducing},{"work_generation_paused",chain::work_compute::GetControl().Paused()},
+        {"work_generation_paused_for_block",chain::work_compute::GetControl().Producing()},
+        {"work_generation_paused_for_proof",chain::work_compute::GetControl().ActiveProofs()!=0},
+        {"work_generation_pause_ms",chain::work_compute::GetControl().PausedNs()/1e6},
+        {"work_priority_pending",priorityPending},{"work_ticket_skipped",workSkippedTickets.load()},
         {"work_collection_capacity",workQueueTicketLimit},{"work_collection_byte_limit",workQueueTicketByteLimit},
         {"work_selection_size",chain::work_queue::kSelectionSize},{"work_collection_closed",collectionClosed},
         {"work_ticket_parsing",parsingTickets},{"work_ticket_collected",workCollectedTickets.load()},

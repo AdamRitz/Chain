@@ -8,3 +8,4 @@ chain_cluster_node_settings:
   shared-compute: 1
   compute-threads: 2
   work-compute-percent: 100
+  work-pause-while-producing: 1

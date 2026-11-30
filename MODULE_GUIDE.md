@@ -1,5 +1,21 @@
 # Chain 模块与修改指南
 
+## 2026-11-30 当班暂停 Work 和发块时间调度
+
+`--work-pause-while-producing 1` / `node.work_pause_while_producing: true` 默认开启。`Network/WorkElection.h` 通过当前父块和时间槽推导下一块的出块者；轮到本机连续出块时，`Crypto/WorkComputeControl.h` 在已有检查点暂停后台 VDF 生成和聚合，交班后从同一计算位置继续。证明验证、承诺、揭露和选举事件继续处理。只有一位委员会成员时持续计算 Work，避免始终无人交班而永久暂停。停止节点会唤醒暂停中的计算。此设置独立于按概率跳过分组，不改变已保存的计算决定，不跳过当班期间的历史工作。
+
+`Network/BlockSendSchedule.h` 将当前发块时间映射为 `steady_clock` 时间点。主循环处理提交或分叉后仍保留到期任务；跨过原来的12毫秒区间后，按当前父块和出块资格处理，再安排下一次时间。交易达到6000笔仍可提前出块。等待使用交易条件变量和明确的下一次唤醒时间，替换每2毫秒轮询。`FreshVdfProposal` 在本地发布前检查父块、状态版本和当前出块者；其他节点已接管时丢弃旧任务。区块时间、交易上限、超时接管参数及共识验证保持原配置。
+
+新增统计 `vdf.work_generation_paused_for_block`、`work_generation_paused_for_proof`、`work_generation_pause_ms`、`send_deadlines`、`send_deadline_late_ms` 和 `stale_proposals`。其中迟到耗时统计到期后开始处理发块任务的延迟；暂停耗时在计算恢复或取消时累计。原来的 `work_generation_ms` 包含计算过程中经过的暂停时间。
+
+## 2026-11-30 委员会停止主动转发交易
+
+`--committee-tx-relay 0` / `node.committee_tx_relay: false` 使当届委员会停止主动发送交易正文和交易哈希。`Network/Client.h::CanRelayTransactions()` 在原有转发开关上增加委员会判断；`Network/Server.h` 在拼装已接受交易之前检查，`Network/TransactionRelay.h` 在实际安排转发前再次检查。交易接收、去重、验签、完成通知、正文保存、请求缺失交易和回复请求保持现有处理。新增 `tx_relay_build_ms` 和 `tx_relay_batches` 统计筛选、编码及入发送队列的时间和批次。
+
+`Network/Vdf.h::IsCurrentTxCommitteeMember()` 读取当前链推导出的名单，以已发布链头版本、哈希、当前时间槽和本机公钥缓存判断结果。命中时仅读取内存；更换链头、换届、重组及恢复后重新读取链状态。数据库读锁期间不等待验签任务。未指定新参数的程序沿用原转发行为；仓库 `config.yaml` 示例关闭委员会转发。
+
+`Test/TransactionIngress.py` 根据全部节点的公开身份和当前名单选普通节点，提前排除已确定的下一届成员。`SparseCluster.Stats()` 在现有完整采样时更新目标，发送线程每批读取内存列表；最多保留原来的发送线程数。普通节点连接图不连通、没有普通发送目标或名单采样过期时终止测试并执行原清理流程。断线重试使用原交易字节，首次发送时间保留。当前身份、Work 数据、创世及共识参数继续复用。
+
 ## 2026-11-30 本机 Work 计算比例
 
 `--work-compute-percent` 和 `node.work_compute_percent` 指定 0～100 的整数百分比，默认 100。`Crypto/WorkComputePolicy.h` 保存单组的比例和随机结果；`Network/WorkElection.h` 在创世指定的组边界作一次决定并先写入本地文件。当前长度为 16，整组计算或整组跳过，重启沿用原决定。有效的完整证明优先恢复，跳过后继续计算的组保留组内串行关系；具体前驱和参与概率见 [Work 说明](WORK_ELECTION_GUIDE.md#本机计算比例)。

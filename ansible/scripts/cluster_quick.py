@@ -191,6 +191,10 @@ def Parser():
     parser.add_argument('--cluster', default='rotation')
     parser.add_argument('--degree', type=int, default=8)
     parser.add_argument('--injectors', type=int, default=4)
+    parser.add_argument('--ingress-exclude-committee', action=argparse.BooleanOptionalAction, default=False,
+                        help='Send through ordinary nodes, changing targets when the committee changes')
+    parser.add_argument('--committee-tx-relay', type=int, choices=(0, 1),
+                        help='0 stops committee transaction gossip; requested transaction replies remain enabled')
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--port', type=int, help='New plan only: deploy 18089, test 28089')
     parser.add_argument('--release-id')
@@ -219,7 +223,7 @@ def Parser():
     parser.add_argument('--work-proof-version', type=int, choices=(1, 2), default=2,
                         help='New Work chain: 1 independent proofs, 2 aggregate proofs of work-group-size rounds')
     parser.add_argument('--work-election-version', type=int, choices=(1, 2), default=2,
-                        help='New Work chain: 1 single collection, 2 collect and verify at 5% then 15%')
+                        help='New Work chain: 1 single collection, 2 collect and verify at 5%% then 15%%')
     parser.add_argument('--consensus-timeout', type=float,
                         help='Wait for consensus; new Work chains derive the default from required history, within 1800..2400 seconds')
     parser.add_argument('--duration', type=float, default=300, help='Formal measurement seconds, excludes warmup and drain')
@@ -308,6 +312,8 @@ def Execute(args, invoke=subprocess.run):
         variables['chain_cluster_genesis'] = json.loads(args.genesis.read_text(encoding='utf-8'))
         variables['chain_cluster_arguments'] = ['--produce', '1', '--sync', '1', '--block-ms', '200',
                                                '--max-block-txs', '6000']
+        if args.committee_tx_relay is not None:
+            variables['chain_cluster_arguments'] += ['--committee-tx-relay', str(args.committee_tx_relay)]
     if args.action in ('prepare', 'test'):
         if args.action == 'test':
             VerifySender(package, args.sender.resolve(strict=True))
@@ -339,6 +345,10 @@ def Execute(args, invoke=subprocess.run):
                 producer_timeout_slots=args.producer_timeout_slots, epoch_blocks=args.epoch_blocks)
         Save(genesis_path, genesis)
         settings = json.loads(args.node_settings.read_text(encoding='utf-8')) if args.node_settings else {}
+        if args.committee_tx_relay is not None:
+            settings['committee-tx-relay'] = args.committee_tx_relay
+        if args.ingress_exclude_committee and len(plan['nodes']) <= 5:
+            raise ValueError('Ordinary ingress requires more than five nodes')
         from cluster_benchmark import ValidateSettings
         ValidateSettings(settings)
         samples = genesis['vdf']['work_groups']*genesis['vdf']['work_group_size'] if args.work_election else 0
@@ -359,6 +369,7 @@ def Execute(args, invoke=subprocess.run):
                          chain_cluster_bootstrap_producers=args.bootstrap_producers,
                          chain_cluster_query_workers=args.query_workers, chain_cluster_forks=args.forks,
                          chain_cluster_batch=args.batch, chain_cluster_node_settings=settings,
+                         chain_cluster_ingress_exclude_committee=args.ingress_exclude_committee,
                          chain_cluster_staged=args.staged,
                          chain_cluster_early_stop_enabled=args.early_stop_enabled,
                          chain_cluster_early_stop_ratio=args.early_stop_ratio,
@@ -369,6 +380,8 @@ def Execute(args, invoke=subprocess.run):
         Save(output / 'dataset.json', dataset)
         Save(output / 'test-plan.json', {
             'nodes': len(plan['nodes']), 'rates': rates, 'measurement_seconds_per_rate': args.duration,
+            'ingress_exclude_committee': args.ingress_exclude_committee,
+            'committee_tx_relay': settings.get('committee-tx-relay', 1),
             'warmup_seconds_per_rate': args.warmup, 'drain_seconds_per_rate': args.drain_seconds,
             'required_transactions': count, 'signed_dataset_bytes': count*176,
             'work_sample_count': samples,

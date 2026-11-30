@@ -2,7 +2,33 @@
 
 新入口使用一个已经通过完整测试的 Linux 构建包。控制机分发相同二进制和源码；目标节点不用安装 C++ 编译器。编译和 GDB 调试仍在构建机进行。生产数据库、节点身份、隔离测试数据库分别由部署记录管理。
 
-## 百节点按小时计费的准备顺序
+## 委员会停止转发交易
+
+2026-11-30 新增两个独立开关：`--committee-tx-relay 0` 让当届五人停止主动转发交易，`--ingress-exclude-committee` 让测试程序动态选择普通节点。普通节点继续通过现有交易正文与哈希消息传播交易。委员会继续接收和验证交易、出块、传播紧凑区块，并回答缺失交易请求。它们离开委员会后自动恢复主动转发。
+
+新程序在没有配置文件和新参数时，`committee-tx-relay` 默认 1，保留旧测试行为。`config.yaml` 示例设为 `committee_tx_relay: false`。新模式在准备或测试命令中加入：
+
+```bash
+--committee-tx-relay 0 --ingress-exclude-committee --duration 70
+```
+
+这两个选项可与已有 `--work-snapshot`、`--dataset`、`--node-settings`、`--staged` 一起使用。Work T=3000000、4组×16周期及已有准备数据保持原值。`prepare` 导出的 `variables.json` 已保存开关；之后用同一份 variables 运行 `cluster_benchmark.yml`。直接编辑已有 Ansible 变量时，将 `committee_relay.example.yml` 的键合并进去，保留原来其他节点参数。`deploy --committee-tx-relay 0` 也会把参数写入部署命令。
+
+测试控制器从已有统计采样读取当前名单，名单变化时更新四个发送目标；已确定下一届名单后提前避开它们。每个账户沿用自己的发送目标，目标退出列表或断线后改选普通节点。失败批次最多尝试三次，交易字节和哈希不变，保留第一次提交时间。`p50_ms`、`p95_ms` 和 `p99_ms` 从计划发送时间计算，`p99_after_send_ms` 从第一次实际发送计算。`transaction_ingress_counts` 记录各节点实际接收的发送数量，`retry_batches` 和 `retry_transactions` 记录重试。
+
+发送前按计划连接表检查：去掉当前委员会后，普通节点仍须连通。连接图断开时终止测试并提示增加 `--degree` 后重新生成计划；已有账本、身份和 Work 数据可继续使用。统计超过 `max(5秒,3×metrics_period)` 没有更新时停止发送，避免持续使用旧名单。少于六节点的实验关闭 `--ingress-exclude-committee`。
+
+三组对照：A关闭普通节点选择并设置 `committee-tx-relay=1`；B启用普通节点选择，保持 `committee-tx-relay=1`；C保持B的发送方式，设置 `committee-tx-relay=0`。先在相同11000 TPS负载各测70秒，再用30秒提高负载寻找上限，最后在上限附近测70秒。每组从相同快照启动，保留线程、交易集、连接图和共识参数。
+
+节点新增 `tx_committee_member`、`tx_relay_enabled`、`committee_tx_relay`、`tx_relay_build_ms` 和 `tx_relay_batches`。测量结果中的 `resources[].transaction_relay` 保存转发耗时、正文和哈希发送数量、请求回复、缺失交易及紧凑块还原的增量。最终比较实际TPS、确认时间中位数、队列增长、重组、出块节点CPU与普通节点CPU。控制器的 `result.json.transaction_ingress.history` 保存每次改变目标时的名单和目标节点。
+
+## 当班暂停 Work 与发块时间
+
+默认 `--work-pause-while-producing 1`：轮到本机连续出块时暂停后台 Work 生成和聚合，交班后从暂停位置继续，按原顺序补齐历史。它与 `--work-compute-percent` 分开控制，暂停不会生成跳过分组的决定。委员会只有一位成员时继续计算 Work。使用 `--node-settings` 中的 `work-pause-while-producing: 0` 可以关闭，以对比计算和出块的资源占用。
+
+发块主循环按确定的单调时间唤醒。即使处理提交或分叉跨过了原来的12毫秒区间，已经到期的任务仍会处理；发布前重新检查当前父块和出块资格。满6000笔仍可提前出块，200毫秒区块时间和超时接管规则保持原配置。新增 `vdf.send_deadline_late_ms`、`send_deadlines` 和 `stale_proposals`，以及 Work 暂停原因和累计暂停耗时；测量窗口内的增量包含在 `resources[].work`。
+
+## 百节点编译和数据准备
 
 4 核机器的 100 节点测试，在现有 `node-settings.json` 中设置 `io-threads=2`、`verify-threads=2`、`candidate-threads=2`、`block-verify-threads=2`、`query-threads=1`，通过 `--node-settings` 传入。其余区块、时钟和验证参数保持原配置。2026-11-26 的 30 秒、9000 TPS 测试使用该线程配置后重组为 0；确认时间 P95 为 1104 ms，仍需优化。直接运行节点的默认线程数与压测脚本的默认线程数不同，复测时应保留最终 argv。
 

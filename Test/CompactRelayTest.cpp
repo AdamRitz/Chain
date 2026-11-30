@@ -305,9 +305,10 @@ int main(int argc,char** argv) {
             auto waiting=compactBlocks.at(blockHash);
             auto received=ReserveCompactReceive(first,41,RepairResponse(blockHash,full,{0}));
             const auto records=compactReceiveRecords,bytes=compactReceiveBytes;
-            waiting->created=GetSteadyTime()-31000000000ULL;
-            waiting->lastRequest=GetSteadyTime();
-            PruneCompactBlocks();
+            const auto expiredAt=GetSteadyTime()+31000000000ULL;
+            waiting->created=expiredAt-31000000000ULL;
+            waiting->lastRequest=expiredAt;
+            PruneCompactBlocks(expiredAt);
             Require(!compactBlocks.count(blockHash)&&compactBytes==0,"received replies cannot extend fixed compact lifetime");
             received.reset();
             Require(compactReceiveRecords==records-1&&compactReceiveBytes<bytes,"expired compact reply still releases its reservation");

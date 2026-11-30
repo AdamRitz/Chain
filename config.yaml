@@ -8,8 +8,10 @@ node:
   shared_compute: true
   compute_threads: 2
   work_compute_percent: 100
+  work_pause_while_producing: true
   candidate_threads: 1
   query_threads: 1
   block_ms: 50
   sync: true
   produce: true
+  committee_tx_relay: false

@@ -20,6 +20,22 @@ Wallet Seeded(std::uint8_t value) {
     return wallet;
 }
 
+void CheckTxCommittee(const std::vector<election::PublicKey>& committee,const std::vector<Wallet>& wallets) {
+    const auto savedKey=vdfPublicKey;const bool savedReady=vdfIdentityReady;
+    const bool savedRelay=relayTransactions,savedCommittee=committeeTxRelay,savedProduce=produceBlocks;
+    auto savedCallback=isTxCommitteeMember;
+    vdfIdentityReady=true;relayTransactions=true;committeeTxRelay=false;produceBlocks=true;
+    isTxCommitteeMember=IsCurrentTxCommitteeMember;
+    for(const auto& wallet:wallets){
+        vdfPublicKey=wallet.public_key;
+        const bool member=std::find(committee.begin(),committee.end(),vdfPublicKey)!=committee.end();
+        Require(IsCurrentTxCommitteeMember()==member,"Transaction relay cached the wrong Work committee");
+        Require(CanRelayTransactions()!=member,"Transaction relay did not follow the active Work committee");
+    }
+    vdfPublicKey=savedKey;vdfIdentityReady=savedReady;relayTransactions=savedRelay;
+    committeeTxRelay=savedCommittee;produceBlocks=savedProduce;isTxCommitteeMember=savedCallback;
+}
+
 void TestOwnTicketVerificationTiming() {
     struct Restore {
         legacy::Config config = legacy::config;
@@ -684,9 +700,27 @@ int main(int argc, char** argv) {
         legacy::currentTimeMs = [] { return std::uint64_t{100000} * legacy::config.slotMs; };
         InitDB(directory.string(), true); GenerateGenesisBlock();
         const auto genesis = DBReadCurrentBlock();
+        CheckTxCommittee(legacy::config.bootstrapProducers,wallets);
         Branch main(genesis, wallets, 0, 5);
         for (unsigned i = 0; i < 31; ++i) {
             const auto& entry = main.Add();
+            if (i==0) {
+                const auto savedClock=legacy::currentTimeMs;
+                const auto slot=entry.first.vdf->slot,version=ReadChainHead().version;
+                legacy::currentTimeMs=[slot]{return slot*legacy::config.slotMs;};
+                Require(FreshVdfProposal(entry.second,*entry.first.vdf,version),"Fresh own-turn proposal was discarded");
+                const auto state=ReadWorkState(slot);
+                const auto savedKey=vdfPublicKey;const bool savedReady=vdfIdentityReady;
+                vdfIdentityReady=true;vdfPublicKey=entry.first.vdf->producer;
+                UpdateWorkProductionPause(state,slot);
+                Require(chain::work_compute::GetControl().Producing(),"Current producer did not pause Work");
+                vdfPublicKey=wallets[6].public_key;UpdateWorkProductionPause(state,slot);
+                Require(!chain::work_compute::GetControl().Producing(),"Ordinary node incorrectly paused Work");
+                vdfPublicKey=savedKey;vdfIdentityReady=savedReady;
+                legacy::currentTimeMs=[slot]{return (slot+legacy::config.producerTimeoutSlots+1)*legacy::config.slotMs;};
+                Require(!FreshVdfProposal(entry.second,*entry.first.vdf,version),"Proposal survived another producer taking over");
+                legacy::currentTimeMs=savedClock;
+            }
             Require(DBCheckBlockUsers(entry.second), "Prepared Work block rejected");
             Require(DBCommitBlock(entry.first.hash, entry.second), "Work block commit failed");
             Require(SameState(CurrentState(), main.state), "Committed state differs from independent branch calculation");
@@ -702,6 +736,7 @@ int main(int argc, char** argv) {
         }
         const auto mainHead = DBReadCurrentBlock();
         const auto savedMain = CurrentState();
+        CheckTxCommittee(savedMain.committee,wallets);
         Require(savedMain.epoch == 3 && savedMain.committee == std::vector<election::PublicKey>{wallets[5].public_key},
                 "Historical Work did not elect a new producer");
         {
@@ -732,6 +767,7 @@ int main(int argc, char** argv) {
         Require(AdoptFork(alternate.blocks.back(), detached) == 1, "Valid Work fork was not adopted");
         Require(!detached.empty() && DBReadCurrentBlock() == alternate.blocks.back().first.hash &&
                 SameState(CurrentState(), alternate.state), "Adopted fork retained old committee state");
+        CheckTxCommittee(alternate.state.committee,wallets);
         ClearForkCache();
         const auto savedHead = DBReadCurrentBlock();
         const auto savedAlternate = CurrentState();
@@ -740,6 +776,7 @@ int main(int argc, char** argv) {
                 "Database reopening did not recover the selected committee and producer turn");
         Require(CurrentState().committee == std::vector<election::PublicKey>{wallets[6].public_key},
                 "Restart restored the wrong branch committee");
+        CheckTxCommittee(CurrentState().committee,wallets);
         db.reset(); ClearForkCache();
         TestWorkBlockValidationReuse(directory / "validation-reuse",wallets);
         TestPreparedTicketBroadcastTiming(directory / "broadcast", wallets);

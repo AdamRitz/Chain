@@ -2,6 +2,7 @@
 
 namespace VdfConsensus=chain::vdf_consensus;
 namespace VdfElection=chain::vdf_election;
+#include "BlockSendSchedule.h"
 
 struct VdfCandidateSet {
     VdfElection::Context context;
@@ -17,9 +18,34 @@ thread vdfComputeThread;
 atomic<size_t> vdfPendingProofs{0};
 atomic<uint64_t> vdfComputed{0},vdfSkippedProofs{0},vdfGeneratedNs{0};
 atomic<uint64_t> vdfOwnProofVersion{0},vdfPrepareAttempts{0},vdfDeclinedAttemptHits{0};
+atomic<uint64_t> vdfSendLateNs{0},vdfSendDeadlines{0},vdfStaleProposals{0};
 bool vdfIdentityReady=false;
 bool vdfBootstrapProduce=true;
 #include "WorkElection.h"
+struct TxCommitteeSnapshot {
+    ChainHead head;
+    uint64_t slot=0;
+    VdfElection::PublicKey identity{};
+    bool member=false;
+};
+atomic<shared_ptr<const TxCommitteeSnapshot>> txCommitteeSnapshot;
+bool IsCurrentTxCommitteeMember() {
+    if (!VdfConsensus::config.enabled||!vdfIdentityReady) return false;
+    auto head=ReadChainHead();const auto slot=VdfConsensus::CurrentSlot();
+    auto cached=txCommitteeSnapshot.load();
+    if (cached&&cached->head.version==head.version&&cached->head.hash==head.hash&&
+            cached->slot==slot&&cached->identity==vdfPublicKey) return cached->member;
+    // At most one state lookup per head/slot in the usual path; no per-tx DB read.
+    shared_lock lock(dbCommitMutex);head=ReadChainHead();
+    bool member=false;
+    if (VdfConsensus::config.workElection) member=WorkMember(ReadWorkStateLocked(slot),vdfPublicKey);
+    else {
+        const auto active=DBVdfActiveCandidates(DBReadBlockHeight()+1);
+        member=any_of(active.begin(),active.end(),[](const auto& candidate){return candidate.publicKey==vdfPublicKey;});
+    }
+    txCommitteeSnapshot.store(make_shared<const TxCommitteeSnapshot>(TxCommitteeSnapshot{head,slot,vdfPublicKey,member}));
+    return member;
+}
 struct VdfAttempt {
     array<uint8_t,32> parent{},identity{};
     uint64_t height=0,slot=0,proofVersion=0;
@@ -216,6 +242,7 @@ void LoadVdfIdentity(const string& dataPath,const string& configuredPath) {
     vdfIdentityReady=true;
 }
 void InitializeVdfRuntime(const string& dataPath,const string& identityPath) {
+    txCommitteeSnapshot.store(nullptr);isTxCommitteeMember=IsCurrentTxCommitteeMember;
     if (!VdfConsensus::config.enabled) return;
     { lock_guard lock(vdfAttemptMutex); vdfDeclinedAttempt.reset(); }
     if (produceBlocks) LoadVdfIdentity(dataPath,identityPath);
@@ -263,7 +290,11 @@ void StopVdfRuntime() {
 }
 nlohmann::json GetVdfStats() {
     if (!VdfConsensus::config.enabled) return {{"enabled",false}};
-    if (VdfConsensus::config.workElection) {auto result=GetWorkStats();result.update(GetVdfPeerStats());return result;}
+    if (VdfConsensus::config.workElection) {
+        auto result=GetWorkStats();result.update(GetVdfPeerStats());
+        result.update({{"send_deadline_late_ms",vdfSendLateNs.load()/1e6},{"send_deadlines",vdfSendDeadlines.load()},
+            {"stale_proposals",vdfStaleProposals.load()}});return result;
+    }
     shared_lock lock(dbCommitMutex);
     auto height=DBReadBlockHeight()+1,epoch=VdfConsensus::Epoch(height);
     auto producers=nlohmann::json::array(),candidates=nlohmann::json::array();
@@ -299,10 +330,41 @@ nlohmann::json GetVdfStats() {
         {"prepare_attempts",vdfPrepareAttempts.load()},{"declined_attempt_hits",vdfDeclinedAttemptHits.load()},
         {"extension_cache_hits",vdfExtensionCacheHits.load()},{"extension_loads",vdfExtensionLoads.load()},
         {"extension_read_bytes",vdfExtensionReadBytes.load()}};
+    result.update({{"send_deadline_late_ms",vdfSendLateNs.load()/1e6},{"send_deadlines",vdfSendDeadlines.load()},
+        {"stale_proposals",vdfStaleProposals.load()}});
     result.update(GetVdfPeerStats());
     return result;
 }
 
+bool FreshVdfProposal(const vector<uint8_t>& data,const VdfConsensus::Extension& generated,uint64_t version) {
+    if (data.size()<112) return false;
+    shared_lock lock(dbCommitMutex);
+    const auto head=ReadChainHead();
+    if (head.version!=version||ReadU64(data.data()+64)!=head.height+1||
+            !equal(head.hash.begin(),head.hash.end(),data.begin())) return false;
+    const auto slot=VdfConsensus::CurrentSlot();
+    if (generated.slot>slot) return false;
+    if (VdfConsensus::config.workElection) {
+        const auto state=ReadWorkStateLocked(slot);
+        const auto scheduled=WorkRules::Preview(state,slot,VdfConsensus::config);
+        return scheduled&&scheduled->producer==generated.producer&&generated.turn&&scheduled->turn==*generated.turn;
+    }
+    const auto height=head.height+1;
+    if (VdfConsensus::Epoch(height)<2||generated.producerProof) return true;
+    const auto active=DBVdfActiveCandidates(height);
+    if (active.empty()) return true;
+    if (!VdfConsensus::config.consecutiveBlocks) {
+        const auto scheduled=VdfConsensus::ScheduledProducer(slot,active);
+        return scheduled&&*scheduled==generated.producer;
+    }
+    const auto parent=DBVdfParentExtension();
+    const auto parentSlot=parent?parent->slot:VdfConsensus::StartSlot()-1;
+    const bool sameEpoch=height>2&&VdfConsensus::Epoch(height-1)==VdfConsensus::Epoch(height);
+    const auto turn=VdfConsensus::ScheduleTurn(slot,parentSlot,parent?parent->turn:nullopt,sameEpoch,VdfConsensus::config);
+    const auto producer=VdfConsensus::ScheduledTurnProducer(slot,parentSlot,parent?parent->turn:nullopt,
+        sameEpoch,active,VdfConsensus::config);
+    return producer&&*producer==generated.producer&&generated.turn&&turn==*generated.turn;
+}
 void RunVdfBlockLoop() {
     try {
         uint64_t lastProducedSlot=UINT64_MAX;
@@ -311,6 +373,7 @@ void RunVdfBlockLoop() {
         size_t attemptedReady=SIZE_MAX;
         optional<steady_clock::time_point> commitTime;
         const auto propagationMs=max(uint64_t(1),min(uint64_t(12),VdfConsensus::config.slotMs/4));
+        chain::BlockSendSchedule sendSchedule(VdfConsensus::config.slotMs,propagationMs);
         auto commitReady=[&] {
             if (!blockReady) {commitTime.reset();return;}
             bool rotating=false;
@@ -338,12 +401,14 @@ void RunVdfBlockLoop() {
             // and signing a new block for the continuous producer's turn.
             if (VdfConsensus::config.consecutiveBlocks) commitReady();
             auto slot=VdfConsensus::CurrentSlot();
-            auto phase=uint64_t(GetLogicalTimeUs()/1000)%VdfConsensus::config.slotMs;
+            const auto logicalMs=uint64_t(GetLogicalTimeUs()/1000);
+            const auto scheduledAt=steady_clock::now();
             size_t ready;
             { lock_guard lock(txpoolMutex); ready=readyPoolTx; }
             auto full=maxBlockTx;
-            const bool atDeadline=phase>=VdfConsensus::config.slotMs-propagationMs;
             const auto head=ReadChainHead();
+            sendSchedule.Observe(logicalMs,scheduledAt,head.version);
+            const bool atDeadline=sendSchedule.Due(scheduledAt);
             const auto stateVersion=head.version;
             const auto proofVersion=vdfOwnProofVersion.load();
             const bool earlyAttempt=full&&ready>=full&&
@@ -357,22 +422,41 @@ void RunVdfBlockLoop() {
                 if (!data.empty()&&(atDeadline||ReadU64(data.data()+72)>=full)) {
                     // Record the slot actually signed by GenerateBlock. A valid
                     // block may finish execution after that slot has ended.
-                    if (VdfConsensus::config.producerRotation) {
-                        optional<VdfConsensus::Extension> generated;
-                        if (!ReadVdfExtension(data,generated)||!generated) continue;
-                        slot=generated->slot;
-                    }
-                    lastProducedSlot=slot;
-                    if (ProcessBlock(data)) {
-                        localProposals++;
-                        AnnounceBlock(data);
+                    optional<VdfConsensus::Extension> generated;
+                    if (ReadVdfExtension(data,generated)&&generated&&
+                            FreshVdfProposal(data,*generated,head.version)&&!forkReady) {
+                        slot=generated->slot;lastProducedSlot=slot;
+                        if (atDeadline) {
+                            vdfSendDeadlines++;
+                            vdfSendLateNs+=duration_cast<nanoseconds>(scheduledAt-sendSchedule.Deadline()).count();
+                        }
+                        if (ProcessBlock(data)) {
+                            localProposals++;
+                            AnnounceBlock(data);
+                        }
+                    } else {
+                        vdfStaleProposals++;
                     }
                 }
             }
+            if (atDeadline) {
+                const auto nowMs=uint64_t(GetLogicalTimeUs()/1000);
+                sendSchedule.Advance(nowMs,steady_clock::now(),lastProducedSlot==nowMs/VdfConsensus::config.slotMs);
+            }
             commitReady();
             if (!nodeRunning&&!blockReady&&!forkReady) break;
+            const auto waitLogicalMs=uint64_t(GetLogicalTimeUs()/1000);
+            const auto slotBoundary=steady_clock::now()+milliseconds(
+                VdfConsensus::config.slotMs-waitLogicalMs%VdfConsensus::config.slotMs);
             unique_lock lock(txpoolMutex);
-            txpoolCondition.wait_for(lock,milliseconds(2));
+            const bool buffered=blockReady;
+            auto wake=min(sendSchedule.Deadline(),slotBoundary);
+            if (commitTime) wake=min(wake,*commitTime);
+            txpoolCondition.wait_until(lock,wake,[&] {
+                return !nodeRunning||forkReady||(blockReady&&!buffered)||
+                    (readyPoolTx>=maxBlockTx&&readyPoolTx!=ready)||
+                    vdfOwnProofVersion.load()!=proofVersion;
+            });
         }
     } catch (const exception& error) {
         spdlog::error("VDF block loop stopped: {}",error.what());

@@ -217,6 +217,7 @@ void TestMergedWork(boost::asio::io_context& io,const Wallet& wallet,const Walle
 int main(int argc,char** argv) {
     try {
         if (sodium_init()<0) return 1;
+        relayTransactions=true;
         {
             vector<uint8_t> block(112+176,0);block[112+112]=1;
             Require(blockWork.empty()&&blockWorkBytes==0,"block-work test starts without live tasks");
@@ -416,11 +417,11 @@ int main(int argc,char** argv) {
             Require(ReceiveTxInventory(alternate.peer,notice),"owner timeout test retains alternate source");
             auto owner=ReserveTxBodies(slow.peer,10,waiting);
             Require(owner->receipts.size()==1,"timeout test holds an actual body reservation");
-            uint64_t started;
-            {lock_guard lock(txInventoryMutex);started=GetSteadyTime()-txBodyOwnerWaitNs;
+            const auto started=GetSteadyTime();
+            {lock_guard lock(txInventoryMutex);
                 txReceiving.at(waitingKey).created=started;
                 auto& pending=txPending.at(waitingKey);pending.created=pending.started=started;}
-            TxInventoryMaintenance();
+            TxInventoryMaintenance(started+txBodyOwnerWaitNs);
             Require(txPending.count(waitingKey)&&txPending.at(waitingKey).attempts==2&&
                 txPending.at(waitingKey).lastSource==alternate.peer->key,"maintenance resumes at another source without erasing or resetting attempts");
             auto retried=ReadMessages(io,alternate);
@@ -433,12 +434,13 @@ int main(int argc,char** argv) {
                 txReceiving.at(waitingKey).retryReleased&&txPending.at(waitingKey).created==resumed&&
                 txPending.at(waitingKey).started==started&&txPending.at(waitingKey).attempts==2,
                 "duplicate and failed signature variant cannot renew deadlines or reset attempts");
+            const auto expiredAt=started+txBodyOwnerWaitNs+txRequestLifetimeNs;
             {lock_guard lock(txInventoryMutex);auto& pending=txPending.at(waitingKey);
-                pending.started=GetSteadyTime()-txBodyOwnerWaitNs-txRequestLifetimeNs;
-                pending.created=GetSteadyTime();}
-            TxInventoryMaintenance();
+                pending.started=expiredAt-txBodyOwnerWaitNs-txRequestLifetimeNs;
+                pending.created=expiredAt;}
+            TxInventoryMaintenance(expiredAt);
             Require(!txPending.count(waitingKey),"fixed total request lifetime expires even when a reply recently resumed requests");
-            owner.reset();TxInventoryMaintenance();
+            owner.reset();TxInventoryMaintenance(expiredAt);
             Require(!txReceiving.count(waitingKey),"completed expired owner releases its final receipt record");
             ClosePeer(slow.peer);ClosePeer(alternate.peer);
         }
@@ -453,6 +455,26 @@ int main(int argc,char** argv) {
         frames=ReadMessages(io,second);auto legacyFrames=ReadMessages(io,legacy);
         Require(frames.size()==1&&frames[0].first==53&&DecodeTxInventory(frames[0].second,parsed)&&parsed==vector<TxInventoryKey>{nextKey},"upgraded peer receives hash when full-body push disabled");
         Require(!TxPeerKnowsTransaction(second.peer,nextKey.hash),"outgoing hash notice does not imply possession for compact prefill");
+        {
+            auto callback=isTxCommitteeMember;
+            committeeTxRelay=false;isTxCommitteeMember=[]{return true;};
+            Require(!CanRelayTransactions(),"committee does not initiate transaction gossip");
+            auto batches=txRelayBatches.load();
+            RelayAcceptedTransactions(first.peer,next);
+            io.restart();io.poll();
+            Require(txRelayBatches==batches&&second.peer->messageQueue.Empty()&&legacy.peer->messageQueue.Empty(),
+                "committee skips relay selection and packet construction");
+            Require(ServeTxRequests(third.peer,EncodeTxInventory(vector<TxInventoryKey>{nextKey})),
+                "committee still answers requested transaction bodies");
+            auto requested=ReadMessages(io,third);
+            Require(requested.size()==1&&requested[0].first==10&&requested[0].second==vector<uint8_t>(next.begin(),next.end()),
+                "requested body is complete while committee gossip is disabled");
+            isTxCommitteeMember=[]{return false;};
+            Require(CanRelayTransactions(),"ordinary node keeps transaction gossip enabled");
+            isTxCommitteeMember=[]{return true;};committeeTxRelay=true;
+            Require(CanRelayTransactions(),"comparison switch restores committee transaction gossip");
+            isTxCommitteeMember=callback;
+        }
         Require(legacyFrames.size()==1&&legacyFrames[0].first==10&&legacyFrames[0].second==vector<uint8_t>(next.begin(),next.end()),"legacy peer still receives complete body");
         RelayAcceptedTransactions(first.peer,next);
         Require(ReadMessages(io,second,0).empty()&&ReadMessages(io,legacy,0).empty(),"known-body and notification caches suppress redundant broadcasts");
@@ -538,7 +560,9 @@ int main(int argc,char** argv) {
             Require(txReceivingBytes==0,"successful validation and failed worker release all body bytes");
             admission.peer->socket.close();
         }
+        committeeTxRelay=false;isTxCommitteeMember=[]{return true;};
         TestMergedWork(io,wallet,receiver,evmWallet);
+        isTxCommitteeMember=nullptr;committeeTxRelay=true;
         for (auto peer:{first.peer,second.peer,third.peer,legacy.peer}) {peer->closePosted=true;peer->socket.close();}
         peerPool.clear();db.reset();
         cout<<"Transaction inventory codec, retries, malformed signatures, EVM bodies, legacy relay, cache and request limits passed\n";

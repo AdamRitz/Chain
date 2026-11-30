@@ -330,6 +330,7 @@ class BenchmarkTests(unittest.TestCase):
                 FakeLoad.current = self
                 self.started = 0
                 self.sent, self.wire_transactions = 4, 4
+                self.ingress_transactions, self.retry_batches, self.retry_transactions = {}, 0, 0
                 self.samples, self.late_ms = [], []
                 self.parallel_ingress, self.error = False, None
                 self.stop = threading.Event()
@@ -559,7 +560,7 @@ class EntryPointTests(unittest.TestCase):
                          'cluster_plan.py', 'cluster_quick.py', 'vdf_build.py', 'vdf_instance.py', 'stage_release.py'):
                 shutil.copyfile(scripts / name, destination / name)
             (root / 'Test').mkdir()
-            for name in ('Cluster.py', 'ClusterWorker.py', 'Netem.py', 'NetworkTest.py', 'Experiments.py'):
+            for name in ('Cluster.py', 'ClusterWorker.py', 'Netem.py', 'NetworkTest.py', 'Experiments.py', 'TransactionIngress.py'):
                 shutil.copyfile(test_source / name, root / 'Test' / name)
             before = {path.relative_to(root).as_posix(): build.Hash(path)
                       for path in root.rglob('*') if path.is_file()}

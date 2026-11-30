@@ -19,6 +19,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'Test'))
 import Cluster as ExistingCluster
 import Experiments as Experiments
+from TransactionIngress import OrdinaryIngress
 from cluster_plan import MakePlan
 
 
@@ -162,6 +163,8 @@ def Validate(context):
         raise ValueError('Invalid bootstrap_producers')
     if type(context.get('early_stop_enabled', True)) is not bool:
         raise ValueError('Invalid early_stop_enabled')
+    if type(context.get('ingress_exclude_committee', False)) is not bool:
+        raise ValueError('Invalid ingress_exclude_committee')
     for key, default, lower, upper in (('early_stop_ratio', .7, .01, .99),
             ('early_stop_start_seconds', 30, 0, 600), ('early_stop_window_seconds', 15, .1, 600),
             ('max_backlog_growth', 10, 0, 10000000)):
@@ -186,6 +189,8 @@ def Validate(context):
     if context.get('node_ids') != [node['id'] for node in plan['nodes']]:
         raise ValueError('Inventory host order/identities must match the generated plan')
     genesis = json.loads(Path(context['genesis']).read_text(encoding='utf-8'))
+    if context.get('ingress_exclude_committee') and (len(plan['nodes']) <= 5 or not genesis.get('vdf', {}).get('enabled', False)):
+        raise ValueError('Ordinary ingress requires more than five nodes and VDF consensus')
     if len(genesis.get('accounts', [])) != context['wallets'] or type(genesis.get('base_fee')) is not int:
         raise ValueError('Use a sender --prepare genesis with the declared wallet count')
     if genesis.get('vdf', {}).get('work_election'):
@@ -372,6 +377,7 @@ class SparseCluster(ExistingCluster.Cluster):
         self.query_sweeps = []
         self.metrics_period = context['metrics_period']
         self.cached_stats, self.last_stats = None, 0
+        self.ordinary_ingress = None
 
     def All(self, function, indices=None):
         started = time.monotonic()
@@ -384,6 +390,8 @@ class SparseCluster(ExistingCluster.Cluster):
         if self.cached_stats is None or time.monotonic() - self.last_stats >= self.metrics_period:
             self.cached_stats = super().Stats()
             self.last_stats = time.monotonic()
+            if self.ordinary_ingress:
+                self.ordinary_ingress.Update(self.cached_stats)
             return self.cached_stats
         # Full counters are several KB per node. Poll only the 80-byte published
         # head between counter collections; common-prefix and sample checks stay exact.
@@ -541,12 +549,18 @@ def Run(context):
     output.mkdir(parents=True, exist_ok=False)
     Save(output / 'context.json', context)
     cluster = SparseCluster(context, plan, genesis)
+    cluster.ordinary_ingress = None
     original = Experiments.Load
     indices = [index for index, node in enumerate(plan['nodes']) if node['id'] in plan['injectors']]
 
     class InjectorLoad(original):
         def __init__(self, full_cluster, *arguments, **kwargs):
-            view = SimpleNamespace(nodes=[full_cluster.nodes[index] for index in indices], offline=set())
+            if full_cluster.ordinary_ingress:
+                view = SimpleNamespace(nodes=full_cluster.nodes, offline=full_cluster.offline,
+                    select_ingress=full_cluster.ordinary_ingress.Targets,
+                    failed_ingress=full_cluster.ordinary_ingress.Failed, ingress_workers=len(indices))
+            else:
+                view = SimpleNamespace(nodes=[full_cluster.nodes[index] for index in indices], offline=set())
             super().__init__(view, *arguments, **kwargs)
 
     Experiments.Load = InjectorLoad
@@ -554,6 +568,11 @@ def Run(context):
     phase = 'start'
     try:
         cluster.Start()
+        if context.get('ingress_exclude_committee'):
+            cluster.ordinary_ingress = OrdinaryIngress(plan['nodes'], plan['injectors'],
+                max_age=max(5, 3*context['metrics_period']))
+            cluster.cached_stats = None
+            cluster.Stats()
         phase = 'benchmark'
         parameters = {key: context[key] for key in ('warmup', 'duration', 'drain_seconds', 'poll_seconds', 'sample_hz', 'batch', 'wallets')}
         parameters.update(ingress='shard', deadline_ms=1000, max_backlog_growth=context.get('max_backlog_growth', 10),
@@ -595,6 +614,8 @@ def Run(context):
                                       for frame in traceback.extract_tb(error.__traceback__)])
     finally:
         Experiments.Load = original
+        if cluster.ordinary_ingress:
+            result['transaction_ingress'] = cluster.ordinary_ingress.Describe()
         cluster.Close()
         sweeps = [row['seconds'] for row in cluster.query_sweeps]
         result['query_sweep_seconds'] = {'count': len(sweeps), 'p50': Experiments.Percentile(sweeps, .5),

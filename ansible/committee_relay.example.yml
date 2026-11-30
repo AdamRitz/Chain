@@ -1,0 +1,12 @@
+# C: ordinary nodes submit and propagate transactions; the committee receives them.
+# B: change committee-tx-relay to 1. A: also set ingress_exclude_committee to false.
+chain_cluster_ingress_exclude_committee: true
+chain_cluster_node_settings:
+  committee-tx-relay: 0
+  io-threads: 2
+  candidate-threads: 1
+  query-threads: 1
+  shared-compute: 1
+  compute-threads: 2
+  work-compute-percent: 100
+  work-pause-while-producing: 1

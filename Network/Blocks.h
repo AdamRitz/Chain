@@ -191,13 +191,13 @@ vector<uint8_t> CompactRepairRequest(const array<uint8_t,32>& hash,const Compact
     }
     return GenerateMessage(40,request);
 }
-void PruneCompactBlocks() {
+void PruneCompactBlocks(uint64_t now=0) {
     vector<shared_ptr<Peer>> connected;
     { lock_guard lock(peerMutex); for (const auto& [key,peer]:peerPool) if (peer->port&&!peer->closePosted.load()) connected.push_back(peer); }
     vector<pair<shared_ptr<Peer>,vector<uint8_t>>> requests;
     {
         lock_guard lock(relayMutex);
-        const auto now=GetSteadyTime();
+        if (!now) now=GetSteadyTime();
         for (auto it=compactBlocks.begin();it!=compactBlocks.end();) {
             auto& block=*it->second;
             if (now>=block.created&&now-block.created>30000000000ULL) {

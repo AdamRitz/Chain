@@ -202,6 +202,7 @@ class Case:
                        'clock-sync': 0, 'run-seconds': 900, 'experiment-index': 1,
                        'metrics': directory / f'final-{generation}.json'}
             command = [str(self.binary / ExeName('boost'))]
+            options.update(getattr(self, 'node_options', {}))
             for key, value in options.items():
                 command.extend(['--' + key, str(value)])
             log = (directory / f'node-{generation}.log').open('w', encoding='utf-8')

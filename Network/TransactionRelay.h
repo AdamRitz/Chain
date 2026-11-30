@@ -23,6 +23,7 @@ atomic<uint64_t> txInventoryRequestQueueRejected{0},txInventoryReplyRefundBytes{
 atomic<uint64_t> txInventoryBodySent{0},txInventoryHashSent{0},txInventoryKnownSkipped{0};
 atomic<uint64_t> txBodyWaitSkips{0},txBodyWaitDuplicates{0},txBodyWaitTimeouts{0},txBodyWaitReleased{0},txBodyWaitCapacity{0};
 atomic<uint64_t> txBodyActiveWaitSkips{0};
+atomic<uint64_t> txRelayBuildNs{0},txRelayBatches{0};
 
 struct TxInventoryKey {
     uint8_t kind=0; // 0: native; 1: EVM, whose hash binds the complete input.
@@ -384,8 +385,9 @@ bool ReceiveTxInventory(const shared_ptr<Peer>& peer,span<const uint8_t> data) {
     }
     SendTxRequestBatches(requests);return true;
 }
-void TxInventoryMaintenance() {
-    auto now=GetSteadyTime();TxRequestBatches requests;
+void TxInventoryMaintenance(uint64_t now=0) {
+    if (!now) now=GetSteadyTime();
+    TxRequestBatches requests;
     {
         lock_guard lock(txInventoryMutex);
         for (auto it=txPeerKnown.begin();it!=txPeerKnown.end();) {
@@ -482,6 +484,13 @@ void RelayAcceptedTransactions(const shared_ptr<Peer>& source,span<const uint8_t
         lock_guard lock(txInventoryMutex);auto now=GetSteadyTime();
         for (size_t i=0;i<keys.size();++i) TxRememberBodyLocked(source,keys[i],bodies[i],now);
     }
+    // Recheck after verification: a different committee may now be active.
+    // Requested transaction replies use their existing independent paths.
+    if (!CanRelayTransactions()) return;
+    struct RelayTime {
+        uint64_t start=GetSteadyTime();
+        ~RelayTime() { txRelayBuildNs+=GetSteadyTime()-start;txRelayBatches++; }
+    } relayTime;
     array<uint8_t,32> selection{};crypto_generichash(selection.data(),32,data.data(),data.size(),nullptr,0);
     auto peers=SelectBroadcastPeers(source?PeerId(source):0,selection,txRelayPeers,true);
     // Rank peers once, then spend each transaction's push count only on peers

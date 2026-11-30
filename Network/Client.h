@@ -57,6 +57,8 @@ set<pair<string,uint16_t>> seedAttempts;
 set<pair<string,uint16_t>> addressAttempts; // protected by peerMutex, like peerPool
 set<pair<string,uint16_t>> blockAddressAttempts;
 bool relayTransactions=false;
+bool committeeTxRelay=true;
+bool (*isTxCommitteeMember)()=nullptr;
 atomic<uint64_t> networkSentBytes{0},localProposals{0};
 atomic<uint64_t> txPostProcessNs{0},txPostProcessTasks{0};
 array<atomic<uint64_t>,3> prioritySentMessages{},prioritySentBytes{};
@@ -68,6 +70,11 @@ string listenAddress="127.0.0.1",listenAddressV6;
 bool peerProtocolV2=false;
 int blockInterval=50;
 bool produceBlocks=true;
+
+bool CanRelayTransactions() {
+    return (!produceBlocks||relayTransactions)&&
+        (committeeTxRelay||!isTxCommitteeMember||!isTxCommitteeMember());
+}
 
 // ------------------------------------------------节点和发送队列------------------------------------------------
 struct PendingSend {
@@ -785,6 +792,9 @@ nlohmann::json GetNodeStats() {
         {"elapsed_seconds",elapsed},{"local_commit_tps",elapsed>0?committedTx.load()/elapsed:0},
         {"verify_worker_ms",verifyNs.load()/1e6},{"pool_worker_ms",poolNs.load()/1e6},
         {"tx_postprocess_ms",txPostProcessNs.load()/1e6},{"tx_postprocess_tasks",txPostProcessTasks.load()},
+        {"committee_tx_relay",committeeTxRelay},{"tx_committee_member",isTxCommitteeMember&&isTxCommitteeMember()},
+        {"tx_relay_enabled",CanRelayTransactions()},{"tx_relay_build_ms",txRelayBuildNs.load()/1e6},
+        {"tx_relay_batches",txRelayBatches.load()},
         {"signature_checks",signatureChecks.load()},{"signature_cache_hits",signatureCacheHits.load()},
         {"shared_compute",sharedComputeEnabled},{"compute_threads",chain::compute::GetPool().ThreadCount()},
         {"compute_active",chain::compute::GetPool().Active()},

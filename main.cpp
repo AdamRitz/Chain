@@ -51,6 +51,7 @@ int main(int argc,char* argv[]) {
             if (node["vdf_key"]) vdfKeyPath=node["vdf_key"].as<string>();
             if (node["vdf_bootstrap_produce"]) vdfBootstrapProduce=node["vdf_bootstrap_produce"].as<bool>();
             if (node["work_compute_percent"]) workComputePercent=unsigned(ParseNumber(node["work_compute_percent"].as<string>(),0,100));
+            if (node["work_pause_while_producing"]) workPauseWhileProducing=node["work_pause_while_producing"].as<bool>();
             if (node["io_threads"]) ioNum=node["io_threads"].as<int>();
             if (node["verify_threads"]) verifyNum=node["verify_threads"].as<int>();
             if (node["shared_compute"]) sharedComputeEnabled=node["shared_compute"].as<bool>();
@@ -68,6 +69,7 @@ int main(int argc,char* argv[]) {
             if (node["max_connections"]) maxConnections=ParseNumber(node["max_connections"].as<string>(),2,4096);
             if (node["peer_discovery"]) peerDiscovery=node["peer_discovery"].as<bool>();
             if (node["relay_transactions"]) relayTransactions=node["relay_transactions"].as<bool>();
+            if (node["committee_tx_relay"]) committeeTxRelay=node["committee_tx_relay"].as<bool>();
             if (node["block_relay_peers"]) blockRelayPeers=ParseNumber(node["block_relay_peers"].as<string>(),0,1024);
             if (node["tx_relay_peers"]) txRelayPeers=ParseNumber(node["tx_relay_peers"].as<string>(),0,1024);
             if (node["short_ids"]) shortIds=node["short_ids"].as<bool>();
@@ -99,6 +101,7 @@ int main(int argc,char* argv[]) {
             else if (name=="--vdf-key") vdfKeyPath=value;
             else if (name=="--vdf-bootstrap-produce") vdfBootstrapProduce=ParseNumber(value,0,1)!=0;
             else if (name=="--work-compute-percent") workComputePercent=unsigned(ParseNumber(value,0,100));
+            else if (name=="--work-pause-while-producing") workPauseWhileProducing=ParseNumber(value,0,1)!=0;
             else if (name=="--network-info") nodeNetworkInfoPath=value;
             else if (name=="--stop-file") stopFile=value;
             else if (name=="--bind") listenAddress=value;
@@ -133,6 +136,7 @@ int main(int argc,char* argv[]) {
             else if (name=="--max-peers") maxPeers=ParseNumber(value,1,1024);
             else if (name=="--max-connections") maxConnections=ParseNumber(value,2,4096);
             else if (name=="--relay-transactions") relayTransactions=ParseNumber(value,0,1)!=0;
+            else if (name=="--committee-tx-relay") committeeTxRelay=ParseNumber(value,0,1)!=0;
             else if (name=="--peer-discovery") peerDiscovery=ParseNumber(value,0,1)!=0;
             else if (name=="--block-relay-peers") blockRelayPeers=ParseNumber(value,0,1024);
             else if (name=="--tx-relay-peers") txRelayPeers=ParseNumber(value,0,1024);

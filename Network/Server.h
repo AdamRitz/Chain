@@ -259,7 +259,7 @@ awaitable<void> ProcessMessage(shared_ptr<Peer> peer,uint8_t type,vector<uint8_t
                     TxPostProcessTime postTime;
                     RecordVerifiedNativeTransactions(peer,*bytes,*results);
                     CompleteTxWorks(txBatch->owners,*results,peer);
-                    if(!produceBlocks||relayTransactions){
+                    if(CanRelayTransactions()){
                         vector<uint8_t> accepted;
                         for(size_t i=0;i<results->size();++i)if((*results)[i]==TxAccepted)
                             accepted.insert(accepted.end(),bytes->begin()+i*176,bytes->begin()+(i+1)*176);
@@ -291,7 +291,7 @@ awaitable<void> ProcessMessage(shared_ptr<Peer> peer,uint8_t type,vector<uint8_t
             if(asyncBatch){asyncBatch->Next();return;}
             if (type==1||type==10||type==44) {
                 vector<uint8_t> results;
-                const bool relay=!produceBlocks||relayTransactions;
+                const bool relay=CanRelayTransactions();
                 auto added=ProcessTxPackage(data,&results,fingerprints);
                 TxPostProcessTime postTime;
                 RecordVerifiedNativeTransactions(peer,data,results);
@@ -309,7 +309,7 @@ awaitable<void> ProcessMessage(shared_ptr<Peer> peer,uint8_t type,vector<uint8_t
                     TxPostProcessTime postTime;
                     RecordVerifiedEvmTransaction(peer,data);
                     CompleteTxWork(txBatch->owners[0],TxAccepted);
-                    if (!produceBlocks||relayTransactions) RelayAcceptedTransactions(peer,data,true,false);
+                    if (CanRelayTransactions()) RelayAcceptedTransactions(peer,data,true,false);
                 } else CompleteTxWork(txBatch->owners[0],ObserveKnownEvmTransaction(peer,data)?TxKnown:TxInvalid);
             } else if (type==18) {
                 size_t offset=0,index=0;
@@ -321,7 +321,7 @@ awaitable<void> ProcessMessage(shared_ptr<Peer> peer,uint8_t type,vector<uint8_t
                         TxPostProcessTime postTime;
                         RecordVerifiedEvmTransaction(peer,tx);
                         CompleteTxWork(txBatch->owners[index],TxAccepted);
-                        if (!produceBlocks||relayTransactions) RelayAcceptedTransactions(peer,tx,true,false);
+                        if (CanRelayTransactions()) RelayAcceptedTransactions(peer,tx,true,false);
                     } else CompleteTxWork(txBatch->owners[index],ObserveKnownEvmTransaction(peer,tx)?TxKnown:TxInvalid);
                     offset+=size;++index;
                 }
