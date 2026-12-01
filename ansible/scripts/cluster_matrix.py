@@ -17,7 +17,7 @@ COMMON = {'shared-compute': 1, 'compute-threads': 2, 'tx-postprocess-threads': 1
           'block-ms': 200, 'max-block-txs': 6000, 'clock-sync': 0}
 CONSENSUS = {'work_iterations': 3000000, 'work_groups': 4, 'work_group_size': 16,
              'work_proof_version': 2, 'work_election_version': 2, 'slot_ms': 200,
-             'consecutive_blocks': 32, 'epoch_blocks': 160, 'producer_timeout_slots': 8}
+             'consecutive_blocks': 32, 'epoch_blocks': 160, 'producer_timeout_slots': 2}
 NODE_KEYS = {'id', 'host', 'ansible_host', 'ansible_user', 'ansible_port', 'port', 'bind', 'query_host'}
 
 

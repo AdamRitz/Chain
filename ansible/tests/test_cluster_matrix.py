@@ -55,7 +55,12 @@ class MatrixTests(unittest.TestCase):
 
     def Snapshot(self):
         genesis = self.root / 'genesis.json'
-        quick.Save(genesis, {'vdf': matrix.CONSENSUS})
+        # Values from the retained 100-node genesis, independent of the
+        # comparison defaults so changing a default cannot hide incompatibility.
+        quick.Save(genesis, {'vdf': {
+            'work_iterations': 3000000, 'work_groups': 4, 'work_group_size': 16,
+            'work_proof_version': 2, 'work_election_version': 2, 'slot_ms': 200,
+            'consecutive_blocks': 32, 'epoch_blocks': 160, 'producer_timeout_slots': 2}})
         snapshot = self.root / 'snapshot.json'
         quick.Save(snapshot, {'height': 10401, 'genesis': str(genesis)})
         return snapshot
@@ -95,6 +100,16 @@ class MatrixTests(unittest.TestCase):
         quick.Save(snapshot, value)
         with self.assertRaises(ValueError):
             matrix.QuickArguments(args)
+
+    def test_retained_two_slot_timeout_is_required(self):
+        path = self.Snapshot()
+        matrix.CheckSnapshot(path)
+        genesis = self.root / 'genesis.json'
+        value = matrix.Read(genesis)
+        value['vdf']['producer_timeout_slots'] = 8
+        quick.Save(genesis, value)
+        with self.assertRaises(ValueError):
+            matrix.CheckSnapshot(path)
 
     def test_under_ten_thousand_or_short_or_backlogged_cannot_pass(self):
         args = self.Arguments('final')
