@@ -2,6 +2,7 @@
 from pathlib import Path
 import struct
 import sys
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -22,6 +23,7 @@ class CommitteeRefreshTests(unittest.TestCase):
         cluster.last_stats, cluster.metrics_period = 0.0, 100.0
         ingress = OrdinaryIngress(nodes, ['n1'], clock=lambda: now[0])
         cluster.ordinary_ingress = ingress
+        cluster.ingress_monitor = None
         def Stats():
             member = keys[1] if now[0] >= 5 else keys[0]
             return [{'height': 1024, 'vdf': {'enabled': True, 'public_key': key,
@@ -64,6 +66,68 @@ class CommitteeRefreshTests(unittest.TestCase):
         value, calls, _, _, _ = self.RunQuery(1024)
         self.assertEqual(value['height'], 1024)
         self.assertEqual(calls, 0)
+
+    def test_background_refresh_uses_separate_clients_and_survives_blocked_measurement(self):
+        updated, release = threading.Event(), threading.Event()
+        ingress = mock.Mock()
+        ingress.Update.side_effect = lambda rows: updated.set()
+        clients = [mock.Mock(), mock.Mock()]
+        for index, client in enumerate(clients):
+            client.Query.return_value = {'node': index}
+        with mock.patch.object(benchmark.ExistingCluster, 'NodeClient', side_effect=clients):
+            monitor = benchmark.CommitteeMonitor([{}, {}], ingress, 2, interval=.01)
+            measurement = threading.Thread(target=lambda: release.wait(2))
+            try:
+                monitor.Start()
+                updated.clear()
+                measurement.start()
+                self.assertTrue(updated.wait(1))
+                self.assertTrue(measurement.is_alive())
+                self.assertGreaterEqual(clients[0].Query.call_count, 2)
+                ingress.Update.assert_called_with([{'node': 0}, {'node': 1}])
+            finally:
+                release.set()
+                measurement.join()
+                monitor.Close()
+            self.assertFalse(monitor.thread.is_alive())
+            for client in clients:
+                client.Close.assert_called_once()
+
+    def test_failed_refresh_does_not_extend_expiry_and_new_members_are_excluded(self):
+        now = [0.0]
+        nodes = [{'id': f'n{i}', 'neighbors': [f'n{j}' for j in range(3) if i != j]} for i in range(3)]
+        keys = [f'{i+1:064x}' for i in range(3)]
+        ingress = OrdinaryIngress(nodes, ['n1'], clock=lambda: now[0])
+        clients = [mock.Mock() for _ in nodes]
+        def SetMembers(current, following):
+            for client, key in zip(clients, keys):
+                client.Query.return_value = {'vdf': {'enabled': True, 'public_key': key,
+                    'producers': [keys[current]], 'next_producers': [keys[following]],
+                    'election_frozen': True, 'epoch': 1}}
+        with mock.patch.object(benchmark.ExistingCluster, 'NodeClient', side_effect=clients):
+            monitor = benchmark.CommitteeMonitor(nodes, ingress, 3)
+            try:
+                SetMembers(0, 2)
+                monitor.Refresh()
+                self.assertEqual(ingress.Targets(), (1,))
+                SetMembers(1, 2)
+                monitor.Refresh()
+                self.assertEqual(ingress.Targets(), (0,))
+                clients[0].Query.side_effect = OSError('unreachable')
+                now[0] = 6
+                with self.assertRaises(OSError):
+                    monitor.Refresh()
+                with self.assertRaisesRegex(RuntimeError, 'Committee statistics are too old'):
+                    ingress.Targets()
+            finally:
+                monitor.Close()
+
+    def test_measurement_stats_do_not_overwrite_background_membership(self):
+        cluster = benchmark.SparseCluster.__new__(benchmark.SparseCluster)
+        cluster.ordinary_ingress, cluster.ingress_monitor = mock.Mock(), mock.Mock()
+        with mock.patch.object(benchmark.ExistingCluster.Cluster, 'Stats', return_value=[{'old': True}]):
+            self.assertEqual(cluster.RefreshStats(), [{'old': True}])
+        cluster.ordinary_ingress.Update.assert_not_called()
 
 
 if __name__ == '__main__':

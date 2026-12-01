@@ -11,6 +11,7 @@ import socket
 import subprocess
 import struct
 import sys
+import threading
 import time
 import traceback
 from types import SimpleNamespace
@@ -385,6 +386,55 @@ class Workers:
         return result
 
 
+class CommitteeMonitor:
+    """Refresh ingress membership independently of measurement RPCs."""
+    def __init__(self, nodes, ingress, workers, interval=1.0):
+        self.ingress, self.interval = ingress, interval
+        self.clients = [ExistingCluster.NodeClient(node) for node in nodes]
+        self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=min(workers, len(nodes)))
+        self.stop = threading.Event()
+        self.thread = None
+        self.updates, self.errors, self.last_error, self.max_refresh_seconds = 0, 0, '', 0.0
+
+    def Refresh(self):
+        started = time.monotonic()
+        futures = [self.pool.submit(client.Query, 13) for client in self.clients]
+        # Finish all queries before the next sweep, including a failed sweep.
+        concurrent.futures.wait(futures)
+        try:
+            rows = [future.result() for future in futures]
+            self.ingress.Update(rows)
+            self.updates += 1
+        finally:
+            self.max_refresh_seconds = max(self.max_refresh_seconds, time.monotonic() - started)
+
+    def Run(self):
+        while not self.stop.wait(self.interval):
+            try:
+                self.Refresh()
+            except Exception as error:
+                self.errors += 1
+                self.last_error = str(error)
+
+    def Start(self):
+        self.Refresh()
+        self.thread = threading.Thread(target=self.Run, name='committee-monitor', daemon=True)
+        self.thread.start()
+
+    def Close(self):
+        self.stop.set()
+        if self.thread:
+            self.thread.join()
+        self.pool.shutdown(wait=True)
+        for client in self.clients:
+            client.Close()
+
+    def Describe(self):
+        return {'updates': self.updates, 'errors': self.errors, 'last_error': self.last_error,
+                'max_refresh_seconds': self.max_refresh_seconds, 'interval_seconds': self.interval,
+                'separate_connections': True}
+
+
 class SparseCluster(ExistingCluster.Cluster):
     def __init__(self, context, plan, genesis):
         nodes = [{'id': node['id'], 'host': node['query_host'], 'port': node['port']} for node in plan['nodes']]
@@ -399,6 +449,7 @@ class SparseCluster(ExistingCluster.Cluster):
         self.metrics_period = context['metrics_period']
         self.cached_stats, self.last_stats = None, 0
         self.ordinary_ingress = None
+        self.ingress_monitor = None
 
     def All(self, function, indices=None):
         started = time.monotonic()
@@ -410,7 +461,7 @@ class SparseCluster(ExistingCluster.Cluster):
     def RefreshStats(self):
         self.cached_stats = super().Stats()
         self.last_stats = time.monotonic()
-        if self.ordinary_ingress:
+        if self.ordinary_ingress and not self.ingress_monitor:
             self.ordinary_ingress.Update(self.cached_stats)
         return self.cached_stats
 
@@ -432,7 +483,7 @@ class SparseCluster(ExistingCluster.Cluster):
         def RefreshCommittee():
             # Finding a common block can require several slow RPC sweeps during
             # a fork. Keep ingress selection current between those sweeps.
-            if self.ordinary_ingress and time.monotonic() - self.last_stats >= self.ordinary_ingress.max_age / 2:
+            if self.ordinary_ingress and not self.ingress_monitor and time.monotonic() - self.last_stats >= self.ordinary_ingress.max_age / 2:
                 self.RefreshStats()
         return super().Common(stats, before_probe=RefreshCommittee)
 
@@ -566,6 +617,8 @@ class SparseCluster(ExistingCluster.Cluster):
         self.WaitConnected('readiness.json')
 
     def Close(self):
+        if self.ingress_monitor:
+            self.ingress_monitor.Close()
         for client in self.clients:
             client.Close()
         self.pool.shutdown(wait=True)
@@ -606,8 +659,8 @@ def Run(context):
         if context.get('ingress_exclude_committee'):
             cluster.ordinary_ingress = OrdinaryIngress(plan['nodes'], plan['injectors'],
                 max_age=max(5, 3*context['metrics_period']))
-            cluster.cached_stats = None
-            cluster.Stats()
+            cluster.ingress_monitor = CommitteeMonitor(cluster.nodes, cluster.ordinary_ingress, cluster.query_workers)
+            cluster.ingress_monitor.Start()
         phase = 'benchmark'
         parameters = {key: context[key] for key in ('warmup', 'duration', 'drain_seconds', 'poll_seconds', 'sample_hz', 'batch', 'wallets')}
         parameters.update(ingress='shard', deadline_ms=1000, max_backlog_growth=context.get('max_backlog_growth', 10),
@@ -649,9 +702,10 @@ def Run(context):
                                       for frame in traceback.extract_tb(error.__traceback__)])
     finally:
         Experiments.Load = original
+        cluster.Close()
         if cluster.ordinary_ingress:
             result['transaction_ingress'] = cluster.ordinary_ingress.Describe()
-        cluster.Close()
+            result['committee_monitor'] = cluster.ingress_monitor.Describe()
         sweeps = [row['seconds'] for row in cluster.query_sweeps]
         result['query_sweep_seconds'] = {'count': len(sweeps), 'p50': Experiments.Percentile(sweeps, .5),
                                         'p95': Experiments.Percentile(sweeps, .95), 'max': max(sweeps, default=None)}
