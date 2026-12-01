@@ -1,5 +1,13 @@
 # Chain 模块与修改指南
 
+## 2026-12-01 交易和 Work 验证线程对比
+
+`--work-verify-threads 0` 继续共用计算池；设为 1 或 2 时，`Crypto/WorkProofVerifier.h` 使用独立的 Work 证明验证池。本节点票准备也进入该池。`VerificationCache` 在同一个池内提升区块所需证明的优先级，复用整票验证结果。后台 Work 生成、当班暂停、T=3000000 和创世共识参数保持原值。
+
+`Network/TxPostProcess.h` 提供一个独立线程。原生交易完成验证后，将登记、回执、拼包、转发交给该线程；转发每项最多处理 256 笔已有结果。原始数量和字节预留持续到任务结束，退出时排空队列后才释放连接和数据库。`--tx-postprocess-threads 0` 可使用原先的同步处理方式，默认 1。EVM 交易保持原有路径。
+
+`ansible/scripts/cluster_matrix.py` 准备 A/B/C × N0～N4 共 15 组参数，始终关闭委员会交易转发，发送器只向普通节点注入交易。新图规则 `nested-v1` 保留较低连接数的全部边。复用 Work 快照和签名交易；同一包分发一次，70 秒筛选后由指定命令运行 300 秒实验。实际线程配置、转发开关和正文发送数在发负载前检查。步骤见 [线程与连接测试](ansible/THREAD_NETWORK_TEST.md)。
+
 ## 2026-11-30 当班暂停 Work 和发块时间调度
 
 `--work-pause-while-producing 1` / `node.work_pause_while_producing: true` 默认开启。`Network/WorkElection.h` 通过当前父块和时间槽推导下一块的出块者；轮到本机连续出块时，`Crypto/WorkComputeControl.h` 在已有检查点暂停后台 VDF 生成和聚合，交班后从同一计算位置继续。证明验证、承诺、揭露和选举事件继续处理。只有一位委员会成员时持续计算 Work，避免始终无人交班而永久暂停。停止节点会唤醒暂停中的计算。此设置独立于按概率跳过分组，不改变已保存的计算决定，不跳过当班期间的历史工作。

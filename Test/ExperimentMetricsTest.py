@@ -44,6 +44,20 @@ def Samples(count):
 
 
 class ExperimentMetricsTest(unittest.TestCase):
+    def test_pool_statistics_use_deltas_and_shared_work_is_not_counted_twice(self):
+        tracker = NodeResources()
+        for seconds in (1, 3):
+            pool = {'threads': 2, 'transaction': {'tasks': seconds * 4, 'wait_ms': seconds * 8,
+                                                'run_ms': seconds * 10, 'pending': seconds}}
+            tracker.Add(seconds, Stats(seconds * 1_000_000, cpu=seconds,
+                compute_pool=pool, work_verify_pool=pool, work_verify_separate=False))
+        pools = tracker.Summary('one')['execution_pools']
+        self.assertEqual(pools['work_verify_pool'], {'shared_with': 'compute_pool'})
+        self.assertEqual(pools['compute_pool']['queues']['transaction']['tasks'], {'delta': 8, 'per_second': 4})
+        self.assertEqual(pools['compute_pool']['queues']['transaction']['run_ms']['per_second'], 10)
+        self.assertEqual(pools['compute_pool']['peak_pending']['transaction'], 3)
+        self.assertIsNone(pools['tx_postprocess_pool']['queues']['block']['run_ms']['delta'])
+
     def test_cached_statistics_use_node_time(self):
         tracker = NodeResources()
         first = Stats(10_000_000, cpu=10, reorgs=20, network=100)

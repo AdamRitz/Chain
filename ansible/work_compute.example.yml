@@ -7,5 +7,9 @@ chain_cluster_node_settings:
   query-threads: 1
   shared-compute: 1
   compute-threads: 2
+  # 0: share the compute pool (A); 1: one Work verifier (B); 2: two (C).
+  work-verify-threads: 1
+  tx-postprocess-threads: 1
+  committee-tx-relay: 0
   work-compute-percent: 100
   work-pause-while-producing: 1

@@ -938,7 +938,7 @@ void PrepareOwnWorkTicket(const shared_ptr<OwnWorkTicket>& own,const WorkElectio
         },true);
     };
     try {
-        chain::compute::GetPool().Post(chain::compute::Priority::Election,[context,anchors,complete] {
+        WorkElection::GetProofPool().Post(chain::compute::Priority::Election,[context,anchors,complete] {
             shared_ptr<const WorkElection::Ticket> result;optional<WorkRules::Announcement> announcement;
             try {
                 chain::work_compute::ProofActivity activity;
@@ -1153,7 +1153,12 @@ nlohmann::json GetWorkStats() {
         {"work_own_missing_groups",state.seedReady&&workOwnTicketEpoch==state.epoch+1?workOwnMissingGroups.load():0},
         {"work_own_ticket_ready",state.seedReady&&workOwnTicketEpoch==state.epoch+1&&workOwnTicketReady.load()},
         {"work_generation_ms",workComputeNs.load()/1e6},{"pending_proofs",pendingTickets},{"pending_beacons",pendingBeacons},{"pending_bytes",pendingBytes},
-        {"work_verify_threads",chain::compute::GetPool().ThreadCount()},{"work_event_threads",1},
+        {"work_verify_threads",WorkElection::GetProofPool().ThreadCount()},
+        {"work_verify_separate",WorkElection::SeparateProofPool()},
+        {"work_verify_active",WorkElection::GetProofPool().Active()},
+        {"work_verify_pending_blocks",WorkElection::GetProofPool().Pending(chain::compute::Priority::Block)},
+        {"work_verify_pending_election",WorkElection::GetProofPool().Pending(chain::compute::Priority::Election)},
+        {"work_event_threads",1},
         {"work_pause_while_producing",workPauseWhileProducing},{"work_generation_paused",chain::work_compute::GetControl().Paused()},
         {"work_generation_paused_for_block",chain::work_compute::GetControl().Producing()},
         {"work_generation_paused_for_proof",chain::work_compute::GetControl().ActiveProofs()!=0},

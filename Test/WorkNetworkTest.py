@@ -139,7 +139,8 @@ def Block(data):
 
 
 class WorkCase(Case):
-    def __init__(self, binary, work, timeout, deadline, proof_version=1):
+    def __init__(self, binary, work, timeout, deadline, proof_version=1, work_verify_threads=0):
+        self.work_verify_threads = work_verify_threads
         self.binary, self.work, self.timeout, self.deadline = binary, work, timeout, deadline
         self.config = {'enabled': True, 'producer_rotation': True, 'epoch_blocks': 30,
                        'consecutive_blocks': 6, 'producer_timeout_slots': 8,
@@ -205,6 +206,8 @@ class WorkCase(Case):
                        'max-block-txs': 64, 'max-peers': 16, 'relay-transactions': 1,
                        'clock-sync': 0, 'run-seconds': max(30, int(self.deadline - time.monotonic()) + 30),
                        'experiment-index': 1,
+                       'work-verify-threads': self.work_verify_threads, 'tx-postprocess-threads': 1,
+                       'committee-tx-relay': 0,
                        'stop-file': stop, 'metrics': metrics}
             command = [str(self.binary / ExeName('boost'))]
             for key, value in options.items():
@@ -450,7 +453,10 @@ def Exercise(case):
     for counter in ('work_inventory_sent', 'work_inventory_received', 'work_ticket_requests_sent', 'work_ticket_bodies_sent'):
         Require(sum(row[counter] for row in rows) > 0, 'Work inventory protocol exercised: ' + counter)
     Require(all(row['work_ticket_inventory'] == 1 for row in rows), 'Work inventory capability advertised')
-    Require(all(row['vdf']['work_verify_threads'] == 2 for row in rows), 'Two proof workers configured on each node')
+    Require(all(row['vdf']['work_verify_threads'] == (case.work_verify_threads or 2) and
+                row['vdf']['work_verify_separate'] == bool(case.work_verify_threads) and
+                row['tx_postprocess_threads'] == 1 and not row['committee_tx_relay'] for row in rows),
+            'Configured proof executor, transaction postprocessing and committee relay settings')
     Require(rows[2]['vdf']['work_computed'] == 0, 'Observer only verifies received Work tickets')
     case.report['snapshots']['before_stop'] = {str(i): row for i, row in enumerate(rows)}
     case.Check('observer verifies historical tickets and the joining node enters the committee')
@@ -487,6 +493,7 @@ def Main():
     parser.add_argument('--timeout', type=float, default=90)
     parser.add_argument('--budget', type=float, default=120)
     parser.add_argument('--proof-version', type=int, choices=(1, 2), default=1)
+    parser.add_argument('--work-verify-threads', type=int, choices=(0, 1, 2), default=0)
     args = parser.parse_args()
     if args.timeout <= 0 or args.budget <= 0:
         parser.error('--timeout and --budget must be positive')
@@ -494,7 +501,7 @@ def Main():
     Require((binary / ExeName('boost')).is_file(), 'Node binary missing')
     work.mkdir(parents=True, exist_ok=False)
     started = time.monotonic()
-    case = WorkCase(binary, work, args.timeout, started + args.budget, args.proof_version)
+    case = WorkCase(binary, work, args.timeout, started + args.budget, args.proof_version, args.work_verify_threads)
     try:
         Exercise(case)
         case.report['status'] = 'passed'

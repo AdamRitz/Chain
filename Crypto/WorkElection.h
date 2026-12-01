@@ -592,7 +592,7 @@ public:
         }
         // A scheduling allocation failure must not strand an already registered
         // duplicate or prevent the owner from starting mathematical verification.
-        if (promote) try {compute::GetPool().Promote(promote,compute::Priority::Block);} catch (...) {}
+        if (promote) try {GetProofPool().Promote(promote,compute::Priority::Block);} catch (...) {}
         if (done) { complete(valid); return; }
         if (entry && !owner) return;
         auto once = std::make_shared<std::atomic<bool>>(false);

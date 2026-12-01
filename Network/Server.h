@@ -76,7 +76,9 @@ struct VerifyReservation {
 };
 struct TxPostProcessTime {
     uint64_t started=GetSteadyTime();
-    ~TxPostProcessTime() { txPostProcessNs+=GetSteadyTime()-started;txPostProcessTasks++; }
+    bool enabled=true;
+    explicit TxPostProcessTime(bool measure=true):enabled(measure){}
+    ~TxPostProcessTime() { if(enabled){txPostProcessNs+=GetSteadyTime()-started;txPostProcessTasks++;} }
 };
 mutex asyncBlockMutex;
 condition_variable asyncBlockCondition;
@@ -90,8 +92,39 @@ void VerificationWorkerFailed(exception_ptr failure) {
     catch(...){spdlog::error("Verification worker failed");}
     nodeFailed=true;nodeRunning=false;if(nodeIO)nodeIO->stop();
 }
-// The candidate worker parses and applies results. Signature and Work jobs run
-// in the shared pool; all packet reservations live until the callback finishes.
+void PostNativeTransactions(const shared_ptr<Peer>& peer,shared_ptr<vector<uint8_t>> bytes,
+        shared_ptr<vector<uint8_t>> results,shared_ptr<TxWorkBatch> batch,
+        shared_ptr<VerifyReservation> reservation,shared_ptr<TxBodyReservation> bodies) {
+    chain::tx_postprocess::Post([peer,bytes,results,batch,reservation,bodies] {
+        try {
+            TxPostProcessTime elapsed;
+            RecordVerifiedNativeTransactions(peer,*bytes,*results);
+            CompleteTxWorks(batch->owners,*results,peer);
+            if(CanRelayTransactions()) {
+                // Queue bounded chunks of existing results. No wait to fill a
+                // batch and no accepted-body copying on the computation worker.
+                for(size_t begin=0;begin<results->size();begin+=256) {
+                    const auto count=min(size_t(256),results->size()-begin);
+                    chain::tx_postprocess::Post([peer,bytes,results,reservation,bodies,begin,count] {
+                        try {
+                            TxPostProcessTime elapsed{bool(chain::tx_postprocess::Executor())};
+                            if(!CanRelayTransactions()) return;
+                            vector<uint8_t> accepted;accepted.reserve(count*176);
+                            for(size_t i=begin;i<begin+count;++i)if((*results)[i]==TxAccepted)
+                                accepted.insert(accepted.end(),bytes->begin()+i*176,bytes->begin()+(i+1)*176);
+                            const auto added=accepted.size()/176;
+                            relayedTransactions+=added;skippedRelayTransactions+=count-added;
+                            if(added)RelayAcceptedTransactions(peer,accepted,false,false);
+                        }catch(...){VerificationWorkerFailed(current_exception());}
+                    },false);
+                }
+            }
+            WakeMainLoop();
+        }catch(...){VerificationWorkerFailed(current_exception());}
+    });
+}
+// The candidate worker parses and applies results. Signature and Work jobs use
+// their configured pools; packet reservations live until the callback finishes.
 struct AsyncBlockBatch : enable_shared_from_this<AsyncBlockBatch> {
     shared_ptr<Peer> peer;
     uint8_t type=0;
@@ -256,18 +289,7 @@ awaitable<void> ProcessMessage(shared_ptr<Peer> peer,uint8_t type,vector<uint8_t
             (bool,exception_ptr failure){
                 try{
                     if(failure){VerificationWorkerFailed(failure);return;}
-                    TxPostProcessTime postTime;
-                    RecordVerifiedNativeTransactions(peer,*bytes,*results);
-                    CompleteTxWorks(txBatch->owners,*results,peer);
-                    if(CanRelayTransactions()){
-                        vector<uint8_t> accepted;
-                        for(size_t i=0;i<results->size();++i)if((*results)[i]==TxAccepted)
-                            accepted.insert(accepted.end(),bytes->begin()+i*176,bytes->begin()+(i+1)*176);
-                        const auto added=accepted.size()/176;
-                        relayedTransactions+=added;skippedRelayTransactions+=results->size()-added;
-                        if(added)RelayAcceptedTransactions(peer,accepted,false,false);
-                    }
-                    WakeMainLoop();
+                    PostNativeTransactions(peer,bytes,results,txBatch,reservation,txBodies);
                 }catch(...){VerificationWorkerFailed(current_exception());}
             },chain::compute::Priority::Transaction);
         co_return;
@@ -291,19 +313,9 @@ awaitable<void> ProcessMessage(shared_ptr<Peer> peer,uint8_t type,vector<uint8_t
             if(asyncBatch){asyncBatch->Next();return;}
             if (type==1||type==10||type==44) {
                 vector<uint8_t> results;
-                const bool relay=CanRelayTransactions();
-                auto added=ProcessTxPackage(data,&results,fingerprints);
-                TxPostProcessTime postTime;
-                RecordVerifiedNativeTransactions(peer,data,results);
-                CompleteTxWorks(txBatch->owners,results,peer);
-                if (relay&&added) {
-                    vector<uint8_t> accepted; accepted.reserve(added*176);
-                    for (size_t i=0;i<results.size();i++) if (results[i]==TxAccepted)
-                        accepted.insert(accepted.end(),data.begin()+i*176,data.begin()+(i+1)*176);
-                    relayedTransactions+=added;
-                    RelayAcceptedTransactions(peer,accepted,false,false);
-                }
-                if (relay) skippedRelayTransactions+=data.size()/176-added;
+                ProcessTxPackage(data,&results,fingerprints);
+                PostNativeTransactions(peer,make_shared<vector<uint8_t>>(std::move(data)),
+                    make_shared<vector<uint8_t>>(std::move(results)),txBatch,reservation,txBodies);
             } else if (type==17) {
                 if (ProcessEvmTx(data,&fingerprints[0])) {
                     TxPostProcessTime postTime;

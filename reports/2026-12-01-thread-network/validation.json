@@ -1,0 +1,193 @@
+{
+  "date": "2026-12-01",
+  "base_commit": "7742729d66c44c08fff684b6a638eea727c38465",
+  "build": "Ubuntu Linux Release - complete build succeeded",
+  "related_regressions": {
+    "ChainCorrectness": {
+      "passed": true,
+      "seconds": 1.63323
+    },
+    "AccountCorrectness": {
+      "passed": true,
+      "seconds": 1.68701
+    },
+    "ForkStateCorrectness": {
+      "passed": true,
+      "seconds": 36.8159
+    },
+    "ThroughputCorrectness": {
+      "passed": true,
+      "seconds": 0.122841
+    },
+    "FlowCorrectness": {
+      "passed": true,
+      "seconds": 1.25225
+    },
+    "TransactionRelayCorrectness": {
+      "passed": true,
+      "seconds": 0.56374
+    },
+    "RelayTransportCorrectness": {
+      "passed": true,
+      "seconds": 0.0552851
+    },
+    "WorkElectionCorrectness": {
+      "passed": true,
+      "seconds": 23.0343
+    },
+    "WorkComputeControlCorrectness": {
+      "passed": true,
+      "seconds": 0.102485
+    },
+    "AsyncBlockCorrectness": {
+      "passed": true,
+      "seconds": 1.97094
+    },
+    "WorkRulesCorrectness": {
+      "passed": true,
+      "seconds": 1.30813
+    },
+    "RelayOptimizationNetwork": {
+      "passed": true,
+      "rerun": "Updated packet-boundary assertion; verified all 800 transactions in order, fragmented block replies, inventory repair and backup reconnection."
+    },
+    "ChainNetwork": {
+      "passed": true,
+      "seconds": 7.09764
+    },
+    "AccountNetwork": {
+      "passed": true,
+      "seconds": 2.26042
+    },
+    "ForkNetwork": {
+      "passed": true,
+      "seconds": 2.61472
+    },
+    "EvmNetwork": {
+      "passed": true,
+      "seconds": 4.18419
+    },
+    "ExperimentNetwork": {
+      "passed": true,
+      "seconds": 9.70594
+    },
+    "AdmissionNetwork": {
+      "passed": true,
+      "seconds": 10.7867
+    },
+    "ComputePoolCorrectness": {
+      "passed": true,
+      "seconds": 0.0198711
+    },
+    "WorkerDispatchOne": {
+      "passed": true,
+      "seconds": 0.0324403
+    },
+    "WorkerDispatchTwo": {
+      "passed": true,
+      "seconds": 0.0183466
+    },
+    "WorkGroupNetwork": {
+      "passed": true,
+      "seconds": 296.001
+    },
+    "WorkGroupSeparate1": {
+      "passed": true,
+      "seconds": 296.008
+    },
+    "WorkGroupSeparate2": {
+      "passed": true,
+      "seconds": 296.577
+    },
+    "CommitteeRelayNetwork": {
+      "passed": true,
+      "seconds": 7.62194
+    }
+  },
+  "ansible_python_tests": 219,
+  "experiment_metric_tests": 13,
+  "ansible_syntax_version": "2.19.15",
+  "syntax_checks": [
+    "stage.yml",
+    "cluster_benchmark.yml"
+  ],
+  "work_network": [
+    {
+      "name": "work-group-network",
+      "status": "passed",
+      "seconds": 295.40513761900013,
+      "audit": {
+        "adopted_committees": 34,
+        "blocks": 1370,
+        "elections_with_tickets": 25,
+        "first_nonbootstrap_ticket": {
+          "committee": [
+            "5c14365d4746dd31619fe6274583ab60f38ebec16f2bf439264c6746856cf5a8",
+            "787f62484456f6ac5cb7adcaed5bb15476b30daa62685a12bdd4519e7110db88"
+          ],
+          "epoch": 9,
+          "hash": "fd94d10ce2625d77b669acb4a4f46f307aea5ccb19b381d3622f6cad56e266d2",
+          "height": 379,
+          "producer": "5c14365d4746dd31619fe6274583ab60f38ebec16f2bf439264c6746856cf5a8",
+          "public_key": "39847ea9d8e2643a0601898841e71312abb2578edbef8f79858383b0e7235fc2",
+          "target_epoch": 10
+        },
+        "four_group_tickets": 3,
+        "tickets": 75
+      }
+    },
+    {
+      "name": "work-group-separate-1",
+      "status": "passed",
+      "seconds": 295.341783801,
+      "audit": {
+        "adopted_committees": 34,
+        "blocks": 1370,
+        "elections_with_tickets": 25,
+        "first_nonbootstrap_ticket": {
+          "committee": [
+            "5c14365d4746dd31619fe6274583ab60f38ebec16f2bf439264c6746856cf5a8",
+            "787f62484456f6ac5cb7adcaed5bb15476b30daa62685a12bdd4519e7110db88"
+          ],
+          "epoch": 9,
+          "hash": "9ff39b81bb976ea6e1e451c4bbc1b3120f48ab17a4c551bc500edfa7f282e30c",
+          "height": 379,
+          "producer": "5c14365d4746dd31619fe6274583ab60f38ebec16f2bf439264c6746856cf5a8",
+          "public_key": "39847ea9d8e2643a0601898841e71312abb2578edbef8f79858383b0e7235fc2",
+          "target_epoch": 10
+        },
+        "four_group_tickets": 3,
+        "tickets": 75
+      }
+    },
+    {
+      "name": "work-group-separate-2",
+      "status": "passed",
+      "seconds": 296.109472073,
+      "audit": {
+        "adopted_committees": 34,
+        "blocks": 1368,
+        "elections_with_tickets": 25,
+        "first_nonbootstrap_ticket": {
+          "committee": [
+            "5c14365d4746dd31619fe6274583ab60f38ebec16f2bf439264c6746856cf5a8",
+            "787f62484456f6ac5cb7adcaed5bb15476b30daa62685a12bdd4519e7110db88"
+          ],
+          "epoch": 9,
+          "hash": "4a99fdeef87a7390caa452ec5c7d0526b7e06bff380273e3f44d016e1706d984",
+          "height": 379,
+          "producer": "5c14365d4746dd31619fe6274583ab60f38ebec16f2bf439264c6746856cf5a8",
+          "public_key": "39847ea9d8e2643a0601898841e71312abb2578edbef8f79858383b0e7235fc2",
+          "target_epoch": 10
+        },
+        "four_group_tickets": 3,
+        "tickets": 75
+      }
+    }
+  ],
+  "node_binary_sha256": "bb1add8120ba9bb3ce9a662dfd0eba2973ee5839d0b7796aaa1c814e162b40c4",
+  "prepared_nodes": 100,
+  "prepared_cases": 15,
+  "cloud_deployed": false,
+  "cloud_tps_started": false
+}

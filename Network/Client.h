@@ -1,5 +1,6 @@
 #ifndef CHAIN_CLIENT_H
 #define CHAIN_CLIENT_H
+#include "TxPostProcess.h"
 #include <utility>
 #include <set>
 #include <fstream>
@@ -762,6 +763,15 @@ void MainLoop() {
         if (nodeIO) nodeIO->stop();
     }
 }
+nlohmann::json PoolStats(chain::compute::Pool& pool) {
+    const auto metrics=pool.ReadMetrics();
+    nlohmann::json result={{"threads",pool.ThreadCount()},{"active",pool.Active()}};
+    const array<const char*,3> names={"block","transaction","election"};
+    for(size_t i=0;i<names.size();++i)result[names[i]]={
+        {"pending",pool.Pending(static_cast<chain::compute::Priority>(i))},
+        {"tasks",metrics.completed[i]},{"wait_ms",metrics.waitNs[i]/1e6},{"run_ms",metrics.runNs[i]/1e6}};
+    return result;
+}
 nlohmann::json GetNodeStats() {
     size_t poolSize;
     size_t readySize;
@@ -792,6 +802,14 @@ nlohmann::json GetNodeStats() {
         {"elapsed_seconds",elapsed},{"local_commit_tps",elapsed>0?committedTx.load()/elapsed:0},
         {"verify_worker_ms",verifyNs.load()/1e6},{"pool_worker_ms",poolNs.load()/1e6},
         {"tx_postprocess_ms",txPostProcessNs.load()/1e6},{"tx_postprocess_tasks",txPostProcessTasks.load()},
+        {"tx_postprocess_threads",chain::tx_postprocess::Executor()?1:0},
+        {"tx_postprocess_active",chain::tx_postprocess::Executor()?chain::tx_postprocess::Executor()->Active():0},
+        {"tx_postprocess_pending_registration",chain::tx_postprocess::Executor()?chain::tx_postprocess::Executor()->Pending(chain::compute::Priority::Block):0},
+        {"tx_postprocess_pending_relay",chain::tx_postprocess::Executor()?chain::tx_postprocess::Executor()->Pending(chain::compute::Priority::Transaction):0},
+        {"compute_pool",PoolStats(chain::compute::GetPool())},
+        {"work_verify_separate",WorkElection::SeparateProofPool()},
+        {"work_verify_pool",PoolStats(WorkElection::GetProofPool())},
+        {"tx_postprocess_pool",chain::tx_postprocess::Executor()?PoolStats(*chain::tx_postprocess::Executor()):nlohmann::json::object()},
         {"committee_tx_relay",committeeTxRelay},{"tx_committee_member",isTxCommitteeMember&&isTxCommitteeMember()},
         {"tx_relay_enabled",CanRelayTransactions()},{"tx_relay_build_ms",txRelayBuildNs.load()/1e6},
         {"tx_relay_batches",txRelayBatches.load()},

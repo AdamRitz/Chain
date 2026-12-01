@@ -15,8 +15,24 @@ namespace chain::work_election {
 
 enum class ProofPriority { Normal, Block };
 
-// Mathematical groups share the transaction executor. Scheduling between
-// groups lets a newly arrived block run before the rest of an ordinary ticket.
+inline std::unique_ptr<compute::Pool>& DedicatedProofPool() {
+    static std::unique_ptr<compute::Pool> pool;
+    return pool;
+}
+// Configure once during startup, before initializing the election or network.
+// Zero keeps the shared executor for the A comparison and existing callers.
+inline void ConfigureProofPool(std::size_t count) {
+    if (count > 64) throw std::invalid_argument("Too many Work verification threads");
+    if (DedicatedProofPool()) throw std::logic_error("Work executor already configured");
+    if (count) DedicatedProofPool() = std::make_unique<compute::Pool>(count);
+}
+inline compute::Pool& GetProofPool() {
+    return DedicatedProofPool() ? *DedicatedProofPool() : compute::GetPool();
+}
+inline bool SeparateProofPool() { return bool(DedicatedProofPool()); }
+
+// Scheduling between groups lets a block promote an existing ticket without
+// submitting its mathematics again. Generation remains a separate thread.
 class ProofVerifier {
     struct State {
         std::mutex mutex;
@@ -94,7 +110,7 @@ public:
         // Keep a callable copy for submission failures. Submit enqueues all
         // groups atomically, so no callback can race that failure path.
         try {
-            compute::GetPool().Submit(count,
+            GetProofPool().Submit(count,
                 [call, verify = std::move(verify)](std::size_t group) {
                     call->Start();
                     return verify(group);
@@ -114,10 +130,10 @@ public:
                                     std::shared_ptr<compute::PriorityToken> token = {}) {
         if (!count) return true;
         if (!verify) return false;
-        if (compute::GetPool().IsWorker()) {
+        if (GetProofPool().IsWorker()) {
             // No pool worker may wait for groups queued to the same pool.
             work_compute::ProofActivity activity;
-            try { return compute::GetPool().Run(count, verify, Priority(priority), std::move(token)); }
+            try { return GetProofPool().Run(count, verify, Priority(priority), std::move(token)); }
             catch (...) { return false; }
         }
         auto result = std::make_shared<std::promise<bool>>();

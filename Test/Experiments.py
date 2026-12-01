@@ -207,14 +207,22 @@ RESOURCE_COUNTERS = ('process_cpu_seconds', 'network_bytes', 'network_sent_bytes
 WORK_COUNTERS = ('work_generation_ms', 'work_proof_verify_ms', 'proof_checks',
                  'work_ticket_checks', 'work_ticket_skipped', 'queue_rejected',
                  'work_generation_pause_ms', 'send_deadline_late_ms', 'send_deadlines', 'stale_proposals')
+EXECUTION_POOLS = ('compute_pool', 'work_verify_pool', 'tx_postprocess_pool')
+POOL_PRIORITIES = ('block', 'transaction', 'election')
+POOL_FIELDS = ('tasks', 'wait_ms', 'run_ms')
+POOL_COUNTERS = tuple(f'{pool}.{priority}.{field}' for pool in EXECUTION_POOLS
+                      for priority in POOL_PRIORITIES for field in POOL_FIELDS)
 
 
 class NodeResources:
     """Accumulate counter differences without retaining complete node stats."""
     def __init__(self):
         self.previous = None
-        self.seconds = {key: 0.0 for key in RESOURCE_COUNTERS+WORK_COUNTERS}
-        self.deltas = {key: 0.0 for key in RESOURCE_COUNTERS+WORK_COUNTERS}
+        self.seconds = {key: 0.0 for key in RESOURCE_COUNTERS+WORK_COUNTERS+POOL_COUNTERS}
+        self.deltas = {key: 0.0 for key in RESOURCE_COUNTERS+WORK_COUNTERS+POOL_COUNTERS}
+        self.pool_threads = {pool: set() for pool in EXECUTION_POOLS}
+        self.pool_peaks = {pool: {} for pool in EXECUTION_POOLS}
+        self.work_verify_separate = None
         self.peak_resident_bytes = None
         self.reorganizations = 0
         self.intervals = 0
@@ -230,6 +238,17 @@ class NodeResources:
         timestamp = raw_us / 1e6 if source == 'node_raw_us' else controller_seconds
         current = {key: row.get(key) for key in RESOURCE_COUNTERS}
         current.update({key: row.get('vdf', {}).get(key) for key in WORK_COUNTERS})
+        self.work_verify_separate = row.get('work_verify_separate', self.work_verify_separate)
+        for pool in EXECUTION_POOLS:
+            stats = row.get(pool, {})
+            if 'threads' in stats:
+                self.pool_threads[pool].add(stats['threads'])
+            for priority in POOL_PRIORITIES:
+                queue = stats.get(priority, {})
+                if 'pending' in queue:
+                    self.pool_peaks[pool][priority] = max(self.pool_peaks[pool].get(priority, 0), queue['pending'])
+                for field in POOL_FIELDS:
+                    current[f'{pool}.{priority}.{field}'] = queue.get(field)
         current.update(timestamp=timestamp, source=source, reorganizations=row.get('reorganizations', 0))
         previous = self.previous
         if previous is not None:
@@ -242,7 +261,7 @@ class NodeResources:
                 self.clock_sources.add(source)
                 self.intervals += 1
                 self.reorganizations += max(0, current['reorganizations'] - previous['reorganizations'])
-                for key in RESOURCE_COUNTERS+WORK_COUNTERS:
+                for key in RESOURCE_COUNTERS+WORK_COUNTERS+POOL_COUNTERS:
                     value, before = current[key], previous[key]
                     if value is not None and before is not None and value >= before:
                         self.seconds[key] += seconds
@@ -256,6 +275,16 @@ class NodeResources:
     def Summary(self, name):
         def Rate(key):
             return self.deltas[key] / self.seconds[key] if self.seconds[key] else None
+        pools = {}
+        for pool in EXECUTION_POOLS:
+            if pool == 'work_verify_pool' and self.work_verify_separate is False:
+                pools[pool] = {'shared_with': 'compute_pool'}
+                continue
+            pools[pool] = {'threads': sorted(self.pool_threads[pool]), 'peak_pending': self.pool_peaks[pool],
+                'queues': {priority: {field: {'delta': self.deltas[key] if self.seconds[key] else None,
+                                               'per_second': Rate(key)}
+                                      for field in POOL_FIELDS for key in [f'{pool}.{priority}.{field}']}
+                           for priority in POOL_PRIORITIES}}
         return {'node': name, 'cpu_core_equivalents': Rate('process_cpu_seconds'),
                 'peak_resident_bytes': self.peak_resident_bytes,
                 'received_bytes_per_second': Rate('network_bytes'),
@@ -266,6 +295,7 @@ class NodeResources:
                                            'per_second': Rate(key)} for key in RELAY_COUNTERS},
                 'work': {key: {'delta': self.deltas[key] if self.seconds[key] else None,
                                'per_second': Rate(key)} for key in WORK_COUNTERS},
+                'execution_pools': pools,
                 'measurement_reorganizations': self.reorganizations,
                 'statistics_seconds': self.seconds['process_cpu_seconds'],
                 'statistics_intervals': self.intervals, 'statistics_resets': self.resets,

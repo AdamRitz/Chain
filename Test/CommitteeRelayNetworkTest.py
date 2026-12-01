@@ -77,6 +77,11 @@ def Main():
         rows = [case.Stats(index) for index in range(7)]
         Require(sum(row['compact_reconstructed'] for row in rows) > 0, 'Compact block reconstruction was not used')
         Require(all(not row['failed'] for row in rows), 'A node reported an execution failure')
+        Require(all(row['tx_postprocess_threads'] == 1 for row in rows), 'Independent transaction postprocessing is disabled')
+        Require(sum(row['tx_postprocess_pool']['block']['tasks'] for row in rows) > 0,
+                'Native transaction registration did not use the separate worker')
+        Require(sum(row['tx_postprocess_pool']['transaction']['tasks'] for row in rows) > 0,
+                'Ordinary transaction relay did not use the separate worker')
         report.update(status='passed', final=rows, work_paused_nodes=sorted(paused), work_resumed_nodes=sorted(resumed))
     except BaseException as error:
         report.update(status='failed', error=f'{type(error).__name__}: {error}')

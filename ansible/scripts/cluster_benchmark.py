@@ -89,6 +89,27 @@ def ValidateSettings(settings):
         raise ValueError('Node settings cannot replace lifecycle, topology or identity arguments')
 
 
+class RuntimeSettingsError(ValueError):
+    pass
+
+
+def ValidateRuntimeSettings(settings, rows):
+    """Reject an old binary or a different executor/relay configuration before sending load."""
+    if 'work-verify-threads' not in settings:
+        return
+    requested = settings['work-verify-threads']
+    threads = settings.get('compute-threads', 2)
+    expected = {'shared_compute': bool(settings.get('shared-compute', 1)), 'compute_threads': threads,
+                'work_verify_separate': requested != 0,
+                'tx_postprocess_threads': settings.get('tx-postprocess-threads', 1)}
+    for option, field in (('committee-tx-relay', 'committee_tx_relay'), ('tx-push-peers', 'tx_push_peers')):
+        if option in settings:
+            expected[field] = settings[option]
+    for index, row in enumerate(rows):
+        if any(row.get(key) != value for key, value in expected.items()) or row.get('work_verify_pool', {}).get('threads') != (requested or threads):
+            raise RuntimeSettingsError(f'Node {index} executor or transaction relay settings differ from this test')
+
+
 class LowTpsStop:
     """Stop after three slow 15-second windows with increasing transaction backlog."""
     def __init__(self, rate, warmup, *, ratio=.7, start=30, window=15, windows=3):
@@ -181,7 +202,7 @@ def Validate(context):
     plan = json.loads(Path(context['plan']).read_text(encoding='utf-8'))
     keys = {'id', 'host', 'ansible_host', 'ansible_user', 'ansible_port', 'port', 'bind', 'query_host'}
     rebuilt = MakePlan([{key: value for key, value in node.items() if key in keys} for node in plan['nodes']],
-                       plan['cluster'], plan['requested_degree'], plan['seed'], len(plan['injectors']))
+                       plan['cluster'], plan['requested_degree'], plan['seed'], len(plan['injectors']), plan.get('graph_family'))
     if rebuilt != plan:
         raise ValueError('Plan does not match its deterministic graph')
     if len({node['port'] for node in plan['nodes']}) != 1 or plan['nodes'][0]['port'] == 8089:
@@ -460,6 +481,7 @@ class SparseCluster(ExistingCluster.Cluster):
             try:
                 # Force fresh counters here: cached head-only replies retain old VDF lists.
                 rows = super().Stats()
+                ValidateRuntimeSettings(self.workers.context.get('node_settings', {}), rows)
                 peers_ready = all(not row['failed'] and row['peers'] >= len(node['neighbors'])
                                   for node, row in zip(self.plan['nodes'], rows))
                 if peers_ready and ConsensusReady(rows, self.genesis):
@@ -477,6 +499,8 @@ class SparseCluster(ExistingCluster.Cluster):
                         Save(self.output / name, {'nodes': rows, 'common': common, 'mature_election': mature_election})
                         self.cached_stats, self.last_stats = None, 0
                         return rows
+            except RuntimeSettingsError:
+                raise
             except (OSError, ValueError, RuntimeError, ConnectionError) as failure:
                 error = str(failure)
             if time.monotonic() >= deadline:

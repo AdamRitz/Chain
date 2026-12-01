@@ -103,11 +103,29 @@ def FragmentProtocol(binary, work):
         for piece in pieces[1:]:
             source.Send(55, piece)
         stats = WaitStats(node['port'], lambda s: s['valid'] == len(txs), timeout=10)
-        assert observer.Read({10})[1] == body
-        assert observer.fragment_count == len(pieces), 'Large response is sent in negotiated fragments'
-        assert legacy.Read({10})[1] == body and legacy.fragment_count == 0
+        # Registration now schedules relay in chunks of at most 256 transactions.
+        # Check every byte and its order across packets, including the legacy peer.
+        for receiver in (observer, legacy):
+            received = bytearray()
+            while len(received) < len(body):
+                chunk = receiver.Read({10})[1]
+                assert 0 < len(chunk) <= 256 * 176 and len(chunk) % 176 == 0
+                received.extend(chunk)
+            assert received == body
+        assert legacy.fragment_count == 0
         assert stats['fragment_received'] == len(pieces)
         assert stats['fragment_completed'] == 1 and stats['fragment_buffered_bytes'] == 0
+
+        # A full block still exercises outgoing negotiated fragments and the
+        # unfragmented legacy reply independently of transaction batch sizes.
+        block = MakeBlock(bytes.fromhex(stats['head']), 2, txs)
+        SendFrame(node['port'], 7, block)
+        WaitStats(node['port'], lambda s: s['head'] == block[80:112].hex(), timeout=10)
+        observer.Send(6, struct.pack('<Q', 2))
+        legacy.Send(6, struct.pack('<Q', 2))
+        assert observer.Read({7})[1] == block
+        assert observer.fragment_count >= len(Fragments(7, block)), 'Large block reply uses negotiated fragments'
+        assert legacy.Read({7})[1] == block and legacy.fragment_count == 0
 
         # Reusing a completed fragment identity closes only the offending peer.
         source.Send(55, pieces[0])

@@ -3,6 +3,8 @@
 #include <array>
 #include <atomic>
 #include <condition_variable>
+#include <chrono>
+#include <cstdint>
 #include <cstddef>
 #include <deque>
 #include <exception>
@@ -33,11 +35,15 @@ class Pool {
 public:
     using Verify = std::function<bool(std::size_t)>;
     using Complete = std::function<void(bool, std::exception_ptr)>;
+    struct Metrics {
+        std::array<std::uint64_t, 3> completed{}, waitNs{}, runNs{};
+    };
 
 private:
     struct Task {
         std::function<void()> run;
         std::shared_ptr<PriorityToken> token;
+        std::chrono::steady_clock::time_point queued = std::chrono::steady_clock::now();
     };
     std::mutex lifecycle_;
     mutable std::mutex mutex_;
@@ -51,6 +57,7 @@ private:
     std::size_t nextOrdinary_ = 1;
     bool used_ = false;
     bool stopping_ = false;
+    Metrics metrics_;
     inline static thread_local Pool* current_ = nullptr;
 
     bool EmptyLocked() const {
@@ -77,10 +84,13 @@ private:
         for (;;) {
             ready_.wait(lock, [&] { return stopping_ || !EmptyLocked(); });
             if (EmptyLocked() && stopping_) break;
-            auto& queue = queues_[SelectLocked()];
+            const auto selected = SelectLocked();
+            auto& queue = queues_[selected];
             auto task = std::move(queue.front());
             queue.pop_front();
             ++active_;
+            const auto began = std::chrono::steady_clock::now();
+            metrics_.waitNs[selected] += std::chrono::duration_cast<std::chrono::nanoseconds>(began-task.queued).count();
             lock.unlock();
             // Enqueued wrappers capture all exceptions in their futures.
             task.run();
@@ -88,7 +98,10 @@ private:
             // a destructor. Release them before taking the queue lock again.
             // Keep active_ set until this cleanup finishes for WaitIdle().
             task = {};
+            const auto elapsed = std::chrono::steady_clock::now()-began;
             lock.lock();
+            ++metrics_.completed[selected];
+            metrics_.runNs[selected] += std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
             --active_;
             if (!active_ && EmptyLocked()) idle_.notify_all();
         }
@@ -161,6 +174,7 @@ public:
     }
     [[nodiscard]] std::size_t Active() const { std::lock_guard lock(mutex_); return active_; }
     [[nodiscard]] bool Busy() const { std::lock_guard lock(mutex_); return active_ || !EmptyLocked(); }
+    [[nodiscard]] Metrics ReadMetrics() const { std::lock_guard lock(mutex_); return metrics_; }
 
     // A block referring to an already queued ticket promotes the existing
     // groups. Running calculations continue; no proof is submitted twice.

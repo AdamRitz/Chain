@@ -18,18 +18,29 @@ def Endpoint(host, port):
     return f'[{host}]:{port}' if ':' in host else f'{host}:{port}'
 
 
-def Graph(count, degree=8, seed=1):
+def Graph(count, degree=8, seed=1, family=None):
     if type(count) is not int or not 2 <= count <= 16384:
         raise ValueError('Use 2..16384 nodes')
     if type(degree) is not int or degree not in (2, 4, 6, 8, 12, 16, 32, 64):
         raise ValueError('Degree must be 2, 4, 6, 8, 12, 16, 32 or 64')
+    if family not in (None, 'nested-v1'):
+        raise ValueError('Unknown graph family')
     if count <= degree:
         return [set(range(count)) - {index} for index in range(count)]
     generator = random.Random(seed)
     order = list(range(count))
     generator.shuffle(order)
     # +/-1 makes a spanning ring. Other symmetric offsets add long connections.
-    offsets = [1, *generator.sample(range(2, (count - 1) // 2 + 1), degree // 2 - 1)]
+    available = range(2, (count - 1) // 2 + 1)
+    if family == 'nested-v1':
+        # Retain the existing eight-peer graph, then append offsets. A degree-
+        # independent order keeps every lower-degree edge when adding peers.
+        base = generator.sample(available, min(3, len(available)))
+        rest = [offset for offset in available if offset not in base]
+        choices = (base + generator.sample(rest, len(rest)))[:degree // 2 - 1]
+    else:
+        choices = generator.sample(available, degree // 2 - 1)
+    offsets = [1, *choices]
     graph = [set() for _ in range(count)]
     for position, node in enumerate(order):
         for offset in offsets:
@@ -90,14 +101,14 @@ def ValidateNodes(rows):
     return result
 
 
-def MakePlan(rows, cluster, degree=8, seed=1, injectors=4):
+def MakePlan(rows, cluster, degree=8, seed=1, injectors=4, family=None):
     cluster = Identifier(cluster)
     nodes = ValidateNodes(rows)
     if any(len(cluster) + len(node['id']) > 99 for node in nodes):
         raise ValueError('Cluster and node names together must fit the service name limit')
     if type(injectors) is not int or not 1 <= injectors <= min(64, len(nodes)):
         raise ValueError('Use 1..64 injectors, no more than the node count')
-    graph = Graph(len(nodes), degree, seed)
+    graph = Graph(len(nodes), degree, seed, family)
     backups = BackupNeighbors(graph, seed)
     # A single endpoint initiates each TCP edge; incoming peers complete the degree.
     for index, node in enumerate(nodes):
@@ -115,7 +126,8 @@ def MakePlan(rows, cluster, degree=8, seed=1, injectors=4):
                 pending.append(peer)
     if len(distances) != len(nodes):
         raise ValueError('Generated graph is disconnected')
-    return {'schema': 1, 'cluster': cluster, 'seed': seed, 'requested_degree': degree,
+    return {'schema': 1, **({'graph_family': family} if family else {}),
+            'cluster': cluster, 'seed': seed, 'requested_degree': degree,
             'nodes': nodes, 'injectors': [node['id'] for node in nodes[:injectors]],
             'graph': {'nodes': len(nodes), 'edges': sum(map(len, graph)) // 2,
                       'min_degree': min(map(len, graph)), 'max_degree': max(map(len, graph)),

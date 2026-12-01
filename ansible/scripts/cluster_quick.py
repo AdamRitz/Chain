@@ -277,7 +277,7 @@ def Execute(args, invoke=subprocess.run):
         plan = json.loads(args.plan.read_text(encoding='utf-8'))
         keys = {'id', 'host', 'ansible_host', 'ansible_user', 'ansible_port', 'port', 'bind', 'query_host'}
         rebuilt = MakePlan([{key: value for key, value in node.items() if key in keys} for node in plan['nodes']],
-                           plan['cluster'], plan['requested_degree'], plan['seed'], len(plan['injectors']))
+                           plan['cluster'], plan['requested_degree'], plan['seed'], len(plan['injectors']), plan.get('graph_family'))
         if rebuilt != plan:
             raise ValueError('Existing plan differs from its deterministic graph')
         if args.port is not None:

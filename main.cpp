@@ -32,6 +32,7 @@ int main(int argc,char* argv[]) {
         Utf8Arguments unicode(argc,argv);
         string configPath,dataPath="data/accounts-v7",metricsPath,genesisPath,stopFile,vdfKeyPath;
         int ioNum=2,verifyNum=2,candidateNum=1,blockVerifyCount=2,queryNum=1,computeNum=2,runSeconds=0;
+        size_t workVerifyNum=0,txPostProcessNum=1;
         sharedComputeEnabled=true;
         bool sync=true,observeClock=false;
         for (int i=1;i<argc;i++) {
@@ -56,6 +57,8 @@ int main(int argc,char* argv[]) {
             if (node["verify_threads"]) verifyNum=node["verify_threads"].as<int>();
             if (node["shared_compute"]) sharedComputeEnabled=node["shared_compute"].as<bool>();
             if (node["compute_threads"]) computeNum=node["compute_threads"].as<int>();
+            if (node["work_verify_threads"]) workVerifyNum=ParseNumber(node["work_verify_threads"].as<string>(),0,64);
+            if (node["tx_postprocess_threads"]) txPostProcessNum=ParseNumber(node["tx_postprocess_threads"].as<string>(),0,1);
             if (node["candidate_threads"]) candidateNum=node["candidate_threads"].as<int>();
             if (node["block_verify_threads"]) blockVerifyCount=node["block_verify_threads"].as<int>();
             if (node["query_threads"]) queryNum=node["query_threads"].as<int>();
@@ -112,6 +115,8 @@ int main(int argc,char* argv[]) {
             else if (name=="--verify-threads") verifyNum=int(ParseNumber(value,1,64));
             else if (name=="--shared-compute") sharedComputeEnabled=ParseNumber(value,0,1)!=0;
             else if (name=="--compute-threads") computeNum=int(ParseNumber(value,1,64));
+            else if (name=="--work-verify-threads") workVerifyNum=ParseNumber(value,0,64);
+            else if (name=="--tx-postprocess-threads") txPostProcessNum=ParseNumber(value,0,1);
             else if (name=="--candidate-threads") candidateNum=int(ParseNumber(value,1,64));
             else if (name=="--block-verify-threads") blockVerifyCount=int(ParseNumber(value,1,64));
             else if (name=="--query-threads") queryNum=int(ParseNumber(value,1,4));
@@ -171,6 +176,8 @@ int main(int argc,char* argv[]) {
         if (!blockVerifyCount) blockVerifyCount=min(4,verifyNum);
         if (candidateNum<1||candidateNum>64||blockVerifyCount<1||blockVerifyCount>64||queryNum<1||queryNum>4||computeNum<1||computeNum>64) throw invalid_argument("Invalid worker configuration");
         chain::compute::GetPool().Configure(size_t(computeNum));
+        WorkElection::ConfigureProofPool(workVerifyNum);
+        chain::tx_postprocess::Configure(txPostProcessNum);
         if (nodeClock.roundMs&&!nodeClock.candidateMs) nodeClock.candidateMs=max(1,nodeClock.roundMs/4);
         if (nodeClock.candidateMs>=nodeClock.roundMs&&nodeClock.candidateMs) throw invalid_argument("Candidate window must be shorter than round");
         InitTime();
@@ -250,6 +257,11 @@ int main(int argc,char* argv[]) {
         queryThreads->join();
         queryThreads.reset();candidateThreads.reset();
         MainLoop(); // Commit blocks whose asynchronous checks finished during shutdown.
+        WorkElection::GetProofPool().WaitIdle();
+        if(WorkElection::SeparateProofPool())WorkElection::GetProofPool().Join();
+        chain::compute::GetPool().WaitIdle();
+        chain::tx_postprocess::WaitIdle();
+        chain::tx_postprocess::Join();
         chain::compute::GetPool().Join();
         if(blockVerifyThreads)blockVerifyThreads->join();
         blockVerifyThreads.reset();
