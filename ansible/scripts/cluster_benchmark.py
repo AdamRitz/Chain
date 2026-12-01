@@ -407,13 +407,16 @@ class SparseCluster(ExistingCluster.Cluster):
         finally:
             self.query_sweeps.append({'started': started, 'seconds': time.monotonic() - started})
 
+    def RefreshStats(self):
+        self.cached_stats = super().Stats()
+        self.last_stats = time.monotonic()
+        if self.ordinary_ingress:
+            self.ordinary_ingress.Update(self.cached_stats)
+        return self.cached_stats
+
     def Stats(self):
         if self.cached_stats is None or time.monotonic() - self.last_stats >= self.metrics_period:
-            self.cached_stats = super().Stats()
-            self.last_stats = time.monotonic()
-            if self.ordinary_ingress:
-                self.ordinary_ingress.Update(self.cached_stats)
-            return self.cached_stats
+            return self.RefreshStats()
         # Full counters are several KB per node. Poll only the 80-byte published
         # head between counter collections; common-prefix and sample checks stay exact.
         def Head(index):
@@ -424,6 +427,14 @@ class SparseCluster(ExistingCluster.Cluster):
             return {**self.cached_stats[index], 'head': payload[32:64].hex(),
                     'height': height, 'chain_transactions': transactions}
         return self.All(Head)
+
+    def Common(self, stats=None):
+        def RefreshCommittee():
+            # Finding a common block can require several slow RPC sweeps during
+            # a fork. Keep ingress selection current between those sweeps.
+            if self.ordinary_ingress and time.monotonic() - self.last_stats >= self.ordinary_ingress.max_age / 2:
+                self.RefreshStats()
+        return super().Common(stats, before_probe=RefreshCommittee)
 
     def WaitReady(self, indices, timeout=180, probe=ProbeReady):
         waiting = set(indices)

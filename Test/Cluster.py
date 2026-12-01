@@ -165,12 +165,14 @@ class Cluster:
     def Stats(self):
         return self.All(lambda index: None if index in self.offline else self.clients[index].Query(13))
 
-    def Common(self, stats=None):
+    def Common(self, stats=None, before_probe=None):
         if self.offline:
             return None
         stats = stats or self.Stats()
         upper = min(row['height'] for row in stats)
         def At(height):
+            if before_probe:
+                before_probe()
             rows = self.All(lambda index: self.clients[index].Query(29, struct.pack('<Q', height)))
             return rows[0] if rows[0] and all(row == rows[0] for row in rows) else None
         value = At(upper)
