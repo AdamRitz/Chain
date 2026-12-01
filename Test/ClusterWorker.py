@@ -37,6 +37,10 @@ def FindProcess(record):
         if abs(process.create_time() - record['created']) > .01:
             return None
         if Path(process.exe()).resolve() != Path(record['binary']).resolve():
+            # Linux can return an empty exe while a just-exited process is a
+            # zombie. It has already stopped; keep rejecting changed live PIDs.
+            if process.status() in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD):
+                return None
             raise RuntimeError('PID executable changed; refusing to signal it')
         return process
     except (psutil.NoSuchProcess, psutil.ZombieProcess):
