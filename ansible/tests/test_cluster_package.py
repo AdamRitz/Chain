@@ -172,7 +172,7 @@ class RuntimePackageTests(unittest.TestCase):
         proof['complete'] = False
         (self.release / 'build-proof.json').write_text(json.dumps(proof), encoding='utf-8')
         with mock.patch.object(package.subprocess, 'run', side_effect=AssertionError('Unexpected ldd')):
-            with self.assertRaisesRegex(ValueError, 'successful complete test proof'):
+            with self.assertRaisesRegex(ValueError, 'validation profile'):
                 package.Pack(self.release, self.output, runtime_dir=self.runtime)
         self.assertFalse(self.output.exists())
 

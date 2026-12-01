@@ -215,6 +215,9 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME WorkNetwork COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/Test/WorkNetworkTest.py"
         --bin "$<TARGET_FILE_DIR:boost>" --work "${CHAIN_TEST_DATA_ROOT}/work-network")
     set_tests_properties(WorkNetwork PROPERTIES TIMEOUT 150)
+    add_test(NAME WorkDeferredNetwork COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/Test/WorkDeferredNetworkTest.py"
+        --bin "$<TARGET_FILE_DIR:boost>" --work "${CHAIN_TEST_DATA_ROOT}/work-deferred-network")
+    set_tests_properties(WorkDeferredNetwork PROPERTIES TIMEOUT 120)
     add_test(NAME WorkGroupNetwork COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/Test/WorkNetworkTest.py"
         --bin "$<TARGET_FILE_DIR:boost>" --work "${CHAIN_TEST_DATA_ROOT}/work-group-network" --proof-version 2 --timeout 320 --budget 350)
     set_tests_properties(WorkGroupNetwork PROPERTIES TIMEOUT 370)

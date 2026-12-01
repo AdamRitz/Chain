@@ -775,20 +775,55 @@ void DBRememberWorkState(const array<uint8_t,32>& hash,shared_ptr<const chain::w
         while (workStateOrder.size()>512) {workStates.erase(workStateOrder.front());workStateOrder.pop_front();}
     }
 }
-vector<array<uint8_t,32>> DBWorkCommittee(uint64_t epoch) {
+shared_ptr<const chain::work_consensus::DeferredElection> DBSubmittedWorkElection(uint64_t epoch) {
+    namespace rules=chain::work_consensus;
     const auto& settings=chain::vdf_consensus::config;
-    if (!epoch) return settings.bootstrapProducers;
-    const auto start=chain::vdf_consensus::EpochStart(epoch-1,settings);
-    const auto end=chain::vdf_consensus::EpochStart(epoch,settings)-1;
-    for (auto height=end;;--height) {
-        const auto extension=DBVdfExtension(DBReadBlockHashByHeight(height));
-        chain::work_consensus::Delta delta;
-        if (!extension->work||!chain::work_consensus::DecodeDelta(*extension->work,delta))
-            throw runtime_error("Missing Work election history");
-        if (delta.finalization) return delta.finalization->nextCommittee;
-        if (height==start) break;
+    const auto start=chain::vdf_consensus::EpochStart(epoch,settings);
+    const auto end=start+settings.epochBlocks-1;
+    if(end>DBReadBlockHeight())throw runtime_error("Incomplete submitted Work round");
+    const auto head=DBReadBlockHashByHeight(end);
+    // Caller holds the database lock. Cache entries are branch-specific.
+    static mutex cacheMutex;
+    static map<array<uint8_t,32>,shared_ptr<const rules::DeferredElection>> cache;
+    {lock_guard lock(cacheMutex);if(auto it=cache.find(head);it!=cache.end())return it->second;}
+    rules::State source;source.chainId=genesisRoot;source.epoch=epoch;source.anchor=DBReadBlockHashByHeight(start-1);
+    bool frozen=false;
+    for(auto height=start;height<=end;++height) {
+        const auto extension=DBVdfExtension(DBReadBlockHashByHeight(height));rules::Delta delta;
+        if(!extension->work||!rules::DecodeDelta(*extension->work,delta)||delta.version!=3)
+            throw runtime_error("Missing deferred Work history");
+        for(auto& ticket:delta.tickets)source.pool.push_back(make_shared<const rules::Ticket>(std::move(ticket)));
+        if(delta.finalization){source.seed=delta.finalization->seed;frozen=true;break;}
     }
-    throw runtime_error("Missing previous Work election result");
+    if(!frozen)throw runtime_error("Unclosed submitted Work round");
+    sort(source.pool.begin(),source.pool.end(),[](const auto& a,const auto& b){return rules::TicketLess(*a,*b);});
+    auto result=rules::MakeDeferredElection(source);
+    {lock_guard lock(cacheMutex);if(cache.size()>=128)cache.erase(cache.begin());cache[head]=result;}
+    return result;
+}
+vector<array<uint8_t,32>> DBWorkCommittee(uint64_t epoch) {
+    namespace rules=chain::work_consensus;
+    const auto& settings=chain::vdf_consensus::config;
+    while(epoch) {
+        if(rules::ElectionVersion(settings,epoch-1)>=3) {
+            if(epoch>=2&&rules::ElectionVersion(settings,epoch-2)>=3) {
+                const auto committee=rules::ResolveDeferredCommittee(DBSubmittedWorkElection(epoch-2),{});
+                if(!committee.empty())return committee;
+            }
+            --epoch;continue;
+        }
+        const auto start=chain::vdf_consensus::EpochStart(epoch-1,settings);
+        const auto end=chain::vdf_consensus::EpochStart(epoch,settings)-1;
+        for(auto height=end;;--height) {
+            const auto extension=DBVdfExtension(DBReadBlockHashByHeight(height));rules::Delta delta;
+            if(!extension->work||!rules::DecodeDelta(*extension->work,delta))
+                throw runtime_error("Missing Work election history");
+            if(delta.finalization)return delta.finalization->nextCommittee;
+            if(height==start)break;
+        }
+        throw runtime_error("Missing previous Work election result");
+    }
+    return settings.bootstrapProducers;
 }
 shared_ptr<const chain::work_consensus::State> DBWorkState() {
     namespace rules=chain::work_consensus;
@@ -816,8 +851,11 @@ shared_ptr<const chain::work_consensus::State> DBWorkState() {
     if (!state) {
         const auto anchor=DBReadBlockHashByHeight(start-1);
         const auto parentSlot=start==2?chain::vdf_consensus::StartSlot(settings)-1:DBVdfExtension(anchor)->slot;
-        state=make_shared<const rules::State>(rules::Initialize(settings,genesisRoot,epoch,
-            replay.back().second->slot,anchor,DBWorkCommittee(epoch),parentSlot));
+        auto restored=rules::Initialize(settings,genesisRoot,epoch,
+            replay.back().second->slot,anchor,DBWorkCommittee(epoch),parentSlot);
+        if(epoch&&rules::ElectionVersion(settings,epoch-1)>=3)
+            restored.pendingElection=DBSubmittedWorkElection(epoch-1);
+        state=make_shared<const rules::State>(std::move(restored));
     }
     const chain::work_election::AnchorLookup lookup=[](uint64_t round,array<uint8_t,32>& anchor) {
         try {anchor=DBWorkAnchor(round);return true;} catch (...) {return false;}

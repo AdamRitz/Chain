@@ -632,11 +632,10 @@ public:
     void Clear() { std::lock_guard lock(mutex_); entries_.clear(); }
 };
 
-[[nodiscard]] inline bool VerifyTicket(const Ticket& ticket, const Context& expected,
-                                      const AnchorLookup& lookup, Digest* verifiedScore = nullptr,
-                                      VerificationCache* cache = nullptr,
-                                      ProofVerifier* verifier = nullptr,
-                                      ProofPriority priority = ProofPriority::Normal) noexcept {
+// Checks signed contents, the sampled rounds and their branch hashes, without
+// evaluating a VDF equation. Submitted data does not grant committee membership.
+[[nodiscard]] inline bool CheckTicketData(const Ticket& ticket, const Context& expected,
+                                         const AnchorLookup& lookup) noexcept {
     if (ticket.context != expected || !detail::ValidContext(expected) || expected.matureRounds == 0 ||
         !lookup) return false;
     const bool grouped = expected.proofVersion == kGroupVersion;
@@ -672,6 +671,19 @@ public:
                 }
             }
         }
+        return VerifyTicketSignature(ticket);
+    } catch (...) { return false; }
+}
+
+[[nodiscard]] inline bool VerifyTicket(const Ticket& ticket, const Context& expected,
+                                      const AnchorLookup& lookup, Digest* verifiedScore = nullptr,
+                                      VerificationCache* cache = nullptr,
+                                      ProofVerifier* verifier = nullptr,
+                                      ProofPriority priority = ProofPriority::Normal) noexcept {
+    if (!CheckTicketData(ticket, expected, lookup)) return false;
+    const bool grouped = expected.proofVersion == kGroupVersion;
+    try {
+        const auto groups = SampleGroups(expected, ticket.publicKey);
         const auto priorityToken=std::make_shared<compute::PriorityToken>(
             priority==ProofPriority::Block?compute::Priority::Block:compute::Priority::Election);
         const auto verify = [&] {

@@ -199,7 +199,11 @@ vector<VdfPeerTarget> RefreshVdfProducerPeers() {
         if (VdfConsensus::config.workElection) {
             const auto state=ReadWorkStateLocked(VdfConsensus::CurrentSlot());
             current=state.committee;
-            if (state.frozen) next=state.nextCommittee;
+            if(state.electionVersion>=3) {
+                if(state.pendingElection)
+                    if(const auto result=WorkRules::deferredElections.Ready(*state.pendingElection))
+                        next=result->members.size()==5?result->members:state.committee;
+            } else if (state.frozen) next=state.nextCommittee;
             else {
                 auto records=state.pool;const auto received=ReadWorkSet(WorkRules::BeaconContextFor(state));
                 for (const auto& item:received.tickets) if (state.seedReady&&item->context==WorkRules::TicketContextFor(state,VdfConsensus::config)) records.push_back(item);

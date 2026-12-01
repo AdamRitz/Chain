@@ -161,8 +161,10 @@ void UpdateWorkProductionPause(const WorkRules::State& state,uint64_t slot) {
     // With one member there is nobody to hand over to; keep accumulating Work.
     const auto nextSlot=state.lastSlot==UINT64_MAX?slot:max(slot,state.lastSlot+1);
     const auto schedule=WorkRules::Preview(state,nextSlot,VdfConsensus::config);
-    chain::work_compute::GetControl().SetProducing(workPauseWhileProducing&&produceBlocks&&
-        vdfIdentityReady&&state.committee.size()>1&&schedule&&schedule->producer==vdfPublicKey);
+    const bool producing=workPauseWhileProducing&&produceBlocks&&vdfIdentityReady&&
+        state.committee.size()>1&&schedule&&schedule->producer==vdfPublicKey;
+    chain::work_compute::GetControl().SetProducing(producing);
+    WorkElection::GetProofPool().SetElectionPaused(state.electionVersion>=3&&producing);
 }
 uint64_t WorkPhase(const WorkRules::State& state,uint64_t slot) {
     return slot>=state.startSlot?slot-state.startSlot:0;
@@ -552,6 +554,7 @@ void ScheduleWorkTicketVerification() {
         shared_lock dbLock(dbCommitMutex);
         const auto slot=VdfConsensus::CurrentSlot();const auto state=ReadWorkStateLocked(slot);
         UpdateWorkCollectionLocked(state,slot);
+        if (state.electionVersion>=3) return;
         if (!state.seedReady||state.frozen) return;
         const auto stage=VdfConsensus::config.workElectionVersion>=2?
             WorkRules::VerificationStage(state,slot,VdfConsensus::config):
@@ -641,8 +644,9 @@ bool QueueWorkMessage(uint8_t type,vector<uint8_t> bytes,uint64_t source) {
                     announcement.publicKey=record.publicKey;announcement.ticketHash=announcementHash;
                     if (VdfConsensus::config.workElectionVersion>=2&&!WorkRules::VerifyAnnouncement(record.context,announcement))
                         {workInvalidMessages++;return;}
-                    // Relay signed candidates during collection, without VDF
-                    // checks. They cannot enter runtime winners or a block yet.
+                    // Relay signed candidates during collection. Version 3
+                    // records the submitted data before checking VDF equations;
+                    // only verified candidates can become producers.
                     auto relay=bytes;const auto relayContext=record.context;bool publish=false;
                     {
                         shared_lock dbLock(dbCommitMutex);
@@ -734,7 +738,7 @@ bool PrepareWorkBlock(uint64_t height,const array<uint8_t,32>& parent,VdfConsens
     auto schedule=WorkRules::Preview(state,slot,VdfConsensus::config);
     if (!schedule||schedule->producer!=vdfPublicKey) return false;
     UpdateWorkProductionPause(state,slot);
-    WorkRules::Delta delta;delta.version=static_cast<uint8_t>(VdfConsensus::config.workElectionVersion);
+    WorkRules::Delta delta;delta.version=static_cast<uint8_t>(state.electionVersion);
     const auto records=ReadWorkSet(WorkRules::BeaconContextFor(state));
     const auto phase=WorkPhase(state,slot);
     if (phase>=VdfConsensus::config.commitStartSlot&&phase<VdfConsensus::config.commitEndSlot)
@@ -776,7 +780,28 @@ bool PrepareWorkBlock(uint64_t height,const array<uint8_t,32>& parent,VdfConsens
         if (ordered.size()>remaining) ordered.resize(remaining);
         delta.announcements=std::move(ordered);
     }
-    if (WorkRules::VerificationStage(state,slot,VdfConsensus::config)&&WorkSelectionReady(state,slot)) {
+    if (state.electionVersion>=3&&WorkRules::VerificationStage(state,slot,VdfConsensus::config)) {
+        vector<shared_ptr<const WorkElection::Ticket>> submitted;
+        {
+            lock_guard lock(workQueueMutex);
+            for(const auto& item:workTicketQueue.Records())
+                if(WorkRules::AnnouncementAllowsTicket(state,item.record,
+                        WorkRules::VerificationStage(state,slot,VdfConsensus::config),VdfConsensus::config)&&
+                    none_of(state.pool.begin(),state.pool.end(),[&](const auto& old){return old->publicKey==item.record.publicKey;}))
+                    submitted.push_back(make_shared<const WorkElection::Ticket>(item.record));
+        }
+        sort(submitted.begin(),submitted.end(),[](const auto& a,const auto& b){return WorkTicketLess(*a,*b);});
+        size_t bytes=9;
+        for(const auto& record:submitted) {
+            if(delta.tickets.size()>=WorkRules::kPoolSize||state.pool.size()+delta.tickets.size()>=WorkRules::kMaxAnnouncements)break;
+            const auto size=4+WorkElection::EncodedTicketSize(*record);if(size>256*1024-bytes)break;
+            const auto anchors=ReadWorkAnchorsLocked(record->context,record->publicKey);
+            const WorkElection::AnchorLookup lookup=[&](uint64_t round,WorkElection::Digest& anchor){
+                const auto it=anchors.find(round);if(it==anchors.end())return false;anchor=it->second;return true;};
+            if(!WorkElection::CheckTicketData(*record,WorkRules::TicketContextFor(state,VdfConsensus::config),lookup))continue;
+            bytes+=size;delta.tickets.push_back(*record);
+        }
+    } else if (state.electionVersion<3&&WorkRules::VerificationStage(state,slot,VdfConsensus::config)&&WorkSelectionReady(state,slot)) {
         auto merged=state.pool;
         const auto selected=ReadWorkSet(WorkRules::BeaconContextFor(state));
         for (const auto& record:selected.tickets) if (record->context==WorkRules::TicketContextFor(state,VdfConsensus::config)) merged.push_back(record);
@@ -794,7 +819,8 @@ bool PrepareWorkBlock(uint64_t height,const array<uint8_t,32>& parent,VdfConsens
     }
     auto finalized=state;
     for (const auto& ticket:delta.tickets) finalized.pool.push_back(make_shared<const WorkElection::Ticket>(ticket));
-    finalized.pool=MergeWorkTickets(std::move(finalized.pool));
+    if(state.electionVersion<3)finalized.pool=MergeWorkTickets(std::move(finalized.pool));
+    else sort(finalized.pool.begin(),finalized.pool.end(),[](const auto& a,const auto& b){return WorkTicketLess(*a,*b);});
     if (WorkRules::CanFinalize(finalized,slot,VdfConsensus::config))
         delta.finalization=WorkRules::ExpectedFinalization(finalized,slot,VdfConsensus::config);
     extension.slot=slot;extension.producer=vdfPublicKey;extension.turn=schedule->turn;
@@ -1001,9 +1027,17 @@ void RunWorkControl() {
         while (nodeRunning) {
             const auto wakeVersion=workWakeVersion.load();
             DrainWorkEvents();
-            ScheduleWorkTicketVerification();
             const auto slot=VdfConsensus::CurrentSlot();const auto state=ReadWorkState(slot);
             UpdateWorkProductionPause(state,slot);
+            ScheduleWorkTicketVerification();
+            if(state.electionVersion>=3&&!WorkElection::GetProofPool().ElectionPaused()) {
+                // Previous round's result is needed first. The newly closed set
+                // already has all its bytes on chain and can be checked early.
+                if(state.pendingElection)
+                    WorkRules::deferredElections.Verify(state.pendingElection,WorkRules::proofCache,WorkRules::GetProofVerifier());
+                if(state.submittedElection&&(!state.pendingElection||WorkRules::deferredElections.Ready(*state.pendingElection)))
+                    WorkRules::deferredElections.Verify(state.submittedElection,WorkRules::proofCache,WorkRules::GetProofVerifier());
+            }
             const auto phase=WorkPhase(state,slot);const auto beacon=WorkRules::BeaconContextFor(state);
             const auto now=GetSteadyTime();
             if (secretContext&&(*secretContext!=beacon||phase>=VdfConsensus::config.revealEndSlot)) {
@@ -1078,6 +1112,7 @@ void RunWorkControl() {
 }
 void InitializeWorkRuntime(const string& dataPath) {
     chain::work_compute::GetControl().SetProducing(false);
+    WorkElection::GetProofPool().SetElectionPaused(false);
     auto base=Utf8Path(dataPath)/"work-vdf"/U32ToHex(genesisRoot)/U32ToHex(vdfPublicKey)/to_string(VdfConsensus::config.workIterations);
 #ifdef _WIN32
     // Work paths contain full chain, identity and historical hashes. Use an
@@ -1111,6 +1146,7 @@ void InitializeWorkRuntime(const string& dataPath) {
 }
 void StopWorkRuntime() {
     chain::work_compute::GetControl().SetProducing(false);
+    WorkElection::GetProofPool().SetElectionPaused(false);
     {lock_guard lock(workEventMutex);workEventAccepting=false;}
     {lock_guard lock(workQueueMutex);workTicketStopping=true;}
     WakeWorkControl();chain::work_compute::GetControl().Notify();
@@ -1122,7 +1158,11 @@ nlohmann::json GetWorkStats() {
     const auto state=ReadWorkState(slot,&previewSlot);
     nlohmann::json producers=nlohmann::json::array(),next=nlohmann::json::array(),candidates=nlohmann::json::array();
     for (const auto& key:state.committee) producers.push_back(U32ToHex(key));
-    for (const auto& key:state.nextCommittee) next.push_back(U32ToHex(key));
+    auto nextCommittee=state.nextCommittee;
+    const auto verifiedNext=state.electionVersion>=3&&state.pendingElection?
+        WorkRules::deferredElections.Ready(*state.pendingElection):optional<WorkRules::DeferredResult>{};
+    if(verifiedNext)nextCommittee=verifiedNext->members.size()==5?verifiedNext->members:state.committee;
+    for (const auto& key:nextCommittee) next.push_back(U32ToHex(key));
     for (const auto& record:state.pool) candidates.push_back({{"public_key",U32ToHex(record->publicKey)},{"score",U32ToHex(WorkElection::DeriveScore(record->context,record->publicKey))}});
     const auto scheduled=WorkRules::Preview(state,previewSlot,VdfConsensus::config);
     const auto matureRounds=state.epoch?state.epoch-1:0;
@@ -1137,7 +1177,13 @@ nlohmann::json GetWorkStats() {
         {"slot",slot},{"phase",WorkPhase(state,slot)},{"scheduled_producer",scheduled?U32ToHex(scheduled->producer):string{}},
         {"eligible",slot==previewSlot&&scheduled&&scheduled->producer==vdfPublicKey},{"producers",producers},{"next_producers",next},{"candidates",candidates},
         {"work_iterations",VdfConsensus::config.workIterations},{"work_groups",VdfConsensus::config.workGroups},{"work_group_size",VdfConsensus::config.workGroupSize},
-        {"work_election_version",VdfConsensus::config.workElectionVersion},
+        {"work_election_version",state.electionVersion},
+        {"work_election_target_epoch",state.epoch+(state.electionVersion>=3?2:1)},
+        {"work_deferred_start_round",WorkRules::deferredStartEpoch},
+        {"work_verification_paused_for_block",WorkElection::GetProofPool().ElectionPaused()},
+        {"work_next_committee_verified",bool(verifiedNext)},
+        {"work_next_committee_valid_tickets",verifiedNext?verifiedNext->members.size():0},
+        {"work_next_committee_checked_tickets",verifiedNext?verifiedNext->checked:0},
         {"commit_start_slot",VdfConsensus::config.commitStartSlot},{"commit_end_slot",VdfConsensus::config.commitEndSlot},
         {"reveal_end_slot",VdfConsensus::config.revealEndSlot},{"ticket_end_slot",VdfConsensus::config.ticketEndSlot},
         {"first_proof_end_slot",VdfConsensus::config.firstProofEndSlot},{"second_ticket_end_slot",VdfConsensus::config.secondTicketEndSlot},

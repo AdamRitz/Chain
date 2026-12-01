@@ -1,4 +1,4 @@
-"""Package one fully tested Linux build for distribution without rebuilding each node."""
+"""Package one validated Linux build for distribution without rebuilding each node."""
 import argparse
 import io
 import json
@@ -10,6 +10,7 @@ import sys
 import tarfile
 
 sys.dont_write_bytecode = True
+from build_validation import CanPackage
 from vdf_build import Hash, SafePath, Sources
 
 
@@ -89,10 +90,10 @@ def Pack(release, output, libraries=(), runtime_dir=None):
     proof = json.loads(SafePath(release / 'build-proof.json').read_text(encoding='utf-8'))
     source_manifest = SafePath(release / 'source-manifest.json')
     source = json.loads(source_manifest.read_text(encoding='utf-8'))
-    if (proof.get('ok') is not True or proof.get('complete') is not True or
+    if (not CanPackage(proof) or
             proof.get('source_manifest_sha256') != Sources(release) or
             proof.get('binary_sha256') != Hash(SafePath(release / 'build/boost'))):
-        raise ValueError('Build must match its successful complete test proof')
+        raise ValueError('Build must match its successful declared validation profile')
     files = {'build-proof.json': (release / 'build-proof.json', '0644'),
              'source-manifest.json': (source_manifest, '0644')}
     binaries = ['boost', 'sender']

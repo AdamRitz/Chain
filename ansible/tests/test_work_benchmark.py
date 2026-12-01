@@ -102,7 +102,10 @@ class WorkBenchmarkTests(unittest.TestCase):
         for name in ('work_election_version', 'first_proof_end_slot', 'second_ticket_end_slot',
                      'first_ticket_percent', 'second_ticket_percent'):
             self.assertNotIn(name, legacy)
-        for version in (0, 3, True, '2'):
+        deferred = MakeGenesis({'accounts': []}, identities, 200, work_election_version=3)['vdf']
+        self.assertEqual(deferred['work_election_version'], 3)
+        self.assertEqual(deferred['ticket_end_slot'], 80)
+        for version in (0, 4, True, '2'):
             with self.subTest(version=version), self.assertRaises(ValueError):
                 MakeGenesis({'accounts': []}, identities, 200, work_election_version=version)
         rows = self.Rows()
@@ -142,6 +145,25 @@ class WorkBenchmarkTests(unittest.TestCase):
         self.assertTrue(benchmark.ElectionAdopted(rows, election))
         rows[-1]['vdf']['producers'] = list(reversed(election['committee']))
         self.assertFalse(benchmark.ElectionAdopted(rows, election))
+
+    def test_deferred_readiness_uses_verified_previous_collection(self):
+        genesis = {'vdf': {'enabled': True, 'work_election': True, 'producer_rotation': True,
+            'work_election_version': 2, 'consecutive_blocks': 32, 'producer_timeout_slots': 2,
+            'work_groups': 4, 'work_group_size': 8}}
+        rows = self.Rows()
+        for row in rows:
+            row['vdf'].update(work_election_version=3, work_next_committee_verified=True,
+                work_next_committee_valid_tickets=5, candidates=[], election_frozen=False)
+        self.assertFalse(benchmark.ConsensusReady(rows, genesis))
+        self.assertTrue(benchmark.ConsensusReady(rows, genesis, {'work-deferred-start-round': 32}))
+        elected = benchmark.MatureElection(rows)
+        self.assertEqual(elected['source_epoch'], 32)
+        self.assertFalse(benchmark.ElectionAdopted(rows, elected))
+        rows[0]['vdf']['work_next_committee_valid_tickets'] = 4
+        self.assertIsNone(benchmark.MatureElection(rows))
+        for row in rows:
+            row['vdf'].update(epoch=34, producers=elected['committee'])
+        self.assertTrue(benchmark.ElectionAdopted(rows, elected))
 
     def test_sender_uses_next_dataset_segment_and_sample_hashes(self):
         with tempfile.TemporaryDirectory() as temporary:

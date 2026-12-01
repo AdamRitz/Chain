@@ -96,6 +96,14 @@ class RuntimeSettingsError(ValueError):
 
 def ValidateRuntimeSettings(settings, rows):
     """Reject an old binary or a different executor/relay configuration before sending load."""
+    if 'work-deferred-start-round' in settings:
+        start = settings['work-deferred-start-round']
+        for index, row in enumerate(rows):
+            work = row.get('vdf', {})
+            epoch = work.get('epoch')
+            expected_version = 3 if isinstance(epoch, int) and epoch >= start else 2
+            if work.get('work_deferred_start_round') != start or work.get('work_election_version') != expected_version:
+                raise RuntimeSettingsError(f'Node {index} has a different Work upgrade round or protocol')
     if 'work-verify-threads' not in settings:
         return
     requested = settings['work-verify-threads']
@@ -274,7 +282,7 @@ def Arguments(plan, settings, producer_ids=None):
     return result
 
 
-def ConsensusReady(rows, genesis):
+def ConsensusReady(rows, genesis, settings=None):
     """Accept a statistics sweep crossing an epoch boundary, but never bootstrap."""
     config = genesis.get('vdf', {})
     if not config.get('enabled', bool(config)):
@@ -295,12 +303,16 @@ def ConsensusReady(rows, genesis):
                 state.get('producer_timeout_slots') != config.get('producer_timeout_slots', 8)):
             return False
         if config.get('work_election'):
+            version = config.get('work_election_version', 1)
+            upgrade = (settings or {}).get('work-deferred-start-round')
+            if upgrade is not None and epoch >= upgrade:
+                version = 3
             samples = config.get('work_groups', 4)*config.get('work_group_size', 8)
             if (not state.get('work_election') or state.get('work_sample_count', 0) != samples or
                     state.get('work_mature_rounds', 0) < samples or state.get('work_completed', 0) < samples or
                     state.get('work_iterations') != config.get('work_iterations', 65536) or
                     state.get('work_proof_version', 1) != config.get('work_proof_version', 1) or
-                    state.get('work_election_version', 1) != config.get('work_election_version', 1) or
+                    state.get('work_election_version', 1) != version or
                     state.get('work_groups') != config.get('work_groups', 4) or
                     state.get('work_group_size') != config.get('work_group_size', 8)):
                 return False
@@ -319,6 +331,12 @@ def MatureElection(rows):
     committee = first.get('next_producers', [])
     if len(committee) != min(5, len(rows)) or len(set(committee)) != len(committee):
         return None
+    if first.get('work_election_version', 1) >= 3:
+        if not all(row.get('work_election_version') == 3 and row.get('work_next_committee_verified') and
+                   row.get('work_next_committee_valid_tickets') == 5 and row.get('next_producers') == committee for row in states):
+            return None
+        return {'election_epoch': first['epoch'], 'source_epoch': first['epoch'] - 1,
+                'committee': committee, 'sample_count': first['work_sample_count']}
     if not all(row.get('election_frozen') and len(row.get('candidates', [])) >= len(committee) and
                row.get('next_producers') == committee for row in states):
         return None
@@ -539,6 +557,10 @@ class SparseCluster(ExistingCluster.Cluster):
         error, rows, common, mature_election = '', [], None, None
         snapshot = self.workers.context.get('snapshot', {})
         minimum_election = (snapshot['height']-2)//160+1 if snapshot else 0
+        settings = self.workers.context.get('node_settings', {})
+        upgrade = settings.get('work-deferred-start-round')
+        if upgrade is not None:
+            minimum_election = max(minimum_election, upgrade + 1)
         while True:
             try:
                 # Force fresh counters here: cached head-only replies retain old VDF lists.
@@ -546,7 +568,7 @@ class SparseCluster(ExistingCluster.Cluster):
                 ValidateRuntimeSettings(self.workers.context.get('node_settings', {}), rows)
                 peers_ready = all(not row['failed'] and row['peers'] >= len(node['neighbors'])
                                   for node, row in zip(self.plan['nodes'], rows))
-                if peers_ready and ConsensusReady(rows, self.genesis):
+                if peers_ready and ConsensusReady(rows, self.genesis, settings):
                     common = self.Common(rows)
                     config = self.genesis.get('vdf', {})
                     required = 1 + 2 * int(config.get('epoch_blocks', 32)) if config.get('enabled', bool(config)) else 1
@@ -557,6 +579,8 @@ class SparseCluster(ExistingCluster.Cluster):
                             if candidate and candidate['election_epoch'] >= minimum_election:
                                 mature_election = candidate
                     election_ready = not config.get('work_election') or ElectionAdopted(rows, mature_election)
+                    if upgrade is not None and mature_election:
+                        required = max(required, 2 + (mature_election['election_epoch'] + 1) * config['epoch_blocks'])
                     if common and common['height'] >= required and election_ready:
                         Save(self.output / name, {'nodes': rows, 'common': common, 'mature_election': mature_election})
                         self.cached_stats, self.last_stats = None, 0

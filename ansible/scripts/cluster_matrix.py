@@ -29,7 +29,9 @@ def Settings(thread, network):
     return {**COMMON, 'work-verify-threads': THREADS[thread], 'tx-push-peers': NETWORKS[network][1]}
 
 
-def Prepare(nodes, output, cluster='thread-network', seed=1, port=28089):
+def Prepare(nodes, output, cluster='thread-network', seed=1, port=28089, deferred_start_round=None):
+    if deferred_start_round is not None and (type(deferred_start_round) is not int or not 1 <= deferred_start_round <= 2**64 - 3):
+        raise ValueError('Invalid Work upgrade round')
     rows = [{**row, 'port': port} for row in nodes]
     if len(rows) < 17:
         raise ValueError('N4 requires at least 17 distinct nodes')
@@ -44,7 +46,10 @@ def Prepare(nodes, output, cluster='thread-network', seed=1, port=28089):
         for network, (degree, push) in NETWORKS.items():
             name = f'{thread}-{network}'
             settings = output / f'{name}.json'
-            quick.Save(settings, Settings(thread, network))
+            options = Settings(thread, network)
+            if deferred_start_round is not None:
+                options['work-deferred-start-round'] = deferred_start_round
+            quick.Save(settings, options)
             plan = output / f'plan-{degree}.json'
             cases[name] = {'thread': thread, 'network': network, 'degree': degree, 'push': push,
                            'settings': settings.name, 'settings_sha256': Digest(settings),
@@ -52,6 +57,8 @@ def Prepare(nodes, output, cluster='thread-network', seed=1, port=28089):
     value = {'schema': 1, 'nodes': len(rows), 'consensus': CONSENSUS, 'cases': cases,
              'screen_seconds': 70, 'final_seconds': 300, 'target_tps': 10000,
              'recommended_order': ['A-N0', 'B-N0', 'C-N0', 'B-N1', 'B-N2', 'B-N3', 'B-N4']}
+    if deferred_start_round is not None:
+        value['deferred_start_round'] = deferred_start_round
     quick.Save(output / 'matrix.json', value)
     return value
 
@@ -72,7 +79,13 @@ def LoadCase(path, name):
             raise ValueError('Changed matrix file: ' + key)
         return result
     settings, plan = File('settings'), File('plan')
-    if Read(settings) != Settings(case['thread'], case['network']):
+    expected_settings = Settings(case['thread'], case['network'])
+    if 'deferred_start_round' in matrix:
+        start = matrix['deferred_start_round']
+        if type(start) is not int or not 1 <= start <= 2**64 - 3:
+            raise ValueError('Invalid Work upgrade round')
+        expected_settings['work-deferred-start-round'] = start
+    if Read(settings) != expected_settings:
         raise ValueError('Thread, relay or block settings differ from the comparison')
     graph = Read(plan)
     degree, push = NETWORKS[case['network']]
@@ -83,7 +96,7 @@ def LoadCase(path, name):
     return matrix, case, plan, settings
 
 
-def CheckSnapshot(path):
+def CheckSnapshot(path, deferred_start_round=None):
     snapshot = Read(path)
     genesis = Path(snapshot['genesis'])
     # Snapshot manifests already used by cluster_quick contain absolute paths.
@@ -92,12 +105,14 @@ def CheckSnapshot(path):
     config = Read(genesis).get('vdf', {})
     if any(config.get(key) != value for key, value in CONSENSUS.items()):
         raise ValueError('Snapshot must use Work T=3000000, four groups of 16 and the existing block schedule')
+    if deferred_start_round is not None and deferred_start_round <= (snapshot['height'] - 2) // config['epoch_blocks']:
+        raise ValueError('Work upgrade must follow the retained history')
     if snapshot.get('height', 0) < 10401:
         raise ValueError('Use the prepared 65-round Work history')
 
 
 def QuickArguments(args):
-    _, case, plan, settings = LoadCase(args.matrix, args.case)
+    matrix, case, plan, settings = LoadCase(args.matrix, args.case)
     command = ['stage' if args.action == 'stage' else 'test', '--plan', str(plan),
                '--output', str(args.output), '--release-id', args.release_id,
                '--package', str(args.package), '--package-sha256', args.package_sha256,
@@ -111,7 +126,7 @@ def QuickArguments(args):
         return command
     if not all((args.work_snapshot, args.sender, args.dataset, args.dataset_genesis, args.dataset_manifest)):
         raise ValueError('Run requires the retained Work snapshot, signed dataset, account genesis, dataset manifest and release sender')
-    CheckSnapshot(args.work_snapshot)
+    CheckSnapshot(args.work_snapshot, matrix.get('deferred_start_round'))
     duration = 300 if args.phase == 'final' else 70
     command += ['--staged', '--sender', str(args.sender), '--dataset', str(args.dataset),
                 '--dataset-genesis', str(args.dataset_genesis), '--dataset-manifest', str(args.dataset_manifest),
@@ -157,6 +172,7 @@ def Parser():
     prepare.add_argument('--cluster', default='thread-network')
     prepare.add_argument('--seed', type=int, default=1)
     prepare.add_argument('--port', type=int, default=28089)
+    prepare.add_argument('--deferred-start-round', type=int, help='Activate i+2 elections at this future round while reusing the existing history')
     for action in ('stage', 'run'):
         item = actions.add_parser(action)
         item.add_argument('--matrix', type=Path, required=True)
@@ -180,7 +196,7 @@ def Parser():
 def Main():
     args = Parser().parse_args()
     if args.action == 'prepare':
-        result = Prepare(Read(args.nodes), args.output, args.cluster, args.seed, args.port)
+        result = Prepare(Read(args.nodes), args.output, args.cluster, args.seed, args.port, args.deferred_start_round)
         print(json.dumps({'nodes': result['nodes'], 'cases': len(result['cases']),
                           'matrix': str(args.output / 'matrix.json')}))
         return 0

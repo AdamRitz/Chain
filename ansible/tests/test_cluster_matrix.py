@@ -35,6 +35,22 @@ class MatrixTests(unittest.TestCase):
             self.assertEqual(matrix.Read(plan)['graph']['min_degree'], case['degree'])
         self.assertEqual(self.value['cases']['A-N0']['plan'], self.value['cases']['C-N1']['plan'])
 
+    def test_deferred_upgrade_reuses_original_genesis_and_fixes_runtime_round(self):
+        root = self.root / 'deferred'
+        prepared = matrix.Prepare(self.nodes, root, deferred_start_round=66)
+        self.assertEqual(prepared['consensus'], matrix.CONSENSUS)
+        _, _, _, settings = matrix.LoadCase(root / 'matrix.json', 'B-N0')
+        self.assertEqual(matrix.Read(settings)['work-deferred-start-round'], 66)
+        row = {'vdf': {'epoch': 65, 'work_election_version': 2, 'work_deferred_start_round': 66}}
+        ValidateRuntimeSettings({'work-deferred-start-round': 66}, [row])
+        row['vdf'].update(epoch=66, work_election_version=3)
+        ValidateRuntimeSettings({'work-deferred-start-round': 66}, [row])
+        row['vdf']['work_deferred_start_round'] = 67
+        with self.assertRaises(ValueError):
+            ValidateRuntimeSettings({'work-deferred-start-round': 66}, [row])
+        with self.assertRaises(ValueError):
+            matrix.Prepare(self.nodes, self.root / 'invalid', deferred_start_round=0)
+
     def test_increasing_degree_preserves_every_old_connection(self):
         for count in (100, 1000, 1024):
             graphs = [Graph(count, degree, 1, 'nested-v1') for degree in (8, 12, 16)]

@@ -57,6 +57,7 @@ private:
     std::size_t nextOrdinary_ = 1;
     bool used_ = false;
     bool stopping_ = false;
+    bool electionPaused_ = false;
     Metrics metrics_;
     inline static thread_local Pool* current_ = nullptr;
 
@@ -64,16 +65,20 @@ private:
         return queues_[0].empty() && queues_[1].empty() && queues_[2].empty();
     }
 
+    bool AvailableLocked(std::size_t kind) const {
+        return !queues_[kind].empty() && (kind != 2 || !electionPaused_ || stopping_);
+    }
+
     std::size_t SelectLocked() {
         // Blocks run first. After eight block tasks, allow one other task so
         // transaction admission and an election can still finish under load.
-        if (!queues_[0].empty() &&
-            (blockStreak_ < 8 || (queues_[1].empty() && queues_[2].empty()))) {
+        if (AvailableLocked(0) &&
+            (blockStreak_ < 8 || (!AvailableLocked(1) && !AvailableLocked(2)))) {
             ++blockStreak_;
             return 0;
         }
         blockStreak_ = 0;
-        const auto selected = !queues_[nextOrdinary_].empty() ? nextOrdinary_ : 3 - nextOrdinary_;
+        const auto selected = AvailableLocked(nextOrdinary_) ? nextOrdinary_ : 3 - nextOrdinary_;
         nextOrdinary_ = 3 - selected;
         return selected;
     }
@@ -82,7 +87,7 @@ private:
         current_ = this;
         std::unique_lock lock(mutex_);
         for (;;) {
-            ready_.wait(lock, [&] { return stopping_ || !EmptyLocked(); });
+            ready_.wait(lock, [&] { return stopping_ || AvailableLocked(0) || AvailableLocked(1) || AvailableLocked(2); });
             if (EmptyLocked() && stopping_) break;
             const auto selected = SelectLocked();
             auto& queue = queues_[selected];
@@ -168,6 +173,13 @@ public:
     }
 
     [[nodiscard]] bool IsWorker() const { return current_ == this; }
+    // Leave paused work in the queue, so shared workers remain available for
+    // transaction and block verification. A running group finishes normally.
+    void SetElectionPaused(bool value) {
+        { std::lock_guard lock(mutex_); electionPaused_ = value; }
+        ready_.notify_all();
+    }
+    [[nodiscard]] bool ElectionPaused() const { std::lock_guard lock(mutex_); return electionPaused_; }
     [[nodiscard]] std::size_t ThreadCount() const { std::lock_guard lock(mutex_); return threadCount_; }
     [[nodiscard]] std::size_t Pending(Priority priority) const {
         std::lock_guard lock(mutex_); return queues_[static_cast<std::size_t>(priority)].size();

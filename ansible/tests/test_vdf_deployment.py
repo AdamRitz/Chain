@@ -117,6 +117,32 @@ class BuildTests(unittest.TestCase):
         self.assertFalse(result['complete'])
         self.assertFalse((self.release / 'build-proof.json').exists())
 
+    def test_deferred_profile_records_only_its_checks_and_can_be_reused(self):
+        from build_validation import DEFERRED_TESTS, DEFERRED_TARGETS, CanPackage
+        self.args.validation_profile = 'deferred-election'
+        self.args.require_test = []
+        self.names = sorted(DEFERRED_TESTS)
+        result = self.Build()
+        self.assertFalse(result['complete'])
+        self.assertTrue(CanPackage(result))
+        self.assertEqual(result['targets'], DEFERRED_TARGETS)
+        self.assertTrue(any(call[0] == 'readelf' for call in self.calls))
+        self.assertFalse(self.Build()['changed'])
+        self.assertFalse(CanPackage(dict(result, tests=result['tests'][:-1])))
+        self.assertFalse(CanPackage(dict(result, targets=result['targets'][:-1])))
+
+    def test_deferred_profile_requires_every_named_check_and_no_custom_filter(self):
+        from build_validation import DEFERRED_TESTS
+        self.args.validation_profile = 'deferred-election'
+        self.args.require_test = []
+        self.names = sorted(DEFERRED_TESTS)[:-1]
+        with self.assertRaisesRegex(ValueError, 'not registered'):
+            self.Build()
+        self.assertFalse((self.release / 'build-proof.json').exists())
+        self.args.test_regex = 'WorkRulesCorrectness'
+        with self.assertRaisesRegex(ValueError, 'fixed test set'):
+            self.Build()
+
     def test_failed_test_preserves_result_and_refuses_attempt_reuse(self):
         self.fail_ctest = True
         with self.assertRaisesRegex(RuntimeError, 'deliberate'):

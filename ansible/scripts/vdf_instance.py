@@ -11,6 +11,7 @@ import subprocess
 import time
 
 from vdf_build import Hash, SafePath, Save, Sources
+from build_validation import CanPackage
 
 
 SYSTEMD_ROOT = Path('/etc/systemd/system')
@@ -121,7 +122,7 @@ def Validate(request):
         binary = SafePath(release / 'build' / 'boost')
     else:
         raise ValueError('Unknown release format')
-    if (proof.get('ok') is not True or proof.get('complete') is not True or proof.get('binary_sha256') != Hash(binary) or
+    if (not CanPackage(proof) or proof.get('binary_sha256') != Hash(binary) or
             proof.get('source_manifest_sha256') != Sources(release)):
         raise ValueError('Release no longer matches its successful build/test proof')
     argv = [str(binary), '--config', str(paths['config_path']), '--data', str(paths['data_dir']),

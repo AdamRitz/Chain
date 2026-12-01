@@ -452,6 +452,70 @@ void TestScheduling(const Fixture& f) {
 }
 } // namespace
 
+void TestDeferredElection(const Fixture& f) {
+    auto config=TwoStageConfig(f);config.workElectionVersion=3;
+    config.workIterations=4096;config.workGroups=1;config.workGroupSize=1;
+    config.firstTicketPercent=99;config.secondTicketPercent=100;
+    auto state=rules::Initialize(config,f.chainId,2,1000,f.anchor,config.bootstrapProducers,999);
+    state=rules::ForSlot(state,1100,config);
+    const auto context=rules::TicketContextFor(state,config);
+    Require(context.targetEpoch==4&&rules::BeaconContextFor(state).targetEpoch==4,"Election does not target i+2");
+    election::Digest anchor{};anchor[0]=41;
+    const election::AnchorLookup lookup=[&](std::uint64_t round,election::Digest& out){out=anchor;return round==0;};
+    std::vector<std::pair<election::Ticket,election::SecretKey>> candidates;
+    for(std::size_t i=0;i<6;++i) {
+        std::array<std::uint8_t,32> seed{};seed.fill(static_cast<std::uint8_t>(31+i));
+        election::PublicKey pk{};election::SecretKey sk{};
+        crypto_sign_seed_keypair(pk.data(),sk.data(),seed.data());
+        chain::work_batch_vdf::Engine engine({context.chainId,pk,context.iterations,1});
+        const std::array<election::OutputRecord,1> records{engine.Eval({0,anchor,{}})};
+        const auto group=election::CreateGroup(context.chainId,pk,0,records,context.iterations);
+        candidates.emplace_back(election::CreateTicket(context,sk,{},[&](std::uint64_t index,election::Group& out){out=group;return index==0;}),sk);
+    }
+    std::sort(candidates.begin(),candidates.end(),[](const auto& a,const auto& b){return rules::TicketLess(a.first,b.first);});
+    // A signed candidate can submit an invalid equation; it must never win.
+    candidates.front().first.groups[0].proof[0]^=1;
+    election::SignTicket(candidates.front().first,candidates.front().second);
+    rules::Delta announcements;announcements.version=3;
+    rules::Delta tickets;tickets.version=3;
+    for(const auto& [ticket,key]:candidates){announcements.announcements.push_back(rules::MakeAnnouncement(ticket,key));tickets.tickets.push_back(ticket);}
+    state=rules::ValidateDelta(state,announcements,1100,lookup,config);
+    const auto before=rules::proofCache.Size();
+    Require(rules::VerifyDeltaProofs(tickets,config),"Submitted data incorrectly required VDF mathematics");
+    state=rules::ValidateDelta(state,tickets,1120,lookup,config);
+    Require(rules::proofCache.Size()==before&&state.pool.size()==6,"Submission ran VDF checks or lost candidates");
+    auto tampered=tickets;tampered.tickets[0].signature[0]^=1;
+    Require(!rules::VerifyDeltaProofs(tampered,config),"Deferred submission accepted an invalid signature");
+    const election::AnchorLookup wrong=[&](std::uint64_t round,election::Digest& out){if(!lookup(round,out))return false;out[0]^=1;return true;};
+    auto collected=rules::ValidateDelta(rules::ForSlot(rules::Initialize(config,f.chainId,2,1000,f.anchor,config.bootstrapProducers,999),1100,config),announcements,1100,lookup,config);
+    Reject([&]{(void)rules::ValidateDelta(collected,tickets,1120,wrong,config);},"Deferred proof accepted the wrong history");
+    Reject([&]{(void)rules::ValidateDelta(collected,tickets,1140,lookup,config);},"Proof submission deadline moved");
+    rules::Delta close;close.version=3;close.finalization=rules::ExpectedFinalization(state,1140,config);
+    Require(close.finalization->nextCommittee.empty(),"Unverified candidates became the committee");
+    rules::Delta decoded;Require(rules::DecodeDelta(rules::EncodeDelta(close),decoded)&&decoded==close,"Deferred close codec failed");
+    auto frozen=rules::ValidateDelta(state,close,1140,lookup,config);
+    frozen.blocksProduced=160;frozen.lastSlot=1159;
+    auto following=rules::ForNextEpoch(frozen,1160,f.anchor,config);
+    Require(following.committee==state.committee&&following.pendingElection,"Committee changed at i+1");
+    const auto result=rules::deferredElections.Verify(following.pendingElection,rules::proofCache,rules::GetProofVerifier()).get();
+    Require(result.checked==6&&result.members.size()==5&&result.members.front()==candidates[1].first.publicKey,
+        "Invalid smaller ticket was elected or valid replacements were skipped");
+    following.frozen=true;following.blocksProduced=160;following.lastSlot=1319;
+    following.submittedElection=rules::MakeDeferredElection(following);
+    const auto active=rules::ForNextEpoch(following,1320,f.anchor,config);
+    Require(active.committee==result.members,"Verified committee did not activate at i+2");
+    const auto originalId=frozen.submittedElection->id;
+    auto other=frozen;other.anchor[0]^=1;
+    Require(rules::MakeDeferredElection(other)->id!=originalId,"Reorganization reused another branch election");
+    other=frozen;other.pool={};
+    Require(rules::ResolveDeferredCommittee(rules::MakeDeferredElection(other),state.committee)==state.committee,
+        "Fewer than five valid candidates replaced the existing committee");
+    rules::deferredStartEpoch=66;
+    const auto old=TwoStageConfig(f);
+    Require(rules::ElectionVersion(old,65)==2&&rules::ElectionVersion(old,66)==3,"Scheduled upgrade moved historical rules");
+    rules::deferredStartEpoch=UINT64_MAX;
+}
+
 int main() {
     try {
         Require(sodium_init() >= 0, "Sodium initialization failed");
@@ -461,6 +525,7 @@ int main() {
         TestBeaconAndFinalization(fixture);
         TestTwoStageReplacement(fixture);
         TestAggregateTicket(fixture);
+        TestDeferredElection(fixture);
         TestScheduling(fixture);
         std::cout << "Work rules tests passed\n";
         return 0;

@@ -118,10 +118,10 @@ void SetGenesisUsers(const nlohmann::json& config) {
         if (settings.contains("second_ticket_end_slot")) vdf.secondTicketEndSlot=ReadUserNumber(settings.at("second_ticket_end_slot"));
         if (settings.contains("first_ticket_percent")) vdf.firstTicketPercent=ReadUserNumber(settings.at("first_ticket_percent"));
         if (settings.contains("second_ticket_percent")) vdf.secondTicketPercent=ReadUserNumber(settings.at("second_ticket_percent"));
-        if (vdf.workElectionVersion!=2&&(settings.contains("first_proof_end_slot")||
+        if (vdf.workElectionVersion<2&&(settings.contains("first_proof_end_slot")||
             settings.contains("second_ticket_end_slot")||settings.contains("first_ticket_percent")||
             settings.contains("second_ticket_percent")))
-            throw invalid_argument("Two-stage election parameters require work_election_version 2");
+            throw invalid_argument("Two-stage election parameters require work_election_version 2 or 3");
         if (settings.contains("bootstrap_producers")) {
             const auto& keys=settings.at("bootstrap_producers");
             if (!keys.is_array()||keys.empty()||keys.size()>5) throw invalid_argument("bootstrap_producers requires 1..5 public keys");

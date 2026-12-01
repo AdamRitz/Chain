@@ -222,7 +222,7 @@ def Parser():
     parser.add_argument('--work-group-size', type=int, default=16)
     parser.add_argument('--work-proof-version', type=int, choices=(1, 2), default=2,
                         help='New Work chain: 1 independent proofs, 2 aggregate proofs of work-group-size rounds')
-    parser.add_argument('--work-election-version', type=int, choices=(1, 2), default=2,
+    parser.add_argument('--work-election-version', type=int, choices=(1, 2, 3), default=2,
                         help='New Work chain: 1 single collection, 2 collect and verify at 5%% then 15%%')
     parser.add_argument('--consensus-timeout', type=float,
                         help='Wait for consensus; new Work chains derive the default from required history, within 1800..2400 seconds')

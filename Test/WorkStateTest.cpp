@@ -600,6 +600,52 @@ void QueueAncestors(const Branch& branch) {
     }
 }
 
+void TestDeferredStateRecovery(const std::filesystem::path& directory,const std::vector<Wallet>& wallets) {
+    auto genesis=GetGenesisConfig();
+    genesis["vdf"]["work_election_version"]=3;
+    genesis["vdf"]["work_groups"]=1;genesis["vdf"]["work_group_size"]=1;
+    genesis["vdf"]["first_ticket_percent"]=99;genesis["vdf"]["second_ticket_percent"]=100;
+    SetGenesisUsers(genesis);ClearVdfExtensionCache();ClearWorkStateCache();ClearForkCache();
+    InitDB(directory.string(),true);GenerateGenesisBlock();
+    Branch branch(DBReadCurrentBlock(),wallets,0,5);
+    const auto commit=[&](const ForkEntry& entry){
+        Require(DBCheckBlockUsers(entry.second)&&DBCommitBlock(entry.first.hash,entry.second),"Deferred block rejected");
+    };
+    while(branch.blocks.size()<25)commit(branch.Add());
+    const auto state=rules::ForSlot(branch.state,branch.state.startSlot+5,legacy::config);
+    const auto context=rules::TicketContextFor(state,legacy::config);
+    Require(state.epoch==2&&context.targetEpoch==4,"Deferred recovery fixture targeted wrong round");
+    std::vector<election::Ticket> tickets;std::vector<rules::Announcement> announcements;
+    for(std::size_t i=1;i<7;++i) {
+        const auto& wallet=wallets[i];
+        chain::work_batch_vdf::Engine engine({genesisRoot,wallet.public_key,context.iterations,1});
+        const std::array<election::OutputRecord,1> output{engine.Eval({0,branch.Anchor(0),{}})};
+        const auto group=election::CreateGroup(genesisRoot,wallet.public_key,0,output,context.iterations);
+        tickets.push_back(election::CreateTicket(context,wallet.private_key,{},
+            [&](std::uint64_t index,election::Group& out){out=group;return index==0;}));
+        announcements.push_back(rules::MakeAnnouncement(tickets.back(),wallet.private_key));
+    }
+    commit(branch.Add({},announcements));commit(branch.Add(tickets));commit(branch.Add());
+    Require(CurrentState().submittedElection&&CurrentState().submittedElection->tickets.size()==6,"Lost closed submissions");
+    const auto submissionId=CurrentState().submittedElection->id;
+    ClearVdfExtensionCache();ClearWorkStateCache();
+    Require(CurrentState().submittedElection->id==submissionId,"Cold replay changed submitted election");
+    while(branch.blocks.size()<31)commit(branch.Add());
+    Require(CurrentState().epoch==3&&CurrentState().committee==legacy::config.bootstrapProducers&&
+        CurrentState().pendingElection&&CurrentState().pendingElection->id==submissionId,"i+1 activated the new election early");
+    ClearVdfExtensionCache();ClearWorkStateCache();
+    Require(CurrentState().pendingElection->id==submissionId,"Restart lost the previous round submissions");
+    auto expected=tickets;std::sort(expected.begin(),expected.end(),rules::TicketLess);
+    std::vector<election::PublicKey> members;for(std::size_t i=0;i<5;++i)members.push_back(expected[i].publicKey);
+    while(branch.blocks.size()<41)commit(branch.Add());
+    Require(CurrentState().epoch==4&&CurrentState().committee==members,"i+2 did not adopt the verified committee");
+    const auto head=DBReadCurrentBlock();db.reset();ClearVdfExtensionCache();ClearWorkStateCache();
+    rules::deferredElections.Clear();rules::proofCache.Clear();
+    InitDB(directory.string(),true);GenerateGenesisBlock();
+    Require(DBReadCurrentBlock()==head&&CurrentState().committee==members,"Cold restart could not verify deferred committee history");
+    db.reset();ClearForkCache();
+}
+
 void TestTwoStageStateRecovery(const std::filesystem::path& directory, const std::vector<Wallet>& wallets) {
     auto bootstrap = nlohmann::json::array();
     for (std::size_t i = 0; i < 5; ++i) bootstrap.push_back(U32ToHex(wallets[i].public_key));
@@ -781,6 +827,7 @@ int main(int argc, char** argv) {
         TestWorkBlockValidationReuse(directory / "validation-reuse",wallets);
         TestPreparedTicketBroadcastTiming(directory / "broadcast", wallets);
         TestTwoStageStateRecovery(directory / "two-stage", wallets);
+        TestDeferredStateRecovery(directory / "deferred", wallets);
         std::cout << "Work state checks passed. Database: " << directory.string() << '\n';
         return 0;
     } catch (const std::exception& error) {

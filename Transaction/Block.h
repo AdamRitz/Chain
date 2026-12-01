@@ -263,9 +263,11 @@ bool PrepareBlockVerification(const vector<uint8_t>& data,Block& block,vector<bo
         delta=make_shared<chain::work_consensus::Delta>();
         if (!block.vdf->work || !chain::work_consensus::DecodeDelta(*block.vdf->work,*delta)) return false;
         const auto round=chain::vdf_consensus::Epoch(block.height);
-        if (round==UINT64_MAX) return false;
+        const auto version=chain::work_consensus::ElectionVersion(chain::vdf_consensus::config,round);
+        const auto delay=version>=3?2ULL:1ULL;
+        if (round>UINT64_MAX-delay||delta->version!=version) return false;
         for (const auto& ticket:delta->tickets) {
-            if (ticket.context.chainId!=genesisRoot || ticket.context.targetEpoch!=round+1 ||
+            if (ticket.context.chainId!=genesisRoot || ticket.context.targetEpoch!=round+delay ||
                 ticket.context.matureRounds!=(round?round-1:0)) return false;
         }
         if (!chain::work_consensus::CheckDeltaProofShape(*delta,chain::vdf_consensus::config)) return false;

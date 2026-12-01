@@ -55,14 +55,14 @@ def Ticket(data):
 
 
 def Delta(data):
-    Require(len(data) >= 5 and data[0] in (1, 2), 'Work delta version')
+    Require(len(data) >= 5 and data[0] in (1, 2, 3), 'Work delta version')
     version = data[0]
     commits, reveals, tickets, final = data[1:5]
     # Historical blocks can contain ten tickets; Audit checks the new producer policy.
     Require(commits <= 5 and reveals <= 5 and tickets <= 10 and final <= 1, 'Work delta counts')
     offset, records, announcements = 5, [], []
     announced_count = 0
-    if version == 2:
+    if version >= 2:
         Require(len(data) >= 9, 'Work announcement count available')
         announced_count, = struct.unpack_from('<I', data, offset)
         Require(announced_count <= 2048, 'Work announcement limit')
@@ -100,7 +100,7 @@ def Delta(data):
         Require(offset < len(data), 'Finalization committee count available')
         members = data[offset]
         offset += 1
-        Require(1 <= members <= 5 and offset + members * 32 <= len(data), 'Finalization committee size')
+        Require((0 if version == 3 else 1) <= members <= 5 and offset + members * 32 <= len(data), 'Finalization committee size')
         committee = [data[offset + i * 32:offset + (i + 1) * 32].hex() for i in range(members)]
         offset += members * 32
         result['finalization'] = {'seed': seed, 'committee': committee, 'missing': missing}

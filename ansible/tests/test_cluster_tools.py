@@ -174,7 +174,7 @@ class DistributionTests(unittest.TestCase):
     def test_partial_or_modified_build_cannot_be_packaged(self):
         self.proof['complete'] = False
         (self.source_release / 'build-proof.json').write_text(json.dumps(self.proof))
-        with self.assertRaisesRegex(ValueError, 'complete test proof'):
+        with self.assertRaisesRegex(ValueError, 'validation profile'):
             release.Pack(self.source_release, self.root / 'bad.tar.gz')
         self.proof['complete'] = True
         (self.source_release / 'build-proof.json').write_text(json.dumps(self.proof))
@@ -187,6 +187,17 @@ class DistributionTests(unittest.TestCase):
         (staged / 'bin/boost').write_bytes(b'\x7fELFchanged')
         with self.assertRaisesRegex(ValueError, 'checksum mismatch'):
             instance.Validate(self.Request(staged))
+
+    def test_deferred_profile_can_be_distributed_and_deployed(self):
+        from build_validation import DEFERRED_TESTS, DEFERRED_TARGETS
+        self.proof.update(complete=False, validation_profile='deferred-election',
+                          tests=sorted(DEFERRED_TESTS), test_count=len(DEFERRED_TESTS),
+                          targets=DEFERRED_TARGETS)
+        (self.source_release / 'build-proof.json').write_text(json.dumps(self.proof))
+        staged = self.Package()
+        _, _, arguments, _, _, proof = instance.Validate(self.Request(staged))
+        self.assertEqual(arguments[0], str(staged / 'bin/boost'))
+        self.assertFalse(proof['complete'])
 
     def test_existing_staged_release_is_bound_to_package_manifest_and_files(self):
         staged = self.Package()
@@ -557,7 +568,8 @@ class EntryPointTests(unittest.TestCase):
             destination = root / 'ansible/scripts'
             destination.mkdir(parents=True)
             for name in ('cluster_release.py', 'cluster_control.py', 'cluster_benchmark.py',
-                         'cluster_plan.py', 'cluster_quick.py', 'vdf_build.py', 'vdf_instance.py', 'stage_release.py'):
+                         'cluster_plan.py', 'cluster_quick.py', 'vdf_build.py', 'vdf_instance.py', 'stage_release.py',
+                         'build_validation.py'):
                 shutil.copyfile(scripts / name, destination / name)
             (root / 'Test').mkdir()
             for name in ('Cluster.py', 'ClusterWorker.py', 'Netem.py', 'NetworkTest.py', 'Experiments.py', 'TransactionIngress.py'):

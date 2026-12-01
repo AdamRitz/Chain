@@ -1,6 +1,7 @@
 #pragma once
 
 #include "VdfRules.h"
+#include "DeferredWorkElection.h"
 #include "../Crypto/WorkElection.h"
 
 #include <atomic>
@@ -19,6 +20,12 @@ using work_election::Reveal;
 using work_election::Ticket;
 using work_election::AnchorLookup;
 
+// Explicit upgrade height for an existing test chain. Configured once before
+// opening its database; persisted there and identical on every cluster node.
+inline std::uint64_t deferredStartEpoch = std::numeric_limits<std::uint64_t>::max();
+inline std::uint64_t ElectionVersion(const Config& config, std::uint64_t epoch) {
+    return config.workElectionVersion == 2 && epoch >= deferredStartEpoch ? 3 : config.workElectionVersion;
+}
 inline constexpr std::size_t kPoolSize = 10;
 inline constexpr std::size_t kMaxAnnouncements = 2048;
 inline work_election::VerificationCache proofCache;
@@ -66,6 +73,9 @@ struct Delta {
 struct State {
     Digest chainId{};
     std::uint64_t epoch = 0;
+    std::uint64_t electionVersion = 1;
+    std::shared_ptr<const DeferredElection> pendingElection;
+    std::shared_ptr<const DeferredElection> submittedElection;
     std::uint64_t startSlot = 0;
     std::uint64_t lastSlot = 0;
     Digest anchor{};
@@ -99,9 +109,9 @@ struct Schedule {
 [[nodiscard]] inline std::uint8_t CollectionStage(const State& state, std::uint64_t slot, const Config& config) {
     if (state.frozen) return 0;
     const auto offset = Offset(state, slot);
-    if (config.workElectionVersion == 2 && state.firstStageComplete && offset >= config.firstProofEndSlot) return 0;
+    if (ElectionVersion(config, state.epoch) == 2 && state.firstStageComplete && offset >= config.firstProofEndSlot) return 0;
     if (offset >= config.revealEndSlot && offset < config.ticketEndSlot) return 1;
-    if (config.workElectionVersion == 2 && offset >= config.firstProofEndSlot && offset < config.secondTicketEndSlot)
+    if (ElectionVersion(config, state.epoch) >= 2 && offset >= config.firstProofEndSlot && offset < config.secondTicketEndSlot)
         return 2;
     return 0;
 }
@@ -109,10 +119,10 @@ struct Schedule {
 [[nodiscard]] inline std::uint8_t VerificationStage(const State& state, std::uint64_t slot, const Config& config) {
     if (state.frozen) return 0;
     const auto offset = Offset(state, slot);
-    if (config.workElectionVersion == 2 && state.firstStageComplete && offset >= config.firstProofEndSlot) return 0;
-    if (offset >= config.ticketEndSlot && offset < (config.workElectionVersion == 2 ? config.firstProofEndSlot : config.proofEndSlot))
+    if (ElectionVersion(config, state.epoch) == 2 && state.firstStageComplete && offset >= config.firstProofEndSlot) return 0;
+    if (offset >= config.ticketEndSlot && offset < (ElectionVersion(config, state.epoch) >= 2 ? config.firstProofEndSlot : config.proofEndSlot))
         return 1;
-    if (config.workElectionVersion == 2 && offset >= config.secondTicketEndSlot && offset < config.proofEndSlot)
+    if (ElectionVersion(config, state.epoch) >= 2 && offset >= config.secondTicketEndSlot && offset < config.proofEndSlot)
         return 2;
     return 0;
 }
@@ -184,14 +194,14 @@ struct Schedule {
 [[nodiscard]] inline bool CanFinalize(const State& state, std::uint64_t slot, const Config& config) {
     if (state.frozen || !state.seedReady) return false;
     if (Offset(state, slot) >= config.proofEndSlot) return true;
-    return config.workElectionVersion == 2 && state.firstStageComplete &&
+    return ElectionVersion(config, state.epoch) == 2 && state.firstStageComplete &&
         Offset(state, slot) >= config.firstProofEndSlot;
 }
 
 [[nodiscard]] inline work_election::BeaconContext BeaconContextFor(const State& state) {
-    if (state.epoch == std::numeric_limits<std::uint64_t>::max())
+    if (state.epoch > std::numeric_limits<std::uint64_t>::max() - (state.electionVersion >= 3 ? 2 : 1))
         throw std::invalid_argument("Work epoch overflow");
-    return {state.chainId, state.epoch + 1, state.anchor};
+    return {state.chainId, state.epoch + (state.electionVersion >= 3 ? 2 : 1), state.anchor};
 }
 
 [[nodiscard]] inline State Initialize(const Config& config, const Digest& chainId,
@@ -208,6 +218,7 @@ struct Schedule {
     State state;
     state.chainId = chainId;
     state.epoch = epoch;
+    state.electionVersion = ElectionVersion(config, epoch);
     state.startSlot = startSlot;
     state.lastSlot = lastSlot;
     state.anchor = anchor;
@@ -215,13 +226,44 @@ struct Schedule {
     return state;
 }
 
+[[nodiscard]] inline std::shared_ptr<const DeferredElection> MakeDeferredElection(const State& state) {
+    auto result = std::make_shared<DeferredElection>();
+    result->tickets = state.pool;
+    // Include the round and branch even when no tickets were submitted.
+    work_election::detail::Writer out;
+    out.Bytes(state.chainId); out.U64(state.epoch); out.Bytes(state.anchor); out.Bytes(state.seed);
+    for (const auto& ticket : result->tickets) {
+        const auto bytes = work_election::EncodeTicket(*ticket);
+        out.Bytes(work_election::detail::Hash("Chain/WorkElection/SubmittedTicket/v3", {bytes}));
+    }
+    result->id = work_election::detail::Hash("Chain/WorkElection/SubmittedSet/v3", {out.bytes});
+    return result;
+}
+
+[[nodiscard]] inline std::vector<PublicKey> ResolveDeferredCommittee(
+    std::shared_ptr<const DeferredElection> election, const std::vector<PublicKey>& fallback) {
+    if (!election) return fallback;
+    auto ready = deferredElections.Ready(*election);
+    if (!ready) {
+        // No producer of the new round is authorized until its older election
+        // has been checked. Cold sync/restart may need to finish this work.
+        work_election::GetProofPool().SetElectionPaused(false);
+        work_compute::GetControl().SetProducing(false);
+        ready = deferredElections.Verify(election, proofCache, GetProofVerifier()).get();
+    }
+    return ready->members.size() == vdf_consensus::kMaxCandidates ? ready->members : fallback;
+}
+
 [[nodiscard]] inline State ForNextEpoch(const State& parent, std::uint64_t slot,
     const Digest& anchor, const Config& config) {
     if (!parent.frozen || parent.blocksProduced != config.epochBlocks ||
         parent.epoch == std::numeric_limits<std::uint64_t>::max())
         throw std::invalid_argument("Incomplete previous Work round");
-    return Initialize(config, parent.chainId, parent.epoch + 1, slot, anchor,
-        parent.nextCommittee, parent.lastSlot);
+    const auto committee = parent.electionVersion >= 3 ?
+        ResolveDeferredCommittee(parent.pendingElection, parent.committee) : parent.nextCommittee;
+    auto state = Initialize(config, parent.chainId, parent.epoch + 1, slot, anchor, committee, parent.lastSlot);
+    if (parent.electionVersion >= 3) state.pendingElection = parent.submittedElection;
+    return state;
 }
 
 // Reveals become authoritative only through the parent chain. All nodes derive
@@ -257,7 +299,7 @@ struct Schedule {
     if (!state.seedReady) throw std::invalid_argument("Work random seed is not available");
     work_election::Context context;
     context.chainId = state.chainId;
-    context.targetEpoch = state.epoch + 1;
+    context.targetEpoch = state.epoch + (ElectionVersion(config, state.epoch) >= 3 ? 2 : 1);
     context.anchor = state.anchor;
     context.randomSeed = state.seed;
     // Round e-1 finished immediately before this round and may still be computing.
@@ -288,6 +330,7 @@ struct Schedule {
             [&](const Reveal& reveal) { return reveal.publicKey == pk; });
         record.values.push_back(found == state.reveals.end() ? Digest{} : found->value);
     }
+    if (ElectionVersion(config, state.epoch) >= 3) return record;
     for (const auto& ticket : state.pool) {
         record.nextCommittee.push_back(ticket->publicKey);
         if (record.nextCommittee.size() == vdf_consensus::kMaxCandidates) break;
@@ -353,10 +396,11 @@ struct Schedule {
 
 [[nodiscard]] inline State ValidateDelta(const State& parent, const Delta& delta, std::uint64_t slot,
     const AnchorLookup& lookup, const Config& config) {
-    const bool twoStage = config.workElectionVersion == 2;
-    if (!config.workElection || delta.version != config.workElectionVersion ||
+    const auto version = ElectionVersion(config, parent.epoch);
+    const bool deferred = version >= 3, twoStage = version >= 2;
+    if (!config.workElection || delta.version != version ||
         delta.commits.size() > 5 || delta.reveals.size() > 5 ||
-        delta.tickets.size() > (twoStage ? vdf_consensus::kMaxCandidates : kPoolSize) ||
+        delta.tickets.size() > (deferred ? kPoolSize : (twoStage ? vdf_consensus::kMaxCandidates : kPoolSize)) ||
         delta.announcements.size() > kMaxAnnouncements || (!twoStage && !delta.announcements.empty()))
         throw std::invalid_argument("Invalid Work delta size");
     auto state = ForSlot(parent, slot, config);
@@ -399,20 +443,22 @@ struct Schedule {
         state.announcements = std::move(announcements);
     }
     for (const auto& ticket : delta.tickets) {
-        const auto poolLimit = twoStage ? vdf_consensus::kMaxCandidates : kPoolSize;
+        const auto poolLimit = deferred ? kMaxAnnouncements : (twoStage ? vdf_consensus::kMaxCandidates : kPoolSize);
         if (offset < config.revealEndSlot || offset >= config.proofEndSlot || state.frozen ||
             (twoStage && !AnnouncementAllowsTicket(state, ticket, VerificationStage(state, slot, config), config)) ||
             std::any_of(state.pool.begin(), state.pool.end(), [&](const auto& old) { return old->publicKey == ticket.publicKey; }) ||
-            (state.pool.size() == poolLimit && !TicketLess(ticket, *state.pool.back())))
+            (state.pool.size() == poolLimit && (deferred || !TicketLess(ticket, *state.pool.back()))))
             throw std::invalid_argument("Invalid or noncompetitive Work ticket");
         const auto context = TicketContextFor(state, config);
-        if (!context.matureRounds || !work_election::VerifyTicket(ticket, context, lookup, nullptr,
-                &proofCache, &GetProofVerifier(), work_election::ProofPriority::Block))
+        const bool valid = deferred ? work_election::CheckTicketData(ticket, context, lookup) :
+            work_election::VerifyTicket(ticket, context, lookup, nullptr,
+                &proofCache, &GetProofVerifier(), work_election::ProofPriority::Block);
+        if (!context.matureRounds || !valid)
             throw std::invalid_argument("Invalid Work history proof");
         state.pool.push_back(std::make_shared<const Ticket>(ticket));
         std::sort(state.pool.begin(), state.pool.end(), [](const auto& a, const auto& b) { return TicketLess(*a, *b); });
         if (state.pool.size() > poolLimit) state.pool.pop_back();
-        if (twoStage && VerificationStage(state, slot, config) == 1 && state.pool.size() == vdf_consensus::kMaxCandidates)
+        if (version == 2 && VerificationStage(state, slot, config) == 1 && state.pool.size() == vdf_consensus::kMaxCandidates)
             state.firstStageComplete = true;
     }
     if (CanFinalize(state, slot, config)) {
@@ -421,6 +467,7 @@ struct Schedule {
             throw std::invalid_argument("Missing or inconsistent Work election result");
         state.nextCommittee = expected.nextCommittee;
         state.frozen = true;
+        if (deferred) state.submittedElection = MakeDeferredElection(state);
     } else if (delta.finalization) {
         throw std::invalid_argument("Unexpected Work election result");
     }
@@ -445,11 +492,13 @@ struct Schedule {
 // Advance still checks the election context and all hashes against the branch.
 [[nodiscard]] inline bool CheckDeltaProofShape(const Delta& delta, const Config& config) noexcept {
     try {
-        const bool twoStage = config.workElectionVersion == 2;
-        if (!config.workElection || delta.version != config.workElectionVersion ||
+        const bool deferred = delta.version == 3, twoStage = delta.version >= 2;
+        const bool versionAllowed = delta.version == config.workElectionVersion ||
+            (config.workElectionVersion == 2 && deferred && deferredStartEpoch != UINT64_MAX);
+        if (!config.workElection || !versionAllowed ||
             delta.commits.size() > 5 || delta.reveals.size() > 5 ||
             delta.announcements.size() > kMaxAnnouncements || (!twoStage && !delta.announcements.empty()) ||
-            delta.tickets.size() > (twoStage ? vdf_consensus::kMaxCandidates : kPoolSize)) return false;
+            delta.tickets.size() > (deferred ? kPoolSize : (twoStage ? vdf_consensus::kMaxCandidates : kPoolSize))) return false;
         // Announcement signatures use the branch's complete ticket context;
         // ValidateDelta verifies them once that context is available.
         for (const auto& record : delta.announcements)
@@ -475,7 +524,9 @@ struct Schedule {
         const AnchorLookup lookup = [&](std::uint64_t round, Digest& anchor) {
             return work_election::TicketAnchor(ticket, round, anchor);
         };
-        if (!work_election::VerifyTicket(ticket, ticket.context, lookup, nullptr,
+        if (delta.version >= 3) {
+            if (!work_election::CheckTicketData(ticket, ticket.context, lookup)) return false;
+        } else if (!work_election::VerifyTicket(ticket, ticket.context, lookup, nullptr,
                 &proofCache, &GetProofVerifier(), work_election::ProofPriority::Block)) return false;
     }
     return true;
@@ -484,6 +535,7 @@ struct Schedule {
 inline void VerifyDeltaProofsAsync(std::shared_ptr<const Delta> delta, const Config& config,
                                   std::function<void(bool)> complete) {
     if (!CheckDeltaProofShape(*delta, config)) { complete(false); return; }
+    if (delta->version >= 3) { complete(VerifyDeltaProofs(*delta, config)); return; }
     // Tickets share the cache with election verification. No computation worker
     // waits for another ticket or for the groups making up its own ticket.
     struct Pending : std::enable_shared_from_this<Pending> {
@@ -539,14 +591,14 @@ struct Reader {
 } // namespace detail
 
 [[nodiscard]] inline std::vector<std::uint8_t> EncodeDelta(const Delta& delta) {
-    if ((delta.version != 1 && delta.version != 2) ||
+    if ((delta.version < 1 || delta.version > 3) ||
         delta.commits.size() > 5 || delta.reveals.size() > 5 || delta.tickets.size() > kPoolSize ||
         delta.announcements.size() > kMaxAnnouncements || (delta.version == 1 && !delta.announcements.empty()))
         throw std::invalid_argument("Oversized Work delta");
     std::vector<std::uint8_t> bytes{delta.version, static_cast<std::uint8_t>(delta.commits.size()),
         static_cast<std::uint8_t>(delta.reveals.size()), static_cast<std::uint8_t>(delta.tickets.size()),
         static_cast<std::uint8_t>(delta.finalization ? 1 : 0)};
-    if (delta.version == 2) detail::Append32(bytes, static_cast<std::uint32_t>(delta.announcements.size()));
+    if (delta.version >= 2) detail::Append32(bytes, static_cast<std::uint32_t>(delta.announcements.size()));
     const auto add = [&](const std::vector<std::uint8_t>& encoded) {
         detail::Append32(bytes, static_cast<std::uint32_t>(encoded.size())); detail::Append(bytes, encoded);
     };
@@ -560,7 +612,7 @@ struct Reader {
     for (const auto& record : delta.tickets) add(work_election::EncodeTicket(record));
     if (delta.finalization) {
         const auto& record = *delta.finalization;
-        if (record.values.empty() || record.values.size() > 5 || record.nextCommittee.empty() || record.nextCommittee.size() > 5 ||
+        if (record.values.empty() || record.values.size() > 5 || (delta.version < 3 && record.nextCommittee.empty()) || record.nextCommittee.size() > 5 ||
             record.missingMask >= (1u << record.values.size())) throw std::invalid_argument("Invalid Work election result encoding");
         detail::Append(bytes, record.seed);
         bytes.push_back(record.missingMask);
@@ -578,10 +630,10 @@ struct Reader {
         if (bytes.size() > vdf_consensus::kMaxWorkDeltaBytes) return false;
         detail::Reader reader{bytes};
         const auto version = reader.Byte();
-        if (version != 1 && version != 2) return false;
+        if (version < 1 || version > 3) return false;
         const auto commits = reader.Byte(), reveals = reader.Byte(), tickets = reader.Byte(), finalized = reader.Byte();
         if (commits > 5 || reveals > 5 || tickets > kPoolSize || finalized > 1) return false;
-        const auto announcements = version == 2 ? vdf_consensus::detail::Read32(reader.Take(4).data()) : 0;
+        const auto announcements = version >= 2 ? vdf_consensus::detail::Read32(reader.Take(4).data()) : 0;
         if (announcements > kMaxAnnouncements) return false;
         Delta delta;
         delta.version = version;
@@ -601,7 +653,7 @@ struct Reader {
             record.values.resize(count);
             for (auto& value : record.values) reader.Fixed(value);
             const auto members = reader.Byte();
-            if (!members || members > 5) return false;
+            if ((version < 3 && !members) || members > 5) return false;
             record.nextCommittee.resize(members);
             for (auto& pk : record.nextCommittee) reader.Fixed(pk);
             delta.finalization = std::move(record);

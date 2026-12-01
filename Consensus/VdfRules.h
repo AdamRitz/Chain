@@ -105,7 +105,7 @@ inline void ValidateConfig(const Config& value) {
     }
     if (value.workElection) {
         if (!value.enabled || !value.producerRotation || !value.consecutiveBlocks ||
-            (value.workElectionVersion != 1 && value.workElectionVersion != 2) ||
+            (value.workElectionVersion < 1 || value.workElectionVersion > 3) ||
             (value.workProofVersion != 1 && value.workProofVersion != 2) ||
             value.workIterations < vdf_election::kMinIterations || value.workIterations > vdf::kMaxIterations ||
             !value.workGroups || value.workGroups > 32 || !value.workGroupSize || value.workGroupSize > 64 ||
@@ -115,7 +115,7 @@ inline void ValidateConfig(const Config& value) {
             value.revealEndSlot >= value.ticketEndSlot || value.ticketEndSlot >= value.proofEndSlot ||
             value.proofEndSlot >= value.epochBlocks)
             throw std::invalid_argument("Invalid Work election configuration");
-        if (value.workElectionVersion == 2 &&
+        if (value.workElectionVersion >= 2 &&
             (value.ticketEndSlot >= value.firstProofEndSlot ||
                 value.firstProofEndSlot >= value.secondTicketEndSlot ||
                 value.secondTicketEndSlot >= value.proofEndSlot ||
@@ -161,7 +161,7 @@ inline constexpr std::size_t kProofCacheLimit = 4096;
     // Keep the original 72 bytes exactly for every existing VDF genesis.
     // Consecutive production uses version 3; legacy bytes stay identical.
     const bool turns = value.consecutiveBlocks != 0;
-    const bool twoStage = value.workElection && value.workElectionVersion == 2;
+    const bool twoStage = value.workElection && value.workElectionVersion >= 2;
     std::vector<std::uint8_t> bytes(value.workElection ? 176 + value.bootstrapProducers.size() * 32 + (twoStage ? 40 : 0) :
         (turns ? 96 : (value.producerRotation ? 80 : 72)), 0);
     const std::array<std::uint64_t, 9> fields{value.workElection ? (twoStage ? 5ULL : 4ULL) : (turns ? 3ULL : (value.producerRotation ? 2ULL : kVersion)), value.enabled ? 1ULL : 0ULL,

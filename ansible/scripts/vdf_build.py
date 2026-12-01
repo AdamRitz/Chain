@@ -1,13 +1,17 @@
 """Build and test a staged source release without opening an existing node database."""
 import argparse
+import copy
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import time
 import xml.etree.ElementTree as ET
+sys.dont_write_bytecode = True
+from build_validation import Configure as ConfigureValidation
 
 
 def Hash(path):
@@ -112,6 +116,8 @@ def RocksDB(release, supplied):
 
 
 def Build(args):
+    args = copy.copy(args)
+    publish = ConfigureValidation(args)
     release = SafePath(args.release_dir)
     if not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', args.run_id):
         raise ValueError('Invalid build run ID')
@@ -131,8 +137,10 @@ def Build(args):
                 'rocksdb_dir': str(rocksdb_dir), 'rocksdb_config_sha256': rocksdb_hash,
                 'boost_dir': str(boost_dir), 'boost_version_sha256': Hash(boost_version),
                 'library_path': args.library_path or ''}
+    if getattr(args, 'validation_profile', 'full') != 'full':
+        settings['validation_profile'] = args.validation_profile
     if proof_path.exists():
-        if args.test_regex or args.target:
+        if (args.test_regex or args.target) and not publish:
             raise ValueError('A validated release is immutable; iterate using a new release ID')
         proof = json.loads(proof_path.read_text(encoding='utf-8'))
         if (proof.get('ok') is not True or proof.get('settings') != settings or
@@ -154,7 +162,8 @@ def Build(args):
     result = {'ok': False, 'complete': not bool(args.test_regex), 'run_id': args.run_id, 'settings': settings,
               'source_manifest_sha256': manifest_hash, 'started_unix': time.time(),
               'test_data_root': str(tests), 'evidence': str(attempt),
-              'test_regex': args.test_regex, 'targets': args.target}
+              'test_regex': args.test_regex, 'targets': args.target,
+              'validation_profile': getattr(args, 'validation_profile', 'full')}
     try:
         command = ['cmake', '-S', release / 'source', '-B', build, '-G', 'Ninja',
                    '-DCMAKE_BUILD_TYPE=RelWithDebInfo', '-DCHAIN_BUILD_CLASSROOM=' + ('ON' if args.classroom else 'OFF'),
@@ -191,14 +200,14 @@ def Build(args):
         if len(cases) != len(names) or any(any(case.find(tag) is not None for tag in ('failure', 'error', 'skipped'))
                                          for case in cases):
             raise ValueError('CTest did not run every registered test successfully')
-        runtime_targets = [] if args.test_regex else ['boost', 'sender', 'evm_sender']
-        if not args.test_regex and args.classroom:
+        runtime_targets = ['boost', 'sender', 'evm_sender'] if publish else []
+        if publish and args.classroom:
             runtime_targets.append('chain_classroom')
         for name in runtime_targets:
             Run(['ldd', build / name], attempt / (name + '-ldd.log'), environment)
             if 'not found' in (attempt / (name + '-ldd.log')).read_text():
                 raise RuntimeError('Unresolved runtime library: ' + name)
-        if not args.test_regex:
+        if publish:
             Run(['readelf', '-S', build / 'boost'], attempt / 'debug-sections.log', environment)
             debug_sections = (attempt / 'debug-sections.log').read_text()
             if '.debug_info' not in debug_sections or '.debug_line' not in debug_sections:
@@ -207,7 +216,7 @@ def Build(args):
             raise ValueError('Source manifest changed during build')
         result.update(ok=True, changed=True, binary_sha256=Hash(build / 'boost') if (build / 'boost').is_file() else None,
                       test_count=len(names), tests=sorted(names), finished_unix=time.time())
-        if not args.test_regex:
+        if publish:
             Save(proof_path, result)
         return result
     except Exception as error:
@@ -230,6 +239,7 @@ def Main():
     parser.add_argument('--boost-dir')
     parser.add_argument('--library-path')
     parser.add_argument('--classroom', action='store_true')
+    parser.add_argument('--validation-profile', choices=('full', 'deferred-election'), default='full')
     parser.add_argument('--test-regex', default='')
     parser.add_argument('--target', action='append', default=[])
     args = parser.parse_args()

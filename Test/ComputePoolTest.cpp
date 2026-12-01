@@ -236,6 +236,22 @@ void TestProofAdapter() {
     Require(!verifier.VerifyGroups(1, [](std::size_t) { return true; }), "Stopped synchronous verifier blocked or accepted");
 }
 
+void TestElectionPause() {
+    Pool pool(2);pool.SetElectionPaused(true);
+    std::atomic<int> checked{0};
+    auto election=pool.Submit(4,[&](std::size_t){++checked;return true;},[](bool,std::exception_ptr){},Priority::Election);
+    auto transaction=pool.Post(Priority::Transaction,[]{});
+    auto block=pool.Post(Priority::Block,[]{});
+    transaction.get();block.get();
+    Require(checked.load()==0&&pool.Pending(Priority::Election)==4,"Paused Work occupied transaction workers");
+    pool.SetElectionPaused(false);election.get();pool.WaitIdle();
+    Require(checked.load()==4,"Work did not resume after production");
+    pool.SetElectionPaused(true);
+    auto shutdown=pool.Post(Priority::Election,[&]{++checked;});
+    pool.Join();shutdown.get();
+    Require(checked.load()==5,"Shutdown stranded paused Work");
+}
+
 int main() {
     try {
         TestNestedAndExceptions();
@@ -245,6 +261,7 @@ int main() {
         TestCaptureDestructorCanPost();
         TestPromoteExistingGroups();
         TestProofAdapter();
+        TestElectionPause();
         std::cout << "ComputePool correctness passed\n";
         return 0;
     } catch (const std::exception& error) {

@@ -33,6 +33,7 @@ int main(int argc,char* argv[]) {
         string configPath,dataPath="data/accounts-v7",metricsPath,genesisPath,stopFile,vdfKeyPath;
         int ioNum=2,verifyNum=2,candidateNum=1,blockVerifyCount=2,queryNum=1,computeNum=2,runSeconds=0;
         size_t workVerifyNum=0,txPostProcessNum=1;
+        uint64_t deferredStartRound=UINT64_MAX;
         sharedComputeEnabled=true;
         bool sync=true,observeClock=false;
         for (int i=1;i<argc;i++) {
@@ -52,6 +53,7 @@ int main(int argc,char* argv[]) {
             if (node["vdf_key"]) vdfKeyPath=node["vdf_key"].as<string>();
             if (node["vdf_bootstrap_produce"]) vdfBootstrapProduce=node["vdf_bootstrap_produce"].as<bool>();
             if (node["work_compute_percent"]) workComputePercent=unsigned(ParseNumber(node["work_compute_percent"].as<string>(),0,100));
+            if (node["work_deferred_start_round"]) deferredStartRound=node["work_deferred_start_round"].as<uint64_t>();
             if (node["work_pause_while_producing"]) workPauseWhileProducing=node["work_pause_while_producing"].as<bool>();
             if (node["io_threads"]) ioNum=node["io_threads"].as<int>();
             if (node["verify_threads"]) verifyNum=node["verify_threads"].as<int>();
@@ -104,6 +106,7 @@ int main(int argc,char* argv[]) {
             else if (name=="--vdf-key") vdfKeyPath=value;
             else if (name=="--vdf-bootstrap-produce") vdfBootstrapProduce=ParseNumber(value,0,1)!=0;
             else if (name=="--work-compute-percent") workComputePercent=unsigned(ParseNumber(value,0,100));
+            else if (name=="--work-deferred-start-round") deferredStartRound=ParseNumber(value,1,UINT64_MAX-2);
             else if (name=="--work-pause-while-producing") workPauseWhileProducing=ParseNumber(value,0,1)!=0;
             else if (name=="--network-info") nodeNetworkInfoPath=value;
             else if (name=="--stop-file") stopFile=value;
@@ -187,8 +190,28 @@ int main(int argc,char* argv[]) {
         InitDB(dataPath,sync);
         if (workComputePercent!=100&&(!VdfConsensus::config.workElection||VdfConsensus::config.workProofVersion!=WorkElection::kGroupVersion))
             throw invalid_argument("Work compute percent below 100 requires Work proof version 2");
+        string savedDeferredRound;
+        const bool savedDeferred=DBGet("WorkDeferredStartRound",savedDeferredRound);
+        if(savedDeferred) {
+            const auto recorded=ParseNumber(savedDeferredRound,1,UINT64_MAX-2);
+            if(deferredStartRound!=UINT64_MAX&&deferredStartRound!=recorded)
+                throw invalid_argument("Work upgrade round differs from database");
+            deferredStartRound=recorded;
+        }
+        if(deferredStartRound!=UINT64_MAX) {
+            if(!deferredStartRound||deferredStartRound>UINT64_MAX-2)throw invalid_argument("Invalid Work upgrade round");
+            if(!VdfConsensus::config.workElection||VdfConsensus::config.workElectionVersion!=2)
+                throw invalid_argument("Scheduled Work upgrade requires election version 2");
+            if(!savedDeferred&&DBReadBlockHeight()>=2&&
+                VdfConsensus::Epoch(DBReadBlockHeight())>=deferredStartRound)
+                throw invalid_argument("Work upgrade must start in a future round");
+            WorkRules::deferredStartEpoch=deferredStartRound;
+        }
         InitWallet();
         GenerateGenesisBlock();
+        if(!savedDeferred&&deferredStartRound!=UINT64_MAX) {
+            rocksdb::WriteBatch upgrade;upgrade.Put("WorkDeferredStartRound",to_string(deferredStartRound));DBWriteBatch(upgrade);
+        }
         txpool.reserve(maxPoolTx);
         for (auto& cache:verifiedTransactions) { cache.hashes.reserve(maxVerifiedPerBucket); cache.pending.reserve(32); }
         io_context io;
