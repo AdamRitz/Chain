@@ -29,11 +29,12 @@ def Arguments(config, action, output, *, duration=600, rate=10000, staged=False)
     if action == 'stage':
         return command
     config_genesis = json.loads(Path(snapshot['genesis']).read_text(encoding='utf-8'))['vdf']
-    if snapshot['height'] != 1+snapshot['rounds']*config_genesis['epoch_blocks']:
+    rounds, remainder = divmod(snapshot['height']-1, config_genesis['epoch_blocks'])
+    if remainder:
         raise ValueError('The retained history must end on a complete old round')
     index = command.index('--node-settings')+1
     settings = json.loads(Path(command[index]).read_text(encoding='utf-8'))
-    settings.update({'work-fixed-start-round': snapshot['rounds'], 'work-fixed-start-slot': 'auto',
+    settings.update({'work-fixed-start-round': rounds, 'work-fixed-start-slot': 'auto',
                      'db-profile': 1, 'sync': 0, 'committee-tx-relay': 0, 'tx-postprocess-threads': 1})
     # The benchmark resolves auto after distribution, once for the whole cluster.
     settings_file = output.parent/(output.name+'-settings.json')

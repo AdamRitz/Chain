@@ -5,9 +5,9 @@ DEFERRED_TARGETS = ['boost', 'sender', 'evm_sender', 'work_prepare', 'async_bloc
                     'compute_pool_test', 'vdf_rules_test', 'work_rules_test', 'work_state_test']
 FIXED_TESTS = DEFERRED_TESTS | {'StorageCorrectness', 'StorageRecovery', 'FlowCorrectness',
     'WorkFixedStateCorrectness', 'WorkFixedNetwork', 'TransactionRelayCorrectness', 'VdfBlockCorrectness',
-    'CommitteeRelayNetwork', 'ChainNetwork', 'ExperimentNetwork'}
+    'CommitteeRelayNetwork', 'ChainNetwork', 'ExperimentNetwork', 'SnapshotTrimCorrectness'}
 FIXED_TARGETS = DEFERRED_TARGETS + ['storage_test', 'flow_test', 'work_fixed_state_test',
-    'transaction_relay_test', 'vdf_block_test']
+    'transaction_relay_test', 'vdf_block_test', 'snapshot_trim']
 
 
 def Configure(args):

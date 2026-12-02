@@ -18,7 +18,7 @@ class FixedSlotsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             values = {'genesis': {'vdf': {'epoch_blocks': 160}},
-                'snapshot': {'height': 10401, 'rounds': 65, 'genesis': str(root/'genesis.json')},
+                'snapshot': {'height': 10401, 'genesis': str(root/'genesis.json')},
                 'package': {'package': str(root/'release.tar.gz'), 'sha256': 'a'*64},
                 'matrix': {'nodes': 100},
                 'settings': {'work-deferred-start-round': 66, 'work-verify-threads': 1}}
@@ -41,6 +41,11 @@ class FixedSlotsTest(unittest.TestCase):
             self.assertEqual(settings['work-deferred-start-round'], 66)
             self.assertEqual(settings['committee-tx-relay'], 0)
             self.assertEqual(json.loads((root/'settings.json').read_text()), values['settings'])
+            values['snapshot']['height'] = 10402
+            (root/'snapshot.json').write_text(json.dumps(values['snapshot']))
+            with patch('fixed_slots_test.cluster_matrix.QuickArguments', return_value=list(original)):
+                with self.assertRaisesRegex(ValueError, 'complete old round'):
+                    Arguments(config, 'prepare', root/'rejected')
 
     def test_reused_plan_gets_one_fresh_shared_activation(self):
         context = {'node_settings': {'work-fixed-start-round': 65, 'work-fixed-start-slot': 'auto'},

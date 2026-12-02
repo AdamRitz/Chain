@@ -20,6 +20,15 @@ producer_index = offset / 32
 
 测试脚本把起始 slot 设置为启动时刻之后的共同时间片。每次测试从保存的旧历史恢复，使用新目录；不要复用上一轮测试的固定 slot。启动前检查全部节点的规则参数、版本、时钟和 WAL 状态。
 
+已有 `history-v2-001` 快照的高度为 10402，包含 65 个完整周期及下一周期的第一块。先导出高度 10401 的独立副本：
+
+```sh
+cmake --build /path/release/build --target snapshot_trim --parallel 2
+python ansible/scripts/trim_work_snapshot.py --snapshot /path/history-v2-001/snapshot.json --output /path/history-boundary-001 --bin /path/release/build/snapshot_trim
+```
+
+工具校验原文件摘要，在新数据库副本应用第 10402 块已有的完整 undo 批次，恢复该块改动的账户与索引，再核对链头、交易数以及全部 65 个 Work 历史摘要。原快照、创世、身份私钥和 Work 文件保留，Work 无须重算。导出后将测试配置的 `work_snapshot` 指向 `/path/history-boundary-001/snapshot.json`。固定时间片从第 65 轮启用；原矩阵的延后选举参数仍从第 66 轮启用。旧 manifest 没有 `rounds` 字段时，脚本直接按高度计算完整轮数。
+
 ## 数据库和线程
 
 - RocksDB 写入关闭 WAL 和同步写，正常停止时执行 Flush。异常退出后从保存的数据恢复，并向其他节点补齐后续区块。
