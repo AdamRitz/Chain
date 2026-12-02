@@ -258,8 +258,9 @@ awaitable<void> MaintainCompactBlocks() {
 }
 shared_ptr<const vector<uint8_t>> ReadRelayBlock(const array<uint8_t,32>& hash) {
     { lock_guard lock(relayMutex); auto found=relayBlocks.find(hash); if (found!=relayBlocks.end()) return found->second; }
-    vector<uint8_t> data;
-    { shared_lock lock(dbCommitMutex); data=FindForkBlock(hash); }
+    // Fork entries have their own mutex; saved block bodies are immutable by
+    // hash. Neither read needs the chain-state writer's mutex.
+    auto data=FindForkBlock(hash);
     if (data.empty()) {
         lock_guard lock(blockBufferLock);
         for (const auto& slot:BlockBuffer) if (!slot.second.empty()&&slot.first.hash==hash) { data=slot.second; break; }
@@ -685,8 +686,9 @@ vector<vector<uint8_t>> ReadBlockReplies(uint8_t type,const vector<uint8_t>& req
     if (type==40) return ReadMissingTransactions(request);
     vector<vector<uint8_t>> replies;
     if (type==6) {
-        shared_lock lock(dbCommitMutex); auto data=GenerateBlockMessage(ReadU64(request.data()));
-        if (!data.empty()) replies.push_back(std::move(data));
+        DBReadSnapshot snapshot(*db);
+        auto block=DBReadBlockByHeight(to_string(ReadU64(request.data())),&snapshot);
+        if (!block.empty()) replies.push_back(GenerateMessage(7,block));
         return replies;
     }
     if (type==21) {
@@ -698,9 +700,9 @@ vector<vector<uint8_t>> ReadBlockReplies(uint8_t type,const vector<uint8_t>& req
     if (type!=42||!start||!count||count>4||start>UINT64_MAX-count) return replies;
     vector<vector<uint8_t>> blocks;
     {
-        shared_lock lock(dbCommitMutex);
+        DBReadSnapshot snapshot(*db);
         for (unsigned i=0;i<count;i++) {
-            auto block=DBReadBlockByHeight(to_string(start+i)); if (block.empty()) break;
+            auto block=DBReadBlockByHeight(to_string(start+i),&snapshot); if (block.empty()) break;
             blocks.push_back(std::move(block));
         }
     }

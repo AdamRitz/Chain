@@ -338,6 +338,28 @@ int main(int argc,char** argv) {
         };
         Require(GenerateBlock().empty(),"wrong producer signing key produces no block");
         signVdfBlock=sign;
+        DBWriteBlockALL(boundedBlock.hash,bounded);
+        const auto extensionKey=DBHashKey("vdf-extension/",boundedBlock.hash);
+        string indexedExtension;
+        Require(DBGet(extensionKey,indexedExtension)&&indexedExtension.size()<bounded.size(),
+                "stored VDF metadata excludes transaction bodies");
+        ClearVdfExtensionCache();
+        auto readBytes=vdfExtensionReadBytes.load();
+        Require(*DBVdfExtension(boundedBlock.hash)==*boundedBlock.vdf&&
+                vdfExtensionReadBytes-readBytes==indexedExtension.size(),
+                "cold metadata reads only the saved extension");
+        rocksdb::WriteBatch change;
+        change.Delete(extensionKey);DBWriteBatch(change);ClearVdfExtensionCache();
+        readBytes=vdfExtensionReadBytes.load();
+        Require(*DBVdfExtension(boundedBlock.hash)==*boundedBlock.vdf&&
+                vdfExtensionReadBytes-readBytes==bounded.size(),
+                "older block without metadata uses the complete block");
+        auto corrupted=indexedExtension;corrupted.back()^=1;
+        change.Clear();change.Put(extensionKey,corrupted);DBWriteBatch(change);ClearVdfExtensionCache();
+        bool rejected=false;
+        try{(void)DBVdfExtension(boundedBlock.hash);}catch(const runtime_error&){rejected=true;}
+        Require(rejected,"saved metadata verifies its producer signature against the block hash");
+        change.Clear();change.Put(extensionKey,indexedExtension);DBWriteBatch(change);
         db.reset();
         cout<<"PASS "<<checks<<" VDF block checks. Database: "<<root.string()<<'\n';
         return 0;

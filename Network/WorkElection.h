@@ -147,8 +147,10 @@ WorkRules::State ReadWorkStateLocked(uint64_t slot,uint64_t* previewSlot=nullptr
     const auto parentSlot=DBVdfParentSlot();
     if (parentSlot==UINT64_MAX) throw runtime_error("Work parent slot overflow");
     slot=max(max(slot,VdfConsensus::StartSlot()),parentSlot+1);
+    const auto height=DBReadBlockHeight()+1;
+    if(WorkRules::FixedEnabledForHeight(height,VdfConsensus::config))slot=max(slot,WorkRules::fixedSchedule.startSlot);
     if (previewSlot) *previewSlot=slot;
-    return WorkRules::ForSlot(DBWorkStateForNextBlock(DBReadBlockHeight()+1,slot),slot,VdfConsensus::config);
+    return WorkRules::ForSlot(DBWorkStateForNextBlock(height,slot),slot,VdfConsensus::config);
 }
 WorkRules::State ReadWorkState(uint64_t slot,uint64_t* previewSlot=nullptr) {
     shared_lock lock(dbCommitMutex);
@@ -733,6 +735,7 @@ bool WorkSelectionReady(const WorkRules::State& state,uint64_t slot) {
 bool PrepareWorkBlock(uint64_t height,const array<uint8_t,32>& parent,VdfConsensus::Extension& extension) {
     if (!vdfIdentityReady||!produceBlocks||DBReadCurrentBlock()!=parent) return false;
     const auto slot=VdfConsensus::CurrentSlot();if (slot<VdfConsensus::StartSlot()) return false;
+    if(WorkRules::FixedEnabledForHeight(height,VdfConsensus::config)&&slot<WorkRules::fixedSchedule.startSlot)return false;
     // In particular, the last block of a round may have arrived during this
     // same slot. Do not initialize the next round with lastSlot == startSlot.
     if (slot<=DBVdfParentSlot()) return false;
@@ -849,7 +852,7 @@ void RunWorkGroupComputation() {
         bool available=false,completeGroup=false;
         {
             shared_lock lock(dbCommitMutex);
-            const auto completed=(DBReadBlockHeight()-1)/VdfConsensus::config.epochBlocks;
+            const auto completed=DBCompletedWorkRounds();
             if (checked&&(checked>completed||DBWorkAnchor(checked-1)!=priorAnchor)) {
                 next=checked=lastComputedEnd=0;previous={};priorAnchor={};records.clear();
                 workLocalCompleted=0;workSkippedGroups=0;
@@ -908,7 +911,7 @@ void RunWorkComputation() {
         while (nodeRunning) {
             WorkElection::Digest anchor{};bool available=false;
             {
-                shared_lock lock(dbCommitMutex);const auto completed=(DBReadBlockHeight()-1)/VdfConsensus::config.epochBlocks;
+                shared_lock lock(dbCommitMutex);const auto completed=DBCompletedWorkRounds();
                 if (next&&((next>completed)||DBWorkAnchor(next-1)!=priorAnchor)) {next=0;previous={};priorAnchor={};}
                 if (next<completed) {anchor=DBWorkAnchor(next);available=true;}
             }
@@ -1182,6 +1185,11 @@ nlohmann::json GetWorkStats() {
         {"work_election_version",state.electionVersion},
         {"work_election_target_epoch",state.epoch+(state.electionVersion>=3?2:1)},
         {"work_deferred_start_round",WorkRules::deferredStartEpoch},
+        {"work_fixed_slots",WorkRules::fixedSchedule.startEpoch!=UINT64_MAX},
+        {"work_fixed_start_round",WorkRules::fixedSchedule.startEpoch==UINT64_MAX?nlohmann::json(nullptr):nlohmann::json(WorkRules::fixedSchedule.startEpoch)},
+        {"work_fixed_start_slot",WorkRules::fixedSchedule.startEpoch==UINT64_MAX?nlohmann::json(nullptr):nlohmann::json(WorkRules::fixedSchedule.startSlot)},
+        {"work_round_slots",VdfConsensus::config.epochBlocks},
+        {"slot_in_round",slot<state.startSlot?0:slot-state.startSlot},
         {"work_verification_paused_for_block",WorkElection::GetProofPool().ElectionPaused()},
         {"work_next_committee_verified",bool(verifiedNext)},
         {"work_next_committee_valid_tickets",verifiedNext?verifiedNext->members.size():0},

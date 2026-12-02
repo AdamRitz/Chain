@@ -93,11 +93,13 @@ void VerificationWorkerFailed(exception_ptr failure) {
     nodeFailed=true;nodeRunning=false;if(nodeIO)nodeIO->stop();
 }
 void PostNativeTransactions(const shared_ptr<Peer>& peer,shared_ptr<vector<uint8_t>> bytes,
-        shared_ptr<vector<uint8_t>> results,shared_ptr<TxWorkBatch> batch,
+        shared_ptr<vector<uint8_t>> signatures,shared_ptr<TxWorkBatch> batch,
         shared_ptr<VerifyReservation> reservation,shared_ptr<TxBodyReservation> bodies) {
-    chain::tx_postprocess::Post([peer,bytes,results,batch,reservation,bodies] {
+    chain::tx_postprocess::Post([peer,bytes,signatures,batch,reservation,bodies] {
         try {
             TxPostProcessTime elapsed;
+            auto results=make_shared<vector<uint8_t>>();
+            RegisterVerifiedTxPackage(*bytes,*signatures,results.get(),false);
             RecordVerifiedNativeTransactions(peer,*bytes,*results);
             CompleteTxWorks(batch->owners,*results,peer);
             if(CanRelayTransactions()) {
@@ -118,6 +120,28 @@ void PostNativeTransactions(const shared_ptr<Peer>& peer,shared_ptr<vector<uint8
                         }catch(...){VerificationWorkerFailed(current_exception());}
                     },false);
                 }
+            }
+            WakeMainLoop();
+        }catch(...){VerificationWorkerFailed(current_exception());}
+    });
+}
+void PostEvmTransactions(const shared_ptr<Peer>& peer,shared_ptr<vector<uint8_t>> bytes,
+        shared_ptr<vector<uint8_t>> signatures,shared_ptr<TxWorkBatch> batch,
+        shared_ptr<VerifyReservation> reservation,shared_ptr<TxBodyReservation> bodies,bool multiple) {
+    chain::tx_postprocess::Post([peer,bytes,signatures,batch,reservation,bodies,multiple] {
+        try {
+            TxPostProcessTime elapsed;
+            size_t offset=0,index=0;
+            while(offset<bytes->size()) {
+                size_t size=bytes->size();
+                if(multiple) {size=ReadU32(bytes->data()+offset);offset+=4;}
+                const auto tx=span<const uint8_t>(*bytes).subspan(offset,size);
+                if((*signatures)[index]&&RegisterVerifiedEvmTx(tx)) {
+                    RecordVerifiedEvmTransaction(peer,tx);
+                    CompleteTxWork(batch->owners[index],TxAccepted);
+                    if(CanRelayTransactions()) RelayAcceptedTransactions(peer,tx,true,false);
+                } else CompleteTxWork(batch->owners[index],ObserveKnownEvmTransaction(peer,tx)?TxKnown:TxInvalid);
+                offset+=size;++index;
             }
             WakeMainLoop();
         }catch(...){VerificationWorkerFailed(current_exception());}
@@ -275,14 +299,14 @@ awaitable<void> ProcessMessage(shared_ptr<Peer> peer,uint8_t type,vector<uint8_t
         // cannot occupy a worker until all 6000 transactions have been checked.
         auto bytes=make_shared<vector<uint8_t>>(std::move(data));
         auto hashes=make_shared<vector<array<uint8_t,32>>>(std::move(fingerprints));
-        auto results=make_shared<vector<uint8_t>>(bytes->size()/176,TxInvalid);
+        auto results=make_shared<vector<uint8_t>>(bytes->size()/176,0);
         auto started=make_shared<atomic<bool>>(false);
         chain::compute::GetPool().Submit((results->size()+127)/128,
             [bytes,hashes,results,started,queuedAt](size_t part){
                 if(!started->exchange(true)){auto wait=GetSteadyTime()-queuedAt;queueWaitNs+=wait;txQueueWaitNs+=wait;}
                 auto begin=part*128,count=min(size_t(128),results->size()-begin);
                 vector<uint8_t> checked;
-                ProcessTxPackage(span<const uint8_t>(*bytes).subspan(begin*176,count*176),&checked,
+                VerifyTxPackageSignatures(span<const uint8_t>(*bytes).subspan(begin*176,count*176),checked,
                     span<const array<uint8_t,32>>(*hashes).subspan(begin,count));
                 copy(checked.begin(),checked.end(),results->begin()+begin);return true;
             },[peer,bytes,results,txBatch=std::move(txBatch),reservation=std::move(reservation),txBodies=std::move(txBodies)]
@@ -313,30 +337,21 @@ awaitable<void> ProcessMessage(shared_ptr<Peer> peer,uint8_t type,vector<uint8_t
             if(asyncBatch){asyncBatch->Next();return;}
             if (type==1||type==10||type==44) {
                 vector<uint8_t> results;
-                ProcessTxPackage(data,&results,fingerprints);
+                VerifyTxPackageSignatures(data,results,fingerprints);
                 PostNativeTransactions(peer,make_shared<vector<uint8_t>>(std::move(data)),
                     make_shared<vector<uint8_t>>(std::move(results)),txBatch,reservation,txBodies);
-            } else if (type==17) {
-                if (ProcessEvmTx(data,&fingerprints[0])) {
-                    TxPostProcessTime postTime;
-                    RecordVerifiedEvmTransaction(peer,data);
-                    CompleteTxWork(txBatch->owners[0],TxAccepted);
-                    if (CanRelayTransactions()) RelayAcceptedTransactions(peer,data,true,false);
-                } else CompleteTxWork(txBatch->owners[0],ObserveKnownEvmTransaction(peer,data)?TxKnown:TxInvalid);
-            } else if (type==18) {
+            } else if (type==17||type==18) {
+                auto signatures=make_shared<vector<uint8_t>>();signatures->reserve(fingerprints.size());
                 size_t offset=0,index=0;
-                while (data.size()-offset>=4) {
-                    auto size=ReadU32(data.data()+offset); offset+=4;
-                    if (size<221||size>176+45+maxEvmInput||size>data.size()-offset) break;
+                while(offset<data.size()) {
+                    size_t size=data.size();
+                    if(type==18) {size=ReadU32(data.data()+offset);offset+=4;}
                     auto tx=span<const uint8_t>(data).subspan(offset,size);
-                    if (ProcessEvmTx(tx,&fingerprints[index])) {
-                        TxPostProcessTime postTime;
-                        RecordVerifiedEvmTransaction(peer,tx);
-                        CompleteTxWork(txBatch->owners[index],TxAccepted);
-                        if (CanRelayTransactions()) RelayAcceptedTransactions(peer,tx,true,false);
-                    } else CompleteTxWork(txBatch->owners[index],ObserveKnownEvmTransaction(peer,tx)?TxKnown:TxInvalid);
+                    signatures->push_back(VerifyEvmTxSignature(tx,&fingerprints[index])?1:0);
                     offset+=size;++index;
                 }
+                PostEvmTransactions(peer,make_shared<vector<uint8_t>>(std::move(data)),signatures,
+                    txBatch,reservation,txBodies,type==18);
             } else if (type==39) ReceiveCompactBlock(peer,data);
             else if (type==51) ReceiveShortCompactBlock(peer,data);
             else if (type==52) ReceivePrefilledCompactBlock(peer,data);
@@ -406,24 +421,26 @@ vector<uint8_t> ReadQueryResponse(uint8_t type,const vector<uint8_t>& data) {
         memcpy(key.data(),data.data(),32);
         array<uint8_t,17> reply{};
         {
-            shared_lock lock(dbCommitMutex);
-            auto found=users.find(key);
-            if (found!=users.end()) {
+            DBReadSnapshot snapshot(*db);string account;
+            if (DBGet(DBHashKey("user/",key),account,&snapshot)) {
+                if(account.size()!=16)throw runtime_error("Invalid persisted account");
                 reply[0]=1;
-                WriteU64(reply.data()+1,found->second.balance);
-                WriteU64(reply.data()+9,found->second.nonce);
+                memcpy(reply.data()+1,account.data(),16);
             }
         }
         return GenerateMessage(16,reply);
     } else if (type==19) {
-        array<uint8_t,80> reply;
-        auto head=ReadChainHead(); memcpy(reply.data(),NetworkChainId().data(),32); memcpy(reply.data()+32,head.hash.data(),32);
+        const bool timed=data.size()==1&&data[0]==1;
+        vector<uint8_t> reply(timed?88:80);
+        auto head=ReadChainHead();const auto sampled=GetLogicalTimeUs();
+        memcpy(reply.data(),NetworkChainId().data(),32); memcpy(reply.data()+32,head.hash.data(),32);
         WriteU64(reply.data()+64,head.height); WriteU64(reply.data()+72,head.transactions);
+        if(timed)WriteU64(reply.data()+80,uint64_t(sampled));
         return GenerateMessage(20,reply);
     } else if (type==23) {
         array<uint8_t,32> hash; memcpy(hash.data(),data.data(),32);
         string receipt;
-        { shared_lock lock(dbCommitMutex); if (!DBGet(DBHashKey("receipt/",hash),receipt)) receipt="null"; }
+        { DBReadSnapshot snapshot(*db); if (!DBGet(DBHashKey("receipt/",hash),receipt,&snapshot)) receipt="null"; }
         return GenerateMessage(24,span<const uint8_t>(reinterpret_cast<const uint8_t*>(receipt.data()),receipt.size()));
     } else if (type==25) {
         evmc::address address; memcpy(address.bytes,data.data(),20);
@@ -442,16 +459,44 @@ vector<uint8_t> ReadQueryResponse(uint8_t type,const vector<uint8_t>& data) {
     } else if (type==29||type==31||type==33||type==35||type==37) {
         nlohmann::json reply;
         if (type==33) reply=GetClockStats();
-        else {
-            shared_lock lock(dbCommitMutex);
-            if (type==29) {
-                auto height=ReadU64(data.data()); if (!height) height=DBReadBlockHeight();
+        else if(type==29||type==31||type==37) {
+            DBReadSnapshot snapshot(*db);
+            if(type==29) {
+                auto height=ReadU64(data.data()); if (!height) height=DBReadBlockHeight(&snapshot);
                 string hash;
-                if (DBGet("height/"+to_string(height),hash)&&hash.size()==32) {
+                if (DBGet("height/"+to_string(height),hash,&snapshot)&&hash.size()==32) {
                     array<uint8_t,32> key; memcpy(key.data(),hash.data(),32);
-                    reply={{"height",height},{"hash",U32ToHex(key)},{"transactions",DBReadNumber(DBHashKey("score/",key))}};
+                    reply={{"height",height},{"hash",U32ToHex(key)},{"transactions",DBReadNumber(DBHashKey("score/",key),&snapshot)}};
                 }
-            } else if (type==35) {
+            } else {
+                reply=nlohmann::json::array();
+                for(size_t offset=0;offset<data.size();offset+=32) {
+                    array<uint8_t,32> key;memcpy(key.data(),data.data()+offset,32);
+                    if(type==37) {
+                        string account;
+                        if(!DBGet(DBHashKey("user/",key),account,&snapshot))reply.push_back(nullptr);
+                        else {
+                            if(account.size()!=16)throw runtime_error("Invalid persisted account");
+                            auto bytes=reinterpret_cast<const uint8_t*>(account.data());
+                            reply.push_back({{"balance",ReadU64(bytes)},{"nonce",ReadU64(bytes+8)}});
+                        }
+                    } else {
+                        uint64_t height=0;uint32_t index=0;array<uint8_t,32> block;
+                        if(experimentIndex&&DBReadTxPosition(key,height,block,index,&snapshot)) {
+                            nlohmann::json position={{"height",height},{"block",U32ToHex(block)}};
+                            if(const auto committed=chain::measurement::commitTimes.Read(block))
+                                position["committed_at_us"]=*committed;
+                            reply.push_back(std::move(position));
+                        }
+                        else reply.push_back(nullptr);
+                    }
+                }
+            }
+        } else {
+            // State digests serialize the in-memory EVM representation too.
+            // Keep its existing read lock until that whole view is copied.
+            shared_lock lock(dbCommitMutex);
+            if (type==35) {
                 crypto_generichash_state digest;
                 crypto_generichash_init(&digest,nullptr,0,32);
                 vector<array<uint8_t,32>> keys;
@@ -479,23 +524,6 @@ vector<uint8_t> ReadQueryResponse(uint8_t type,const vector<uint8_t>& data) {
                     reply["test_funding_payments"]=TestFundingPayments(DBReadBlockHeight());
                     reply["height"]=DBReadBlockHeight();
                 }
-            } else if (type==37) {
-                reply=nlohmann::json::array();
-                for (size_t offset=0;offset<data.size();offset+=32) {
-                    array<uint8_t,32> key; memcpy(key.data(),data.data()+offset,32);
-                    auto found=users.find(key);
-                    if (found==users.end()) reply.push_back(nullptr);
-                    else reply.push_back({{"balance",found->second.balance},{"nonce",found->second.nonce}});
-                }
-            } else {
-                reply=nlohmann::json::array();
-                for (size_t offset=0;offset<data.size();offset+=32) {
-                    array<uint8_t,32> key; memcpy(key.data(),data.data()+offset,32);
-                    uint64_t height=0; uint32_t index=0; array<uint8_t,32> block;
-                    if (experimentIndex&&DBReadTxPosition(key,height,block,index)) {
-                        reply.push_back({{"height",height},{"block",U32ToHex(block)}});
-                    } else reply.push_back(nullptr);
-                }
             }
         }
         auto text=reply.dump();
@@ -505,7 +533,7 @@ vector<uint8_t> ReadQueryResponse(uint8_t type,const vector<uint8_t>& data) {
     throw invalid_argument("Unknown query type");
 }
 awaitable<void> ProcessQuery(shared_ptr<Peer> peer,uint8_t type,vector<uint8_t> data) {
-    // This response copies only the published, durable head under its short
+    // This response copies only the published, committed head under its short
     // snapshot lock. Historical reads/account digests must not delay peer
     // progress discovery by occupying the query worker pool.
     if (type==19) { SendData(peer,ReadQueryResponse(type,data)); co_return; }

@@ -306,6 +306,46 @@ class ControlTests(unittest.TestCase):
 
 
 class BenchmarkTests(unittest.TestCase):
+    def test_node_head_timestamps_remove_common_query_delay_from_tps(self):
+        import cluster_benchmark as benchmark
+        guard = benchmark.LowTpsStop(10000, 0, start=0)
+        for index in range(5):
+            count = index*150000
+            point = {'seconds': index*30, 'sent': index*300000,
+                     'common': {'transactions': count},
+                     'nodes': [{'head_sampled_at_us': (10+index*15)*1_000_000,
+                                'chain_transactions': count}]}
+            self.assertIsNone(guard(point))
+        self.assertEqual(guard.slow, [])
+
+    def test_slow_nodes_still_stop_with_node_timestamps(self):
+        import cluster_benchmark as benchmark
+        guard = benchmark.LowTpsStop(10000, 0, start=0)
+        result = None
+        for index in range(4):
+            count = index*75000
+            result = guard({'seconds': index*30, 'sent': index*300000,
+                            'common': {'transactions': count},
+                            'nodes': [{'head_sampled_at_us': (10+index*15)*1_000_000,
+                                       'chain_transactions': index*150000},
+                                      {'head_sampled_at_us': (20+index*15)*1_000_000,
+                                       'chain_transactions': count}]})
+        self.assertEqual(len(result['windows']), 3)
+        self.assertEqual(result['windows'][0]['tps'], 5000)
+        self.assertEqual(result['windows'][0]['node_median_tps'], 7500)
+        self.assertEqual(result['windows'][0]['common_tps'], 2500)
+        self.assertEqual(result['windows'][0]['slowest_node_index'], 1)
+
+    def test_repeated_node_timestamp_does_not_advance_stop_window(self):
+        import cluster_benchmark as benchmark
+        guard = benchmark.LowTpsStop(10000, 0, start=0)
+        node = {'head_sampled_at_us': 10_000_000, 'chain_transactions': 0}
+        for seconds in (0, 15, 30, 45):
+            self.assertIsNone(guard({'seconds': seconds, 'sent': seconds*10000,
+                                     'common': {'transactions': 0}, 'nodes': [node]}))
+        self.assertEqual(guard.previous['seconds'], 0)
+        self.assertEqual(guard.slow, [])
+
     def test_low_tps_requires_three_complete_windows_and_growing_backlog(self):
         import cluster_benchmark as benchmark
         guard = benchmark.LowTpsStop(10000, 2)

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "VdfRules.h"
+#include "FixedSlotSchedule.h"
 #include "DeferredWorkElection.h"
 #include "../Crypto/WorkElection.h"
 
@@ -340,12 +341,83 @@ struct Schedule {
     return record;
 }
 
-// Empty slots remove an owner for the rest of this round. The following owner
+// Closing an elapsed fixed round uses only records already in its parent
+// branch. It also works when nobody produced a finalization block.
+[[nodiscard]] inline State CloseFixedRound(const State& parent, const Config& config) {
+    if (!FixedEnabledForEpoch(parent.epoch))
+        throw std::invalid_argument("Cannot close a legacy round by its clock");
+    if (parent.frozen) return parent;
+    const auto start = FixedEpochStartSlot(parent.epoch, config);
+    if (parent.startSlot != start || config.epochBlocks - 1 > UINT64_MAX - start)
+        throw std::invalid_argument("Invalid fixed round start");
+    const auto last = start + config.epochBlocks - 1;
+    auto state = ForSlot(parent, last, config);
+    const auto finalization = ExpectedFinalization(state, last, config);
+    state.nextCommittee = finalization.nextCommittee;
+    state.frozen = true;
+    if (state.electionVersion >= 3 && !state.pool.empty()) state.submittedElection = MakeDeferredElection(state);
+    return state;
+}
+
+// Advance through elapsed rounds even when entire rounds contain no blocks.
+// At most the two outstanding elections need resolution; empty intervening
+// rounds preserve the committee and can then be skipped in constant time.
+[[nodiscard]] inline State ForFixedSlot(const State& parent, std::uint64_t slot,
+    const Digest& anchor, const Config& config, bool waitForProofs = true) {
+    const auto target = FixedEpochAtSlot(slot, config);
+    if (target < parent.epoch || slot <= parent.lastSlot)
+        throw std::invalid_argument("Fixed schedule slot does not follow its parent");
+    if (!FixedEnabledForEpoch(parent.epoch) && parent.lastSlot >= fixedSchedule.startSlot)
+        throw std::invalid_argument("Fixed schedule activation overlaps legacy block slots");
+    State state = parent;
+    while (state.epoch < target) {
+        if (FixedEnabledForEpoch(state.epoch)) state = CloseFixedRound(state, config);
+        else if (state.epoch == UINT64_MAX || state.epoch + 1 != fixedSchedule.startEpoch ||
+            !state.frozen || state.blocksProduced != config.epochBlocks)
+            throw std::invalid_argument("Fixed schedule activation requires a complete legacy round");
+        auto committee = state.nextCommittee;
+        if (state.electionVersion >= 3) {
+            if (waitForProofs) committee = ResolveDeferredCommittee(state.pendingElection, state.committee);
+            else if (!state.pendingElection) committee = state.committee;
+            else {
+                const auto ready = deferredElections.Ready(*state.pendingElection);
+                if (!ready) throw std::runtime_error("Fixed schedule committee verification is pending");
+                committee = ready->members.size() == vdf_consensus::kMaxCandidates ? ready->members : state.committee;
+            }
+        }
+        if (committee.empty()) committee = state.committee;
+        auto next = Initialize(config, state.chainId, state.epoch + 1,
+            FixedEpochStartSlot(state.epoch + 1, config), anchor, committee, state.lastSlot);
+        if (state.electionVersion >= 3) next.pendingElection = state.submittedElection;
+        state = std::move(next);
+        if (state.epoch < target && !state.pendingElection) {
+            state = Initialize(config, state.chainId, target, FixedEpochStartSlot(target, config),
+                anchor, state.committee, state.lastSlot);
+        }
+    }
+    if (state.startSlot != FixedEpochStartSlot(state.epoch, config))
+        throw std::invalid_argument("Fixed schedule round has an inconsistent start slot");
+    return ForSlot(state, slot, config);
+}
+
+// Empty slots remove an owner for the rest of a legacy round. The following owner
 // completes the unfinished 32-block allocation. If every member timed out,
 // recovery reopens only the existing committee after the configured gap.
 [[nodiscard]] inline std::optional<Schedule> Preview(const State& state, std::uint64_t slot,
     const Config& config) noexcept {
     try {
+        if (FixedEnabledForEpoch(state.epoch)) {
+            if (!config.workElection || state.committee.empty() || state.committee.size() > 5 ||
+                !config.consecutiveBlocks || slot < state.startSlot || slot <= state.lastSlot ||
+                state.startSlot != FixedEpochStartSlot(state.epoch, config) ||
+                slot - state.startSlot >= config.epochBlocks) return std::nullopt;
+            const auto offset = slot - state.startSlot;
+            const auto owner = offset / config.consecutiveBlocks;
+            // A smaller bootstrap committee repeats its members over five
+            // windows. A normal elected committee always contains five keys.
+            return Schedule{state.committee[owner % state.committee.size()],
+                ProducerTurn{owner, offset % config.consecutiveBlocks + 1}, 0};
+        }
         if (!config.workElection || state.committee.empty() || state.committee.size() > 5 ||
             !config.producerTimeoutSlots || !config.consecutiveBlocks || state.turn.blocks > config.consecutiveBlocks ||
             slot < state.startSlot || slot <= state.lastSlot || state.blocksProduced >= config.epochBlocks)

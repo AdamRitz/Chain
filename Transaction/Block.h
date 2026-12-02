@@ -264,7 +264,9 @@ bool PrepareBlockVerification(const vector<uint8_t>& data,Block& block,vector<bo
     if (block.vdf && chain::vdf_consensus::config.workElection) {
         delta=make_shared<chain::work_consensus::Delta>();
         if (!block.vdf->work || !chain::work_consensus::DecodeDelta(*block.vdf->work,*delta)) return false;
-        const auto round=chain::vdf_consensus::Epoch(block.height);
+        uint64_t round;
+        try {round=chain::work_consensus::FixedEpoch(block.height,block.vdf->slot,chain::vdf_consensus::config);}
+        catch(const invalid_argument&) {return false;}
         const auto version=chain::work_consensus::ElectionVersion(chain::vdf_consensus::config,round);
         const auto delay=version>=3?2ULL:1ULL;
         if (round>UINT64_MAX-delay||delta->version!=version) return false;
@@ -279,12 +281,33 @@ bool PrepareBlockVerification(const vector<uint8_t>& data,Block& block,vector<bo
     return true;
 }
 chain::PendingSuccessors pendingSuccessors;
+// Used only after block encoding, header hash and Merkle root checks. It reads
+// the published parent, never the mutable account state or a database lock.
+bool PublishedBlockProducerMatches(const Block& block,const ChainHead& head) {
+    namespace vdf=chain::vdf_consensus;
+    if(!block.vdf||!head.producers||head.height==UINT64_MAX||block.height!=head.height+1||
+        block.previousHash!=head.hash||!vdf::VerifySignature(*block.vdf,block.hash))return false;
+    const auto& extension=*block.vdf;
+    if(extension.slot<vdf::MinimumSlot(block.height))return false;
+    const auto now=vdf::CurrentSlot();
+    if(extension.slot>now&&extension.slot-now>vdf::config.futureSlots)return false;
+    if(vdf::config.workElection) {
+        if(!extension.work||!extension.turn||extension.producerProof||!extension.candidates.empty())return false;
+        const auto schedule=PublishedWorkSchedule(head,extension.slot);
+        return schedule&&schedule->producer==extension.producer&&schedule->turn==*extension.turn;
+    }
+    const auto& view=*head.producers;
+    const bool sameEpoch=head.height>=2&&vdf::Epoch(head.height)==vdf::Epoch(block.height);
+    optional<chain::vdf_election::Context> next;
+    if(vdf::Epoch(block.height))next=view.nextContext;
+    return vdf::VerifyRules(extension,view.parentSlot,view.candidates,view.active,view.context,next,
+        vdf::MinimumSlot(block.height),vdf::config,view.parentTurn,sameEpoch);
+}
 shared_ptr<chain::PendingSuccessors::Reservation> TrackPendingSuccessor(const Block& block) {
-    if(!block.vdf||!block.vdf->turn||block.vdf->slot>chain::vdf_consensus::CurrentSlot())return {};
+    if(!chain::vdf_consensus::config.workElection||!block.vdf||!block.vdf->turn||
+        block.vdf->slot>chain::vdf_consensus::CurrentSlot())return {};
     const auto head=ReadChainHead();
-    if(head.height==UINT64_MAX||block.height!=head.height+1||block.previousHash!=head.hash)return {};
-    const auto schedule=PublishedWorkSchedule(head,block.vdf->slot);
-    if(!schedule||schedule->producer!=block.vdf->producer||schedule->turn!=*block.vdf->turn)return {};
+    if(!PublishedBlockProducerMatches(block,head))return {};
     return pendingSuccessors.Track(head.version,head.hash);
 }
 bool VerifyBlock(const vector<uint8_t>& data,Block* result=nullptr) {
@@ -434,9 +457,9 @@ bool NewReceivedBlock(const vector<uint8_t>& data) {
     // A successor can be authenticated while the previous block is writing.
     // Historical equality checks still use the committed database view.
     if(height<=current) {
-        shared_lock lock(dbCommitMutex);
-        current=DBReadBlockHeight();
-        if (height>=2&&height<=current&&current-height<=256&&DBReadBlockByHeight(to_string(height))==data) {
+        DBReadSnapshot snapshot(*db);
+        current=DBReadBlockHeight(&snapshot);
+        if (height>=2&&height<=current&&current-height<=256&&DBReadBlockByHeight(to_string(height),&snapshot)==data) {
             duplicateBlocks++; return false;
         }
     }
@@ -454,16 +477,14 @@ bool ProcessVerifiedBlock(unique_ptr<VerifiedBlock> checkedBlock,bool* relayRead
     auto& data=checkedBlock->data;auto& block=checkedBlock->block;
     if(!NewReceivedBlock(data))return false;
     const auto height=block.height;
-    uint64_t current;array<uint8_t,32> head;
-    {shared_lock lock(dbCommitMutex);current=DBReadBlockHeight();head=DBReadCurrentBlock();}
+    const auto published=ReadChainHead();
+    const auto current=published.height;const auto head=published.hash;
     if (!CheckReceivedBlockTime(block)) return false;
     if(batch)return QueueForkBlock(std::move(block),std::move(data),false);
     // Keep tolerated future blocks in the bounded fork cache. They must not
     // replace a current-slot candidate or be committed before their own slot.
     if (FutureRotationBlock(block)) return QueueForkBlock(std::move(block),std::move(data),true);
     if (height!=current+1||block.previousHash!=head) {
-        auto canonical=DBReadBlockByHeight(to_string(height));
-        if (canonical==data) return false;
         return QueueForkBlock(std::move(block),std::move(data),true);
     }
     vector<uint8_t> rankedWinner;

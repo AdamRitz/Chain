@@ -275,7 +275,13 @@ vector<shared_ptr<Peer>> PrioritizeVdfBlockPeers(const vector<uint8_t>& data,vec
     if (!VdfProducerMeshEnabled()) return ordinary;
     optional<VdfConsensus::Extension> extension;
     if (!ReadVdfExtension(data,extension)||!extension) return ordinary;
-    const auto height=ReadU64(data.data()+64),epoch=VdfConsensus::Epoch(height);
+    const auto height=ReadU64(data.data()+64);
+    const bool fixed=WorkRules::FixedEnabledForHeight(height,VdfConsensus::config);
+    uint64_t epoch;
+    try {epoch=fixed?WorkRules::FixedEpoch(height,extension->slot,VdfConsensus::config):VdfConsensus::Epoch(height);}
+    catch(const invalid_argument&) {return ordinary;}
+    const bool nextEpoch=fixed?extension->slot-WorkRules::FixedEpochStartSlot(epoch,VdfConsensus::config)==VdfConsensus::config.epochBlocks-1:
+        VdfConsensus::Epoch(height+1)!=epoch;
     vector<array<uint8_t,32>> order;
     vector<array<uint8_t,32>> workNext;
     const auto head=ReadChainHead();
@@ -300,7 +306,7 @@ vector<shared_ptr<Peer>> PrioritizeVdfBlockPeers(const vector<uint8_t>& data,vec
     vector<shared_ptr<Peer>> result;
     lock_guard lock(peerMutex);
     auto next=order;
-    if (VdfConsensus::Epoch(height+1)!=epoch) {
+    if (nextEpoch) {
         next.clear();
         if (VdfConsensus::config.workElection) next=workNext;
         else for (const auto& candidate:extension->candidates) next.push_back(candidate.publicKey);
@@ -308,7 +314,7 @@ vector<shared_ptr<Peer>> PrioritizeVdfBlockPeers(const vector<uint8_t>& data,vec
     if (!next.empty()) {
         auto key=next.front();
         if (VdfConsensus::config.consecutiveBlocks&&extension->turn) {
-            if (VdfConsensus::Epoch(height+1)==epoch) {
+            if (!nextEpoch) {
                 const auto index=extension->turn->number%next.size();
                 const bool nextTurn=VdfConsensus::config.workElection?
                     extension->turn->blocks>=VdfConsensus::config.consecutiveBlocks:extension->turn->blocks!=0;

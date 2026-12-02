@@ -174,10 +174,14 @@ def TestNetwork(binary, work):
         checks.append('invalid signatures rejected in transaction and sync block paths')
         SendFrame(port, 1, raw[:176], fragment=True)
         SendFrame(port, 10, raw[176:528])
-        WaitStats(port, lambda x: x['committed'] == 3)
+        before_replay = WaitStats(port, lambda x: x['committed'] == 3)
+        replay_accounts = {raw[offset:offset+32].hex(): GetAccount(port, raw[offset:offset+32].hex())
+                           for offset in (0, 32)}
         SendFrame(port, 1, raw[:176])
-        WaitStats(port, lambda x: x['duplicate'] >= 1)
-        assert GetStats(port)['committed'] == 3
+        replayed = WaitStats(port, lambda x: x['expired_nonce_tx'] > before_replay['expired_nonce_tx'])
+        assert replayed['committed'] == 3 and replayed['chain_transactions'] == before_replay['chain_transactions']
+        assert replayed['head'] == before_replay['head'] and replayed['pool'] == 0
+        assert all(GetAccount(port, key) == value for key, value in replay_accounts.items())
         checks.append('fragmented frame and complete batch handled; replay does not commit twice')
         Run([binary/ExeName('sender'), '--file', dataset, '--offset', 3, '--count', 4093,
              '--port', port, '--connections', 4, '--batch', 128])
@@ -208,8 +212,10 @@ def TestNetwork(binary, work):
         assert recovered['head'] == expected['head'] and recovered['height'] == expected['height']
         VerifyAccounts(restarted['port'], dataset, 4112, genesis)
         SendFrame(restarted['port'], 1, raw[:176])
-        replay = WaitStats(restarted['port'], lambda x: x['duplicate'] == 1)
+        replay = WaitStats(restarted['port'], lambda x: x['expired_nonce_tx'] == recovered['expired_nonce_tx'] + 1)
         assert replay['committed'] == 0 and replay['pool'] == 0
+        assert replay['head'] == recovered['head'] and replay['chain_transactions'] == recovered['chain_transactions']
+        VerifyAccounts(restarted['port'], dataset, 4112, genesis)
         checks.append('process termination/restart restores committed head and rejects replay')
         graceful = StartNode(binary, work, 'graceful', **{'run-seconds': 2})
         nodes.append(graceful)

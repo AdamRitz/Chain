@@ -100,6 +100,11 @@ def TestIndex(binary, work):
     txs = [raw[i:i+176] for i in range(0, len(raw), 176)]
     node = None
     client = None
+    def Positions(payload):
+        rows = client.Query(31, payload)
+        assert all(row is None or type(row.get('committed_at_us')) is int and row['committed_at_us'] > 0
+                   for row in rows)
+        return [None if row is None else {key: row[key] for key in ('height', 'block')} for row in rows]
     try:
         node = StartNode(binary, work, 'index', produce=0, **{'experiment-index': 1})
         client = NodeClient({'host': '127.0.0.1', 'port': node['port']})
@@ -111,12 +116,12 @@ def TestIndex(binary, work):
         assert client.Query(31, txs[0][80:112])[0]['height'] == 2
         SendFrame(node['port'], 7, other)
         WaitStats(node['port'], lambda s: s['head'] == other[80:112].hex())
-        assert client.Query(31, txs[0][80:112]+txs[1][80:112]) == [None, {'height': 2, 'block': other[80:112].hex()}]
+        assert Positions(txs[0][80:112]+txs[1][80:112]) == [None, {'height': 2, 'block': other[80:112].hex()}]
         extended = MakeBlock(first[80:112], 3, txs[3:6])
         SendFrame(node['port'], 7, extended)
         WaitStats(node['port'], lambda s: s['head'] == extended[80:112].hex())
         before = client.Query(35)
-        assert client.Query(31, txs[0][80:112]+txs[1][80:112]) == [{'height': 2, 'block': first[80:112].hex()}, None]
+        assert Positions(txs[0][80:112]+txs[1][80:112]) == [{'height': 2, 'block': first[80:112].hex()}, None]
         assert client.Query(29, struct.pack('<Q', 3))['transactions'] == 4
         client.Close(); StopNode(node); node = None
         node = StartNode(binary, work, 'index', produce=0, **{'experiment-index': 1})

@@ -121,6 +121,7 @@ class Load:
             with self.dataset.open('rb') as source, mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as data:
                 if len(data) < (self.dataset_offset+self.count)*176:
                     raise ValueError('Dataset is smaller than offered load')
+                self.started_wall_us = time.time_ns()/1000
                 self.started = time.monotonic()
                 for begin in range(0, self.count, self.batch):
                     if self.stop.is_set():
@@ -201,9 +202,25 @@ def CheckSamples(cluster, load, flush=False):
         now = time.monotonic()
         for column, sample in enumerate(batch):
             values = [row[column] for row in rows]
-            if values[0] is not None and all(value == values[0] for value in values):
+            positions = [{key: value for key, value in row.items() if key != 'committed_at_us'}
+                         if isinstance(row, dict) else row for row in values]
+            if positions[0] is not None and all(value == positions[0] for value in positions):
+                sample['observed_at'] = now
                 sample['included_at'] = now
-                sample['block'] = values[0]
+                sample['confirmation_time_source'] = 'rpc_observed'
+                commits = [row.get('committed_at_us') if isinstance(row, dict) else None for row in values]
+                if hasattr(load, 'started_wall_us') and all(isinstance(value, (int, float)) and
+                        math.isfinite(value) for value in commits):
+                    offsets = getattr(cluster, 'commit_clock_offsets_us', [0]*len(commits))
+                    times = [load.started + (value-offset-load.started_wall_us)/1e6
+                             for value, offset in zip(commits, offsets)]
+                    sample['node_committed_at_us'] = commits
+                    if len(times) != len(commits) or min(times) < sample['sent_at'] or max(times) > now:
+                        sample['confirmation_time_source'] = 'rpc_observed_invalid_commit_time'
+                    else:
+                        sample['included_at'] = max(times)
+                        sample['confirmation_time_source'] = 'node_commit'
+                sample['block'] = positions[0]
                 confirmed += 1
     return confirmed
 
@@ -614,6 +631,8 @@ def LoadCase(cluster, case, plan, dataset, genesis, output):
                    'sample_poll_seconds': plan['poll_seconds'], 'measurement_seconds': last['seconds']-first['seconds'] if first else 0,
                    'measurement_samples': len(measured), 'parallel_ingress': load.parallel_ingress,
                    'timeline_compression': compression}
+        summary['confirmation_time_sources'] = dict(collections.Counter(
+            row.get('confirmation_time_source', 'rpc_observed') for row in completed))
         if plan.get('stop_when'):
             summary.update(early_stop=early_stop, requested_duration_seconds=requested_duration)
         summary['resources'] = [resource.Summary(node['id']) for resource, node in zip(metrics.nodes, cluster.nodes)]

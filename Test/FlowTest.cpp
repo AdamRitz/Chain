@@ -38,7 +38,10 @@ int main(int argc,char** argv) {
         Require(ProcessBlock(bytes,&relayReady)&&relayReady,"account-checked candidate is ready to relay before commit");
         Require(DBReadBlockHeight()==1,"relay eligibility does not wait for database commit");
         Require(!ProcessBlock(bytes,&relayReady)&&!relayReady,"duplicate candidate is not relayed again");
+        experimentIndex=true;const auto beforeCommit=GetLogicalTimeUs();
         Require(CommitBlock(block,bytes),"gap-filled block commits");
+        const auto committedAt=chain::measurement::commitTimes.Read(block.hash);
+        Require(committedAt&&*committedAt>=beforeCommit&&*committedAt<=GetLogicalTimeUs(),"experiment timestamp records the completed write");
         string position; auto hash=GetTransactionHash(first); array<uint8_t,176> loaded{};
         Require(DBGet(DBHashKey("tx/",hash),position)&&position.size()==12&&ReadU64(reinterpret_cast<const uint8_t*>(position.data()))==2&&ReadU32(reinterpret_cast<const uint8_t*>(position.data()+8))==0,"height transaction position");
         string extra; Require(!DBGet(DBHashKey("txheight/",hash),extra),"inclusion queries reuse the transaction position");
@@ -150,6 +153,34 @@ int main(int argc,char** argv) {
         concurrent=headTask.wait_for(std::chrono::seconds(2))==future_status::ready;
         stateLock.unlock(); auto headReply=headTask.get();
         Require(concurrent&&ReadU64(headReply.data()+5+64)==snapshot.height&&memcmp(headReply.data()+5+32,snapshot.hash.data(),32)==0,"chain head query stays readable while commit is locked");
+        const auto timedHead=ReadQueryResponse(19,{1});
+        Require(headReply.size()==85&&timedHead.size()==93&&ReadU64(timedHead.data()+85)>0,"timed head query preserves the original 80-byte reply");
+        {
+            const bool indexed=experimentIndex;experimentIndex=true;
+            vector<uint8_t> heightRequest(8,0),batchRequest(10,0);
+            WriteU64(batchRequest.data(),2);batchRequest[8]=2;
+            const auto txHash=GetTransactionHash(next.txs.front());
+            vector<uint8_t> txRequest(txHash.begin(),txHash.end());
+            vector<uint8_t> accountRequest(wallet.public_key.begin(),wallet.public_key.end());
+            stateLock=unique_lock(dbCommitMutex);
+            auto historical=async(launch::async,[&] {
+                auto head=ReadQueryResponse(29,heightRequest);
+                auto tx=ReadQueryResponse(31,txRequest);
+                auto account=ReadQueryResponse(37,accountRequest);
+                auto blocks=ReadBlockReplies(42,batchRequest);
+                return tuple{std::move(head),std::move(tx),std::move(account),std::move(blocks)};
+            });
+            concurrent=historical.wait_for(std::chrono::seconds(2))==future_status::ready;
+            stateLock.unlock();auto [head,tx,account,blocks]=historical.get();
+            auto decode=[](const auto& message){return nlohmann::json::parse(message.begin()+5,message.end());};
+            Require(concurrent,"snapshot queries do not wait for the state writer");
+            Require(decode(head)["height"]==next.height&&decode(head)["hash"]==U32ToHex(next.hash),"snapshot head query matches a committed block");
+            Require(decode(tx).at(0)["height"]==next.height&&decode(tx).at(0)["block"]==U32ToHex(next.hash),"snapshot transaction position follows its height index");
+            Require(decode(tx).at(0).contains("committed_at_us"),"transaction position includes the completed block write time");
+            Require(decode(account).at(0)["nonce"]==users.at(wallet.public_key).nonce,"snapshot account query includes committed nonce");
+            Require(!blocks.empty(),"snapshot block batch returns retained blocks");
+            experimentIndex=indexed;
+        }
         {
             // No query worker exists here: peer progress queries must still be
             // served from the published head, with the existing 19/20 format.

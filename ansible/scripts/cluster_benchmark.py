@@ -8,6 +8,7 @@ import math
 from pathlib import Path
 import re
 import socket
+import statistics
 import subprocess
 import struct
 import sys
@@ -96,6 +97,13 @@ class RuntimeSettingsError(ValueError):
 
 def ValidateRuntimeSettings(settings, rows):
     """Reject an old binary or a different executor/relay configuration before sending load."""
+    if 'work-fixed-start-round' in settings:
+        for index, row in enumerate(rows):
+            work = row.get('vdf', {})
+            if (work.get('work_fixed_start_round') != settings['work-fixed-start-round'] or
+                    work.get('work_fixed_start_slot') != settings['work-fixed-start-slot'] or
+                    row.get('db_wal_enabled') is not False):
+                raise RuntimeSettingsError(f'Node {index} fixed schedule or WAL setting differs')
     if 'work-deferred-start-round' in settings:
         start = settings['work-deferred-start-round']
         for index, row in enumerate(rows):
@@ -131,16 +139,41 @@ class LowTpsStop:
             return None
         current = {'seconds': point['seconds'], 'transactions': point['common']['transactions'],
                    'backlog': point['sent'] - point['common']['transactions']}
+        nodes = point.get('nodes', [])
+        if nodes and all(isinstance(row.get('head_sampled_at_us'), (int, float)) and
+                math.isfinite(row['head_sampled_at_us']) and isinstance(row.get('chain_transactions'), int)
+                for row in nodes):
+            current['nodes'] = [(row['head_sampled_at_us']/1e6, row['chain_transactions']) for row in nodes]
         if self.previous is None:
             self.previous = current
             return None
         elapsed = current['seconds'] - self.previous['seconds']
         if elapsed < self.window:
             return None
-        throughput = (current['transactions'] - self.previous['transactions']) / elapsed
+        common_throughput = (current['transactions'] - self.previous['transactions']) / elapsed
+        throughput = common_throughput
+        rates = None
+        if 'nodes' in current or 'nodes' in self.previous:
+            if len(current.get('nodes', [])) != len(self.previous.get('nodes', [])):
+                self.previous, self.slow = current, []
+                return None
+            differences = [(now[0]-before[0], now[1]-before[1])
+                           for now, before in zip(current['nodes'], self.previous['nodes'])]
+            if any(seconds < 0 or count < 0 for seconds, count in differences):
+                self.previous, self.slow = current, []
+                return None
+            # Cached rows do not create new intervals. The controller may have
+            # spent seconds finding a common block after these heads were read.
+            if any(seconds < self.window for seconds, count in differences):
+                return None
+            rates = [count/seconds for seconds, count in differences]
+            throughput = min(rates)
         growth = current['backlog'] - self.previous['backlog']
         record = {'begin_seconds': self.previous['seconds'], 'end_seconds': current['seconds'],
-                  'tps': throughput, 'backlog_growth': growth}
+                  'tps': throughput, 'common_tps': common_throughput, 'backlog_growth': growth}
+        if rates is not None:
+            record.update(node_median_tps=statistics.median(rates), slowest_node_index=rates.index(throughput),
+                          time_source='node_head_sample')
         self.previous = current
         if throughput < self.rate * self.ratio and growth > 0:
             self.slow.append(record)
@@ -503,12 +536,12 @@ class SparseCluster(ExistingCluster.Cluster):
         # Full counters are several KB per node. Poll only the 80-byte published
         # head between counter collections; common-prefix and sample checks stay exact.
         def Head(index):
-            payload = self.clients[index].Query(19, raw=True)
-            if len(payload) != 80:
+            payload = self.clients[index].Query(19, b'\x01', raw=True)
+            if len(payload) != 88:
                 raise ValueError('Invalid published-head length')
-            height, transactions = struct.unpack_from('<QQ', payload, 64)
+            height, transactions, sampled_at = struct.unpack_from('<QQQ', payload, 64)
             return {**self.cached_stats[index], 'head': payload[32:64].hex(),
-                    'height': height, 'chain_transactions': transactions}
+                    'height': height, 'chain_transactions': transactions, 'head_sampled_at_us': sampled_at}
         return self.All(Head)
 
     def Common(self, stats=None):
@@ -573,8 +606,11 @@ class SparseCluster(ExistingCluster.Cluster):
         minimum_election = (snapshot['height']-2)//160+1 if snapshot else 0
         settings = self.workers.context.get('node_settings', {})
         upgrade = settings.get('work-deferred-start-round')
+        fixed = settings.get('work-fixed-start-round')
         if upgrade is not None:
             minimum_election = max(minimum_election, upgrade + 1)
+        if fixed is not None:
+            minimum_election = max(minimum_election, fixed + 1)
         while True:
             try:
                 # Force fresh counters here: cached head-only replies retain old VDF lists.
@@ -582,7 +618,7 @@ class SparseCluster(ExistingCluster.Cluster):
                 ValidateRuntimeSettings(self.workers.context.get('node_settings', {}), rows)
                 if self.test_funding:
                     from test_funding import NetworkId
-                    network_id = NetworkId(self.test_funding)
+                    network_id = NetworkId(self.test_funding, settings)
                     if any(row.get('test_funding_enabled') is not True or row.get('network_chain_id') != network_id for row in rows):
                         raise RuntimeSettingsError('Node test funding differs from this run')
                 peers_ready = all(not row['failed'] and row['peers'] >= len(node['neighbors'])
@@ -600,7 +636,10 @@ class SparseCluster(ExistingCluster.Cluster):
                             if candidate and candidate['election_epoch'] >= minimum_election:
                                 mature_election = candidate
                     election_ready = not config.get('work_election') or ElectionAdopted(rows, mature_election)
-                    if upgrade is not None and mature_election:
+                    if fixed is not None:
+                        # Actual block height no longer counts 160 blocks per round.
+                        required = snapshot.get('height', 1) + 1
+                    elif upgrade is not None and mature_election:
                         required = max(required, 2 + (mature_election['election_epoch'] + 1) * config['epoch_blocks'])
                     if common and common['height'] >= required and election_ready:
                         Save(self.output / name, {'nodes': rows, 'common': common, 'mature_election': mature_election})
@@ -630,6 +669,7 @@ class SparseCluster(ExistingCluster.Cluster):
             for group, row in zip(samples, self.All(Probe)):
                 group.append(row)
         rows = [min(group, key=lambda row: row['round_trip_ms']) for group in samples]
+        self.commit_clock_offsets_us = [row['offset_ms']*1000 for row in rows]
         spread = max(row['offset_ms'] for row in rows)-min(row['offset_ms'] for row in rows)
         Save(self.output/'clock-preflight.json', {'spread_ms': spread, 'limit_ms': 20,
              'nodes': {node['id']: row for node, row in zip(self.nodes, rows)}})
@@ -652,8 +692,8 @@ class SparseCluster(ExistingCluster.Cluster):
             def CheckSnapshot(index):
                 head = self.clients[index].Query(19, raw=True)
                 anchor = self.clients[index].Query(29, struct.pack('<Q', snapshot['height']))
-                from test_funding import NetworkId
-                network_id = NetworkId(self.test_funding) if self.test_funding else snapshot['chain_id']
+                from test_funding import NetworkId, FixedNetworkId
+                network_id = NetworkId(self.test_funding, self.settings) if self.test_funding else FixedNetworkId(snapshot['chain_id'], self.settings)
                 if (len(head) != 80 or head[:32].hex() != network_id or not isinstance(anchor, dict) or anchor.get('hash') != snapshot['head'] or
                         anchor.get('transactions') != 0):
                     raise ValueError('Restored chain differs from the prepared empty ledger')
@@ -678,8 +718,31 @@ class SparseCluster(ExistingCluster.Cluster):
         # cluster_benchmark.yml always runs cleanup-group, including partial starts.
 
 
+def ResolveFixedSchedule(context, genesis, now_ms=None):
+    # Resolve once after package distribution, immediately before all workers
+    # restore/start. Prepared plans can be retained overnight without stale time.
+    context = dict(context)
+    settings = dict(context.get('node_settings', {}))
+    if settings.get('work-fixed-start-slot') == 'auto':
+        config = genesis['vdf']
+        now_ms = int(time.time()*1000) if now_ms is None else now_ms
+        settings['work-fixed-start-slot'] = now_ms//config['slot_ms'] + (30000+config['slot_ms']-1)//config['slot_ms']
+    if 'work-fixed-start-round' in settings or 'work-fixed-start-slot' in settings:
+        start, slot = settings.get('work-fixed-start-round'), settings.get('work-fixed-start-slot')
+        config = genesis['vdf']
+        if (not config.get('work_election') or type(start) is not int or start < 0 or
+                type(slot) is not int or slot <= 0):
+            raise ValueError('Fixed schedule requires a valid round and shared start slot')
+        snapshot = context.get('snapshot', {})
+        if snapshot and (snapshot['height'] != 1+start*config['epoch_blocks']):
+            raise ValueError('Activate fixed slots immediately after the retained complete rounds')
+        context['node_settings'] = settings
+    return context
+
+
 def Run(context):
     plan, genesis = Validate(context)
+    context = ResolveFixedSchedule(context, genesis)
     output = Path(context['output'])
     output.mkdir(parents=True, exist_ok=False)
     Save(output / 'context.json', context)

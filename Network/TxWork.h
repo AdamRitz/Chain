@@ -107,6 +107,14 @@ void CompleteTxWorks(span<const shared_ptr<TxWork>> works,span<const uint8_t> st
     }
     // No registry lock is held while updating possession or sending receipts.
     if (completed.empty()) return;
+    for(auto& item:completed) if(item.status==TxExpired) {
+        // Completed work is already detached, so late followers start their
+        // own work. Only reliable replies need to distinguish an old canonical
+        // transaction from a different transaction spending the same nonce.
+        item.status=!item.waiters.empty()&&DBHasTx(item.work->key.hash)?TxKnown:TxInvalid;
+        if(item.status==TxKnown)duplicateTx++;
+        else if(!item.waiters.empty()){invalidUserTx++;invalidTx++;}
+    }
     {
         lock_guard lock(txInventoryMutex);auto now=GetSteadyTime();
         for (const auto& item:completed) if (item.status==TxAccepted||item.status==TxKnown) {

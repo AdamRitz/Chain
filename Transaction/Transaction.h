@@ -45,6 +45,9 @@ size_t maxPoolTx=200000;
 size_t maxBlockTx=6000;
 atomic<uint64_t> receivedTx{0},validTx{0},invalidTx{0},duplicateTx{0},rejectedTx{0};
 atomic<uint64_t> invalidUserTx{0},conflictTx{0};
+// Signature-valid native/EVM bodies whose nonce is already consumed. Includes
+// both ordinary gossip and reliable submissions; it does not assert hash equality.
+atomic<uint64_t> expiredNonceTx{0};
 atomic<uint64_t> txCommitWaitNs{0},txReadNs{0},txPoolWaitNs{0};
 atomic<uint64_t> verifyNs{0},poolNs{0},committedTx{0},firstTxTime{0},lastCommitTime{0};
 atomic<uint64_t> gapAcceptedTx{0},poolBusyTx{0};
@@ -104,7 +107,9 @@ bool HasPoolCapacity(const array<uint8_t,32>& key,uint64_t nonce,uint64_t confir
     if (gap&&txpool.size()>=normal) gapAcceptedTx++;
     return true;
 }
-enum TxStatus:uint8_t { TxAccepted=0,TxKnown=1,TxBusy=2,TxInvalid=3,TxConflict=4 };
+// TxExpired is internal. Reliable replies resolve it to Known or Invalid
+// after taking the completed work out of the registry.
+enum TxStatus:uint8_t { TxAccepted=0,TxKnown=1,TxBusy=2,TxInvalid=3,TxConflict=4,TxExpired=5 };
 // ------------------------------------------------序列化------------------------------------------------
 array<uint8_t,80> SerializeTxForHash(const Transaction& tx) {
     array<uint8_t,80> data;
@@ -202,31 +207,49 @@ bool VerifyTransaction(const array<uint8_t,176>& data,span<const uint8_t> payloa
 }
 
 // ------------------------------------------------交易处理入口------------------------------------------------
-// 锁外批量验签，锁内检查账户状态并更新交易池。
-size_t ProcessTxPackage(span<const uint8_t> data,vector<uint8_t>* results=nullptr,span<const array<uint8_t,32>> fingerprints={}) {
+// Signature workers never acquire account/pool locks or read the database.
+// A byte per result permits disjoint chunks to finish on different workers.
+size_t VerifyTxPackageSignatures(span<const uint8_t> data,vector<uint8_t>& verified,span<const array<uint8_t,32>> fingerprints={}) {
+    verified.clear();
     if (data.empty()||data.size()%176!=0||data.size()/176>maxProtocolTx) return 0;
     if (!fingerprints.empty()&&fingerprints.size()!=data.size()/176) throw invalid_argument("Transaction fingerprint count");
-    if (results) results->assign(data.size()/176,TxInvalid);
+    verified.assign(data.size()/176,0);
     uint64_t expected=0;
     firstTxTime.compare_exchange_strong(expected,GetSteadyTime());
     receivedTx+=data.size()/176;
+    const auto start=GetSteadyTime();size_t count=0;
+    for (size_t offset=0;offset<data.size();offset+=176) {
+        array<uint8_t,176> tx;memcpy(tx.data(),data.data()+offset,176);
+        if (!VerifyTransaction(tx,{},fingerprints.empty()?nullptr:&fingerprints[offset/176])) { invalidTx++;continue; }
+        verified[offset/176]=1;++count;
+    }
+    verifyNs+=GetSteadyTime()-start;
+    return count;
+}
+// Only the signature results for these exact bytes may enter this function.
+// Network callers run it on the existing transaction postprocessing thread.
+size_t RegisterVerifiedTxPackage(span<const uint8_t> data,span<const uint8_t> verified,
+        vector<uint8_t>* results=nullptr,bool exactExpiredStatus=true) {
+    if (data.empty()||data.size()%176!=0||data.size()/176>maxProtocolTx) return 0;
+    if (verified.size()!=data.size()/176) throw invalid_argument("Transaction signature result count");
+    if (results) results->assign(data.size()/176,TxInvalid);
     struct CheckedTx { array<uint8_t,32> hash; array<uint8_t,176> tx; size_t index; };
     vector<CheckedTx> checked;
     checked.reserve(data.size()/176);
     auto start=GetSteadyTime();
     for (size_t offset=0;offset<data.size();offset+=176) {
+        if (!verified[offset/176]) continue;
+        if (verified[offset/176]!=1) throw invalid_argument("Transaction signature result");
         array<uint8_t,176> tx;
         memcpy(tx.data(),data.data()+offset,176);
-        if (!VerifyTransaction(tx,{},fingerprints.empty()?nullptr:&fingerprints[offset/176])) { invalidTx++; continue; }
         checked.push_back({GetTransactionHash(tx),tx,offset/176});
     }
-    verifyNs+=GetSteadyTime()-start;
-    start=GetSteadyTime();
     size_t added=0;
     // 账户镜像保持到本批交易入池完成，再允许提交发布新序号。
+    const auto lockStart=GetSteadyTime();
     shared_lock commitLock(poolUsersMutex);
     auto readStart=GetSteadyTime();
-    txCommitWaitNs+=readStart-start;
+    txCommitWaitNs+=readStart-lockStart;
     vector<CheckedTx> fresh;
     fresh.reserve(checked.size());
     for (auto& item:checked) {
@@ -235,7 +258,14 @@ size_t ProcessTxPackage(span<const uint8_t> data,vector<uint8_t>* results=nullpt
         auto user=GetUser(poolUsers,key);
         auto amount=ReadU64(item.tx.data()+64),nonce=ReadU64(item.tx.data()+72);
         // 接收使用已发布账户镜像，写盘期间继续验证并更新池。
-        if (nonce<=user.nonce&&DBHasTx(item.hash)) { duplicateTx++; if (results) (*results)[item.index]=TxKnown; }
+        if (nonce<=user.nonce) {
+            expiredNonceTx++;
+            // Ordinary gossip needs no historical lookup. Resolve the exact
+            // status only when a reliable sender is waiting for a reply.
+            if (!exactExpiredStatus) {if (results) (*results)[item.index]=TxExpired;}
+            else if (DBHasTx(item.hash)) {duplicateTx++;if (results) (*results)[item.index]=TxKnown;}
+            else {invalidUserTx++;invalidTx++;}
+        }
         else if (!CheckUserTx(user,amount,nonce,true)) { invalidUserTx++; invalidTx++; }
         else fresh.push_back(std::move(item));
     }
@@ -268,19 +298,33 @@ size_t ProcessTxPackage(span<const uint8_t> data,vector<uint8_t>* results=nullpt
     if (added) WakeMainLoop();
     return added;
 }
+size_t ProcessTxPackage(span<const uint8_t> data,vector<uint8_t>* results=nullptr,span<const array<uint8_t,32>> fingerprints={}) {
+    vector<uint8_t> verified;
+    VerifyTxPackageSignatures(data,verified,fingerprints);
+    return RegisterVerifiedTxPackage(data,verified,results);
+}
 void ProcessTx(const array<uint8_t,176>& tx) { ProcessTxPackage(span<const uint8_t>(tx)); }
-bool ProcessEvmTx(span<const uint8_t> data,const array<uint8_t,32>* fingerprint=nullptr) {
+bool VerifyEvmTxSignature(span<const uint8_t> data,const array<uint8_t,32>* fingerprint=nullptr) {
     if (data.size()<221||data.size()>176+45+maxEvmInput) return false;
     uint64_t expected=0; firstTxTime.compare_exchange_strong(expected,GetSteadyTime()); receivedTx++;
     array<uint8_t,176> tx; memcpy(tx.data(),data.data(),176);
     auto payload=data.subspan(176);
     auto start=GetSteadyTime();
-    if (!VerifyTransaction(tx,payload,fingerprint)) { invalidTx++; return false; }
+    const bool valid=VerifyTransaction(tx,payload,fingerprint);
     verifyNs+=GetSteadyTime()-start;
+    if (!valid) invalidTx++;
+    return valid;
+}
+// Called only with the exact bytes accepted by VerifyEvmTxSignature.
+bool RegisterVerifiedEvmTx(span<const uint8_t> data) {
+    if (data.size()<221||data.size()>176+45+maxEvmInput) return false;
+    array<uint8_t,176> tx;memcpy(tx.data(),data.data(),176);
+    const auto payload=data.subspan(176);
     auto hash=GetTransactionHash(tx);
     array<uint8_t,32> key; memcpy(key.data(),tx.data(),32);
     shared_lock commitLock(poolUsersMutex);
     auto user=GetUser(poolUsers,key);
+    if(ReadU64(tx.data()+72)<=user.nonce)expiredNonceTx++;
     if (!CheckEvmUserTx(user,tx,payload,true)) { invalidUserTx++; invalidTx++; return false; }
     {
         lock_guard lock(txpoolMutex);
@@ -298,6 +342,9 @@ bool ProcessEvmTx(span<const uint8_t> data,const array<uint8_t,32>* fingerprint=
         evmPool.emplace(hash,vector<uint8_t>(payload.begin(),payload.end())); evmPoolBytes+=payload.size();
     }
     validTx++; WakeMainLoop(); return true;
+}
+bool ProcessEvmTx(span<const uint8_t> data,const array<uint8_t,32>* fingerprint=nullptr) {
+    return VerifyEvmTxSignature(data,fingerprint)&&RegisterVerifiedEvmTx(data);
 }
 void RefreshTxPool() {
     auto start=GetSteadyTime();

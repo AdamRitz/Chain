@@ -45,6 +45,10 @@ def Require(condition, message):
         raise ValueError(message)
 
 
+def BlockPosition(value):
+    return {key: value[key] for key in ('height', 'block')} if value is not None else None
+
+
 def Digest(path):
     digest = hashlib.sha256()
     with Path(path).open('rb') as source:
@@ -364,7 +368,7 @@ class LatencyObserver:
                 continue
             with self.load.lock:
                 for column, sample in enumerate(pending):
-                    values = [row['value'][column] for row in rows]
+                    values = [BlockPosition(row['value'][column]) for row in rows]
                     position = values[0]
                     if position is not None and all(value == position for value in values):
                         sample['included_at'] = confirmed_at
@@ -388,12 +392,12 @@ def LatencySummary(samples, expected, final_positions, canonical, names):
     for item in expected:
         actual = by_index.get(item['index'], {})
         sample = {**item, **actual}
-        position = sample.get('observed_position')
+        position = BlockPosition(sample.get('observed_position'))
         persisted = bool(position and set(final_positions) == set(names) and set(canonical) == set(names))
         if persisted:
             for name in names:
                 ledger = canonical[name]
-                at = final_positions[name].get(sample['hash'])
+                at = BlockPosition(final_positions[name].get(sample['hash']))
                 height = position.get('height')
                 persisted = bool(persisted and at == position and type(height) is int and 1 <= height <= len(ledger)
                                  and ledger[height - 1] and ledger[height - 1].get('hash') == position.get('block'))

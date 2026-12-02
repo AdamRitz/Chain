@@ -61,7 +61,12 @@ def Main():
             SendFrame(case.ports[ordinary[0]], 10, body)
             def Included():
                 values = [Query(port, 31, body[80:112])[0] for port in case.ports]
-                return values[0] is not None and all(value == values[0] for value in values)
+                if any(value is None for value in values):
+                    return False
+                Require(all(type(value.get('committed_at_us')) is int and value['committed_at_us'] > 0
+                            for value in values), 'Missing completed-write timestamp')
+                return all((value['height'], value['block']) == (values[0]['height'], values[0]['block'])
+                           for value in values)
             case.Wait(Included, 'transaction propagated from an ordinary node and included everywhere')
             after = Snapshot()
             if after and all(row['vdf']['epoch'] == before[0]['vdf']['epoch'] for row in before+after):

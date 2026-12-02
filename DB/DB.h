@@ -28,12 +28,14 @@
 #include "../User/User.h"
 #include "../Consensus/WorkRules.h"
 #include "../EVM/Execute.h"
+#include "StorageOptions.h"
+#include "CommitTimes.h"
 using namespace std;
 
 unique_ptr<rocksdb::DB> db;
 rocksdb::Options options;
 shared_mutex dbCommitMutex;
-bool dbSync=true;
+bool dbSync=false;
 bool dbLegacyKeys=false;
 bool experimentIndex=false;
 atomic<uint64_t> dbWriteNs{0},dbWriteCount{0};
@@ -41,10 +43,14 @@ atomic<uint64_t> dbPrepareNs{0},dbBatchBytes{0};
 bool dbProfile=false;
 atomic<uint64_t> dbProfileWrites{0},dbWalNs{0},dbMemtableNs{0},dbDelayNs{0},dbOtherNs{0};
 atomic<uint64_t> dbSlowWrites{0},dbMaxWriteNs{0};
+atomic<uint64_t> dbFlushNs{0},dbFlushCount{0},dbFlushFailures{0};
+using DBReadSnapshot=chain::storage::Snapshot;
 struct PublishedProducers {
     shared_ptr<const chain::work_consensus::State> work;
     vector<chain::vdf_election::Candidate> current,active,candidates;
     chain::vdf_election::Context context,nextContext;
+    uint64_t parentSlot=0;
+    optional<chain::vdf_consensus::ProducerTurn> parentTurn;
 };
 struct ChainHead {
     uint64_t height=0,transactions=0,version=0,burned=0;
@@ -172,17 +178,23 @@ string DBHashKey(const char* prefix,const array<uint8_t,32>& hash) {
     key.append(reinterpret_cast<const char*>(hash.data()),hash.size());
     return key;
 }
-bool DBGet(const string& key,string& value) {
+bool DBGet(const string& key,string& value,const DBReadSnapshot* snapshot=nullptr) {
+    if (snapshot) return snapshot->Get(key,value);
     auto status=branchBatch?branchBatch->GetFromBatchAndDB(db.get(),rocksdb::ReadOptions(),key,&value):db->Get(rocksdb::ReadOptions(),key,&value);
     if (status.IsNotFound()) return false;
     CheckDBStatus(status);
     return true;
 }
-uint64_t DBReadNumber(const string& key);
-void InitDB(const string& path="test",bool sync=true,const optional<nlohmann::json>& funding=nullopt) {
+uint64_t DBReadNumber(const string& key,const DBReadSnapshot* snapshot=nullptr);
+uint64_t DBVdfSlotAtHeight(uint64_t height);
+void InitDB(const string& path="test",bool sync=false,const optional<nlohmann::json>& funding=nullopt) {
+    chain::measurement::commitTimes.Clear();
     ClearVdfExtensionCache();
     ClearWorkStateCache();
-    dbSync=sync;
+    // Keep the existing argument for source/CLI compatibility; this storage
+    // mode always disables WAL and flushes explicitly before normal shutdown.
+    (void)sync;
+    dbSync=false;
     options=rocksdb::Options();
     options.create_if_missing=true;
     options.statistics=rocksdb::CreateDBStatistics();
@@ -278,10 +290,40 @@ void InitDB(const string& path="test",bool sync=true,const optional<nlohmann::js
         if (result.ec!=errc()||result.ptr!=burned.data()+burned.size()||userBurned>supply||balanceTotal!=supply-userBurned) throw runtime_error("Account supply mismatch");
     }
     if (!version.empty()&&!hasFunding&&testFunding.enabled) {
-        rocksdb::WriteOptions write; write.sync=sync;
-        CheckDBStatus(db->Put(write,"TestFundingConfig",testFunding.canonical.dump()));
+        CheckDBStatus(db->Put(chain::storage::WriteOptions(),"TestFundingConfig",testFunding.canonical.dump()));
     }
-    spdlog::info("RocksDB Started. Path:{}, Sync:{}",path,sync);
+    // Load consensus upgrades before rebuilding published state on restart.
+    string savedUpgrade;
+    if(DBGet("WorkDeferredStartRound",savedUpgrade)) {
+        const auto recorded=DBReadNumber("WorkDeferredStartRound");
+        if(!recorded||recorded>UINT64_MAX-2||
+            (chain::work_consensus::deferredStartEpoch!=UINT64_MAX&&chain::work_consensus::deferredStartEpoch!=recorded))
+            throw runtime_error("Work upgrade round differs from database");
+        chain::work_consensus::deferredStartEpoch=recorded;
+    }
+    const bool hasFixed=DBGet("WorkFixedSchedule",savedUpgrade);
+    if(hasFixed) {
+        const auto value=nlohmann::json::parse(savedUpgrade);
+        const chain::work_consensus::FixedScheduleActivation recorded{
+            ReadUserNumber(value.at("start_round")),ReadUserNumber(value.at("start_slot"))};
+        if(chain::work_consensus::fixedSchedule.startEpoch!=UINT64_MAX&&
+            chain::work_consensus::fixedSchedule!=recorded)throw runtime_error("Fixed schedule differs from database");
+        chain::work_consensus::fixedSchedule=recorded;
+    }
+    if(chain::work_consensus::fixedSchedule.startEpoch!=UINT64_MAX) {
+        const auto& activation=chain::work_consensus::fixedSchedule;
+        const auto& config=chain::vdf_consensus::config;
+        if(!config.workElection||activation.startEpoch>UINT64_MAX-2||
+            activation.startSlot<chain::vdf_consensus::StartSlot(config)||activation.startSlot>UINT64_MAX-config.epochBlocks||
+            activation.startSlot<chain::vdf_consensus::MinimumSlot(chain::work_consensus::FixedActivationHeight(config)))
+            throw runtime_error("Invalid fixed schedule activation");
+        if(!hasFixed&&DBReadNumber("BlockHeight")>=chain::work_consensus::FixedActivationHeight(config))
+            throw runtime_error("Fixed schedule must start after existing history");
+        const auto lastOldHeight=min(DBReadNumber("BlockHeight"),chain::work_consensus::FixedActivationHeight(config)-1);
+        if(lastOldHeight>=2&&activation.startSlot<=DBVdfSlotAtHeight(lastOldHeight))
+            throw runtime_error("Fixed schedule start slot must follow the last legacy block slot");
+    }
+    spdlog::info("RocksDB Started. Path:{}, WAL:false, Sync:false",path);
     InvalidateExecutionCache();
     PublishPoolUsers();
     PublishChainHead();
@@ -308,9 +350,9 @@ void DBWriteBatch(rocksdb::WriteBatch& batch) {
         delay=context->write_delay_time; other=context->write_pre_and_post_process_time;
         rocksdb::SetPerfLevel(rocksdb::kEnableTimeExceptForMutex);
     }
-    rocksdb::WriteOptions writeOptions;
-    writeOptions.sync=dbSync;
+    const auto writeOptions=chain::storage::WriteOptions();
     CheckDBStatus(db->Write(writeOptions,&batch));
+    const auto committedAt=experimentIndex?GetLogicalTimeUs():0;
     if (sampled) {
         dbWalNs+=context->write_wal_time-wal; dbMemtableNs+=context->write_memtable_time-memtable;
         dbDelayNs+=context->write_delay_time-delay; dbOtherNs+=context->write_pre_and_post_process_time-other; dbProfileWrites++;
@@ -322,6 +364,14 @@ void DBWriteBatch(rocksdb::WriteBatch& batch) {
     if (elapsed>=100'000'000ULL) dbSlowWrites++;
     dbBatchBytes+=batch.Data().size();
     dbWriteCount++;
+    if(experimentIndex)chain::measurement::commitTimes.RecordBatch(batch,committedAt);
+}
+// Call after state/query workers stop, before final metrics and DB close.
+void DBFlush() {
+    const auto started=GetSteadyTime();
+    try {chain::storage::Flush(*db);++dbFlushCount;}
+    catch (...) {dbFlushNs+=GetSteadyTime()-started;++dbFlushFailures;throw;}
+    dbFlushNs+=GetSteadyTime()-started;
 }
 void DBWriteTx(const array<uint8_t,32>& key,const array<uint8_t,176>& value) {
     rocksdb::WriteBatch batch;
@@ -576,14 +626,14 @@ bool DBApplyBlockUsers(const vector<uint8_t>& data,UserMap& changed,EvmExecution
     return ApplyTestFunding(height,users,changed);
 }
 
-bool DBReadTxPosition(const array<uint8_t,32>& key,uint64_t& height,array<uint8_t,32>& block,uint32_t& index) {
+bool DBReadTxPosition(const array<uint8_t,32>& key,uint64_t& height,array<uint8_t,32>& block,uint32_t& index,const DBReadSnapshot* snapshot=nullptr) {
     string value;
-    if (!DBGet(DBHashKey("tx/",key),value)) return false;
+    if (!DBGet(DBHashKey("tx/",key),value,snapshot)) return false;
     if (value.size()!=12) throw runtime_error("Invalid transaction position");
     auto encoded=reinterpret_cast<const uint8_t*>(value.data());
     height=ReadU64(encoded); index=ReadU32(encoded+8);
     string hash;
-    if (!height||!DBGet("height/"+to_string(height),hash)||hash.size()!=32) throw runtime_error("Missing transaction height");
+    if (!height||!DBGet("height/"+to_string(height),hash,snapshot)||hash.size()!=32) throw runtime_error("Missing transaction height");
     memcpy(block.data(),hash.data(),32); return true;
 }
 bool DBReadTx(const array<uint8_t,32>& key,array<uint8_t,176>& tx) {
@@ -616,6 +666,12 @@ void DBAddBlock(rocksdb::WriteBatch& batch,const array<uint8_t,32>& key,const ve
     batch.Put(DBHashKey("block/",key),rocksdb::Slice(reinterpret_cast<const char*>(value.data()),value.size()));
     batch.Put(DBHashKey("header/",key),rocksdb::Slice(reinterpret_cast<const char*>(value.data()),112));
     batch.Put("height/"+to_string(height),rocksdb::Slice(reinterpret_cast<const char*>(key.data()),key.size()));
+    optional<chain::vdf_consensus::Extension> extension;
+    if (ReadVdfExtension(value,extension)&&extension) {
+        batch.Put(DBHashKey("block-slot/",key),to_string(extension->slot));
+        const auto encoded=chain::vdf_consensus::Encode(*extension);
+        batch.Put(DBHashKey("vdf-extension/",key),rocksdb::Slice(reinterpret_cast<const char*>(encoded.data()),encoded.size()));
+    }
 }
 void DBWriteBlockALL(const array<uint8_t,32>& key,const vector<uint8_t>& value) {
     rocksdb::WriteBatch batch;
@@ -634,31 +690,31 @@ vector<uint8_t> DBReadBlockHeader(const array<uint8_t,32>& hash) {
     if (value.size()!=112||memcmp(value.data()+80,hash.data(),32)) throw runtime_error("Invalid saved block header");
     return {value.begin(),value.end()};
 }
-vector<uint8_t> DBReadBlockByHash(const array<uint8_t,32>& key) {
+vector<uint8_t> DBReadBlockByHash(const array<uint8_t,32>& key,const DBReadSnapshot* snapshot=nullptr) {
     string value;
-    if (!DBGet(DBHashKey("block/",key),value)) DBGet(DBHashKey("",key),value);
+    if (!DBGet(DBHashKey("block/",key),value,snapshot)) DBGet(DBHashKey("",key),value,snapshot);
     return vector<uint8_t>(value.begin(),value.end());
 }
-vector<uint8_t> DBReadBlockByHeight(const string& height) {
+vector<uint8_t> DBReadBlockByHeight(const string& height,const DBReadSnapshot* snapshot=nullptr) {
     string value;
-    if (!DBGet("height/"+height,value)&&!DBGet(height,value)) return {};
+    if (!DBGet("height/"+height,value,snapshot)&&!DBGet(height,value,snapshot)) return {};
     if (value.size()!=32) throw runtime_error("Invalid height index");
     array<uint8_t,32> hash;
     memcpy(hash.data(),value.data(),32);
-    return DBReadBlockByHash(hash);
+    return DBReadBlockByHash(hash,snapshot);
 }
-uint64_t DBReadNumber(const string& key) {
+uint64_t DBReadNumber(const string& key,const DBReadSnapshot* snapshot) {
     string value;
-    if (!DBGet(key,value)) return 0;
+    if (!DBGet(key,value,snapshot)) return 0;
     uint64_t number=0;
     auto result=from_chars(value.data(),value.data()+value.size(),number);
     if (result.ec!=errc()||result.ptr!=value.data()+value.size()) throw runtime_error("Invalid DB number: "+key);
     return number;
 }
-uint64_t DBReadBlockHeight() { return DBReadNumber("BlockHeight"); }
+uint64_t DBReadBlockHeight(const DBReadSnapshot* snapshot=nullptr) { return DBReadNumber("BlockHeight",snapshot); }
 uint64_t DBReadBlockMaxHeight() { return DBReadNumber("BlockMaxHeight"); }
-void DBWriteBlockHeight(uint64_t height) { CheckDBStatus(db->Put(rocksdb::WriteOptions(),"BlockHeight",to_string(height))); }
-void DBWriteBlockMaxHeight(uint64_t height) { CheckDBStatus(db->Put(rocksdb::WriteOptions(),"BlockMaxHeight",to_string(height))); }
+void DBWriteBlockHeight(uint64_t height) { CheckDBStatus(db->Put(chain::storage::WriteOptions(),"BlockHeight",to_string(height))); }
+void DBWriteBlockMaxHeight(uint64_t height) { CheckDBStatus(db->Put(chain::storage::WriteOptions(),"BlockMaxHeight",to_string(height))); }
 array<uint8_t,32> DBReadCurrentBlock() {
     string value;
     array<uint8_t,32> hash{};
@@ -705,6 +761,7 @@ chain::vdf_election::Context DBVdfContext(uint64_t targetEpoch) {
     return context;
 }
 shared_ptr<const chain::vdf_consensus::Extension> DBVdfExtension(const array<uint8_t,32>& hash) {
+    if(hash==array<uint8_t,32>{})throw runtime_error("Missing VDF block hash");
     // Branch replay reads its temporary batch directly. It must neither use nor
     // publish entries from writes which could still be rolled back.
     if (!branchBatch) {
@@ -713,11 +770,25 @@ shared_ptr<const chain::vdf_consensus::Extension> DBVdfExtension(const array<uin
             vdfExtensionCacheHits++; return found->second;
         }
     }
-    const auto data=DBReadBlockByHash(hash);
-    vdfExtensionLoads++; vdfExtensionReadBytes+=data.size();
     optional<chain::vdf_consensus::Extension> extension;
-    if (data.size()<112||memcmp(data.data()+80,hash.data(),hash.size())||
-        !ReadVdfExtension(data,extension)||!extension) throw runtime_error("Missing VDF block extension");
+    string encoded;
+    vdfExtensionLoads++;
+    if(DBGet(DBHashKey("vdf-extension/",hash),encoded)) {
+        vdfExtensionReadBytes+=encoded.size();
+        chain::vdf_consensus::Extension parsed;
+        const auto bytes=span<const uint8_t>(reinterpret_cast<const uint8_t*>(encoded.data()),encoded.size());
+        if(!chain::vdf_consensus::Parse(bytes,parsed)||!chain::vdf_consensus::VerifySignature(parsed,hash))
+            throw runtime_error("Invalid saved VDF extension");
+        extension=std::move(parsed);
+    } else {
+        // Older databases have only the complete block. New commits persist
+        // the already-validated extension in the same atomic write batch.
+        const auto data=DBReadBlockByHash(hash);
+        vdfExtensionReadBytes+=data.size();
+        if (data.size()<112||memcmp(data.data()+80,hash.data(),hash.size())||
+            !ReadVdfExtension(data,extension)||!extension||!chain::vdf_consensus::VerifySignature(*extension,hash))
+            throw runtime_error("Missing or invalid VDF block extension");
+    }
     auto result=make_shared<const chain::vdf_consensus::Extension>(std::move(*extension));
     if (!branchBatch) {
         lock_guard lock(vdfExtensionMutex);
@@ -728,6 +799,54 @@ shared_ptr<const chain::vdf_consensus::Extension> DBVdfExtension(const array<uin
         vdfExtensions.emplace(hash,result); vdfExtensionOrder.push_back(hash);
     }
     return result;
+}
+uint64_t DBVdfSlotAtHeight(uint64_t height) {
+    if(height<2)return chain::vdf_consensus::StartSlot()-1;
+    const auto hash=DBReadBlockHashByHeight(height);
+    string value;
+    if(DBGet(DBHashKey("block-slot/",hash),value)) {
+        uint64_t slot=0;
+        const auto parsed=from_chars(value.data(),value.data()+value.size(),slot);
+        if(parsed.ec!=errc()||parsed.ptr!=value.data()+value.size())throw runtime_error("Invalid block slot index");
+        return slot;
+    }
+    return DBVdfExtension(hash)->slot;
+}
+// All lookups include branchBatch. The first block after a gap closes the
+// preceding empty slots on that branch; local receive time is never used.
+uint64_t DBCompletedWorkRounds() {
+    namespace rules=chain::work_consensus;
+    const auto& settings=chain::vdf_consensus::config;
+    const auto height=DBReadBlockHeight();
+    if(height<2)return 0;
+    if(!rules::FixedEnabledForHeight(height,settings))return (height-1)/settings.epochBlocks;
+    const auto slot=DBVdfSlotAtHeight(height);
+    const auto epoch=rules::FixedEpoch(height,slot,settings);
+    return epoch+(slot-rules::FixedEpochStartSlot(epoch,settings)==settings.epochBlocks-1);
+}
+// Half-open actual-height range for a completed round. Empty rounds have
+// first==second. A binary search reads the small slot index, not block bodies.
+pair<uint64_t,uint64_t> DBWorkRoundHeights(uint64_t epoch) {
+    namespace rules=chain::work_consensus;
+    const auto& settings=chain::vdf_consensus::config;
+    if(epoch>=DBCompletedWorkRounds())throw runtime_error("Work round is incomplete");
+    if(!rules::FixedEnabledForEpoch(epoch)) {
+        const auto start=chain::vdf_consensus::EpochStart(epoch,settings);
+        return {start,start+settings.epochBlocks};
+    }
+    const auto start=rules::FixedEpochStartSlot(epoch,settings);
+    if(start>UINT64_MAX-settings.epochBlocks)throw runtime_error("Work round slot overflow");
+    const auto height=DBReadBlockHeight();
+    if(height==UINT64_MAX)throw runtime_error("Work height overflow");
+    const auto lower=[&](uint64_t slot) {
+        uint64_t left=rules::FixedActivationHeight(settings),right=height+1;
+        while(left<right) {
+            const auto mid=left+(right-left)/2;
+            if(DBVdfSlotAtHeight(mid)<slot)left=mid+1;else right=mid;
+        }
+        return left;
+    };
+    return {lower(start),lower(start+settings.epochBlocks)};
 }
 optional<chain::vdf_consensus::Extension> DBVdfParentExtension() {
     if (!chain::vdf_consensus::config.enabled||DBReadBlockHeight()<=1) return nullopt;
@@ -768,6 +887,31 @@ optional<chain::vdf_election::Context> DBVdfNextContext(uint64_t height) {
 array<uint8_t,32> DBWorkAnchor(uint64_t round) {
     using namespace chain::vdf_consensus;
     const auto& settings=chain::vdf_consensus::config;
+    if(chain::work_consensus::FixedEnabledForEpoch(round)) {
+        const auto [first,end]=DBWorkRoundHeights(round);
+        const auto last=DBReadBlockHashByHeight(end-1);
+        array<uint8_t,8> encodedRound{};chain::vdf_consensus::detail::Write64(encodedRound.data(),round);
+        const auto key=chain::vdf_election::detail::Hash("Chain/WorkFixed/AnchorCache/v1",{genesisRoot,encodedRound,last});
+        {
+            lock_guard lock(workAnchorMutex);
+            if(auto found=workAnchors.find(key);found!=workAnchors.end()) {
+                workAnchorCacheHits++;return found->second.anchor;
+            }
+        }
+        vector<pair<uint64_t,array<uint8_t,32>>> blocks;
+        blocks.reserve(end-first);
+        for(auto height=first;height<end;++height)
+            blocks.emplace_back(DBVdfSlotAtHeight(height),DBReadBlockHashByHeight(height));
+        const auto anchor=chain::work_consensus::FixedRoundAnchor(genesisRoot,round,blocks,settings);
+        {
+            lock_guard lock(workAnchorMutex);
+            if(workAnchors.emplace(key,CachedWorkAnchor{genesisRoot,anchor,round,settings.epochBlocks}).second) {
+                workAnchorOrder.push_back(key);
+                while(workAnchorOrder.size()>16384){workAnchors.erase(workAnchorOrder.front());workAnchorOrder.pop_front();}
+            }
+        }
+        return anchor;
+    }
     const auto start=EpochStart(round,settings);
     if (settings.epochBlocks-1>UINT64_MAX-start) throw runtime_error("Work round height overflow");
     const auto end=start+settings.epochBlocks-1;
@@ -808,9 +952,16 @@ void DBRememberWorkState(const array<uint8_t,32>& hash,shared_ptr<const chain::w
         while (workStateOrder.size()>512) {workStates.erase(workStateOrder.front());workStateOrder.pop_front();}
     }
 }
+shared_ptr<const chain::work_consensus::State> DBWorkStateAtHeight(uint64_t height);
 shared_ptr<const chain::work_consensus::DeferredElection> DBSubmittedWorkElection(uint64_t epoch) {
     namespace rules=chain::work_consensus;
     const auto& settings=chain::vdf_consensus::config;
+    if(rules::FixedEnabledForEpoch(epoch)) {
+        const auto [first,end]=DBWorkRoundHeights(epoch);
+        if(first==end)return {};
+        const auto source=DBWorkStateAtHeight(end-1);
+        return rules::CloseFixedRound(*source,settings).submittedElection;
+    }
     const auto start=chain::vdf_consensus::EpochStart(epoch,settings);
     const auto end=start+settings.epochBlocks-1;
     if(end>DBReadBlockHeight())throw runtime_error("Incomplete submitted Work round");
@@ -837,6 +988,14 @@ shared_ptr<const chain::work_consensus::DeferredElection> DBSubmittedWorkElectio
 vector<array<uint8_t,32>> DBWorkCommittee(uint64_t epoch) {
     namespace rules=chain::work_consensus;
     const auto& settings=chain::vdf_consensus::config;
+    if(rules::FixedEnabledForEpoch(epoch)) {
+        uint64_t previous=rules::FixedActivationHeight(settings)-1;
+        if(epoch>rules::fixedSchedule.startEpoch)previous=DBWorkRoundHeights(epoch-1).second-1;
+        if(previous<2)return settings.bootstrapProducers;
+        const auto parent=DBWorkStateAtHeight(previous);
+        return rules::ForFixedSlot(*parent,rules::FixedEpochStartSlot(epoch,settings),
+            DBReadBlockHashByHeight(previous),settings).committee;
+    }
     while(epoch) {
         if(rules::ElectionVersion(settings,epoch-1)>=3) {
             if(epoch>=2&&rules::ElectionVersion(settings,epoch-2)>=3) {
@@ -858,12 +1017,12 @@ vector<array<uint8_t,32>> DBWorkCommittee(uint64_t epoch) {
     }
     return settings.bootstrapProducers;
 }
-shared_ptr<const chain::work_consensus::State> DBWorkState() {
+shared_ptr<const chain::work_consensus::State> DBWorkStateAtHeight(uint64_t height) {
     namespace rules=chain::work_consensus;
     const auto& settings=chain::vdf_consensus::config;
-    const auto height=DBReadBlockHeight();
     if (!settings.workElection||height<2) return {};
-    const auto hash=DBReadCurrentBlock();
+    if(height>DBReadBlockHeight())throw runtime_error("Work state height exceeds branch");
+    const auto hash=DBReadBlockHashByHeight(height);
     const auto cached=[&](const array<uint8_t,32>& key)->shared_ptr<const rules::State> {
         lock_guard lock(workStateMutex);
         if (auto found=workStates.find(key);found!=workStates.end()&&found->second.genesis==genesisRoot&&
@@ -871,6 +1030,35 @@ shared_ptr<const chain::work_consensus::State> DBWorkState() {
         return {};
     };
     if (auto state=cached(hash)) return state;
+    if(rules::FixedEnabledForHeight(height,settings)) {
+        vector<pair<array<uint8_t,32>,shared_ptr<const chain::vdf_consensus::Extension>>> replay;
+        shared_ptr<const rules::State> state;
+        auto h=height;
+        const auto activation=rules::FixedActivationHeight(settings);
+        while(h>=activation) {
+            const auto key=DBReadBlockHashByHeight(h);
+            if((state=cached(key)))break;
+            replay.emplace_back(key,DBVdfExtension(key));--h;
+        }
+        if(!state&&h>=2)state=DBWorkStateAtHeight(h);
+        auto parentHash=DBReadBlockHashByHeight(h);
+        const chain::work_election::AnchorLookup lookup=[](uint64_t round,array<uint8_t,32>& anchor) {
+            try{anchor=DBWorkAnchor(round);return true;}catch(...){return false;}
+        };
+        for(auto it=replay.rbegin();it!=replay.rend();++it) {
+            const auto& extension=*it->second;rules::Delta delta;
+            if(!extension.work||!extension.turn||!extension.candidates.empty()||extension.producerProof||
+                !rules::DecodeDelta(*extension.work,delta))throw runtime_error("Invalid fixed Work history");
+            if(!state)state=make_shared<const rules::State>(rules::Initialize(settings,genesisRoot,0,
+                rules::FixedEpochStartSlot(0,settings),parentHash,settings.bootstrapProducers,
+                chain::vdf_consensus::StartSlot(settings)-1));
+            auto parent=rules::ForFixedSlot(*state,extension.slot,parentHash,settings);
+            state=make_shared<const rules::State>(rules::Advance(parent,delta,extension.slot,
+                extension.producer,*extension.turn,lookup,settings));
+            DBRememberWorkState(it->first,state);parentHash=it->first;workStateReplays++;
+        }
+        return state;
+    }
     const auto epoch=chain::vdf_consensus::Epoch(height,settings);
     const auto start=chain::vdf_consensus::EpochStart(epoch,settings);
     vector<pair<array<uint8_t,32>,shared_ptr<const chain::vdf_consensus::Extension>>> replay;
@@ -905,15 +1093,24 @@ shared_ptr<const chain::work_consensus::State> DBWorkState() {
     }
     return state;
 }
+shared_ptr<const chain::work_consensus::State> DBWorkState() {
+    return DBWorkStateAtHeight(DBReadBlockHeight());
+}
 chain::work_consensus::State DBWorkStateForNextBlock(uint64_t height,uint64_t slot) {
     namespace rules=chain::work_consensus;
     const auto& settings=chain::vdf_consensus::config;
     if (!settings.workElection||height<2||DBReadBlockHeight()==UINT64_MAX||height!=DBReadBlockHeight()+1)
         throw runtime_error("Invalid Work block height");
-    if (height==2) return rules::Initialize(settings,genesisRoot,0,slot,DBReadCurrentBlock(),
-        settings.bootstrapProducers,chain::vdf_consensus::StartSlot(settings)-1);
+    if(height==2) {
+        auto state=rules::Initialize(settings,genesisRoot,0,
+            rules::FixedEnabledForHeight(height,settings)?rules::FixedEpochStartSlot(0,settings):slot,
+            DBReadCurrentBlock(),settings.bootstrapProducers,chain::vdf_consensus::StartSlot(settings)-1);
+        if(rules::FixedEnabledForHeight(height,settings))return rules::ForFixedSlot(state,slot,DBReadCurrentBlock(),settings);
+        return state;
+    }
     const auto parent=DBWorkState();
     if (!parent) throw runtime_error("Missing Work parent state");
+    if(rules::FixedEnabledForHeight(height,settings))return rules::ForFixedSlot(*parent,slot,DBReadCurrentBlock(),settings);
     if (chain::vdf_consensus::Epoch(height,settings)!=parent->epoch)
         return rules::ForNextEpoch(*parent,slot,DBReadCurrentBlock(),settings);
     return *parent;
@@ -1015,6 +1212,9 @@ void PublishChainHead() {
         auto view=make_shared<PublishedProducers>();
         if (settings.workElection) view->work=DBWorkState();
         else {
+            const auto parent=DBVdfParentExtension();
+            view->parentSlot=parent?parent->slot:chain::vdf_consensus::StartSlot()-1;
+            view->parentTurn=parent?parent->turn:nullopt;
             view->current=DBVdfActiveCandidates(head.height);
             view->active=DBVdfActiveCandidates(head.height+1);
             view->candidates=DBVdfCandidatesForNextBlock();
@@ -1026,7 +1226,7 @@ void PublishChainHead() {
     lock_guard lock(chainHeadMutex); publishedHead=head;
 }
 void DBWriteCurrentBlock(const array<uint8_t,32>& hash) {
-    CheckDBStatus(db->Put(rocksdb::WriteOptions(),"CurrentBlock",rocksdb::Slice(reinterpret_cast<const char*>(hash.data()),32)));
+    CheckDBStatus(db->Put(chain::storage::WriteOptions(),"CurrentBlock",rocksdb::Slice(reinterpret_cast<const char*>(hash.data()),32)));
 }
 enum class CandidateCheckResult { Invalid,Valid,Superseded };
 bool DBCachedExecutionMatches(const CachedExecution& cached,const array<uint8_t,32>& parent,uint64_t height) {
@@ -1234,6 +1434,13 @@ bool DBCommitBlockLocked(const array<uint8_t,32>& hash,const vector<uint8_t>& da
     batch.Put(DBHashKey("score/",hash),to_string(total+num));
     batch.Put(DBHashKey("block/",hash),rocksdb::Slice(reinterpret_cast<const char*>(data.data()),data.size()));
     batch.Put(DBHashKey("header/",hash),rocksdb::Slice(reinterpret_cast<const char*>(data.data()),112));
+    if(chain::vdf_consensus::config.enabled&&height>1) {
+        optional<chain::vdf_consensus::Extension> extension;
+        if(!ReadVdfExtension(data,extension)||!extension)throw runtime_error("Missing committed block slot");
+        batch.Put(DBHashKey("block-slot/",hash),to_string(extension->slot));
+        const auto encoded=chain::vdf_consensus::Encode(*extension);
+        batch.Put(DBHashKey("vdf-extension/",hash),rocksdb::Slice(reinterpret_cast<const char*>(encoded.data()),encoded.size()));
+    }
     SaveBranchMemory(batch);
     dbPrepareNs+=GetSteadyTime()-prepareStart;
     DBWriteBatch(batch);

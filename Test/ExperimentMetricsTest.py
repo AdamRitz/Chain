@@ -2,6 +2,7 @@
 import threading
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from Experiments import CheckSamples, LoadMetrics, NodeResources
 
@@ -44,6 +45,43 @@ def Samples(count):
 
 
 class ExperimentMetricsTest(unittest.TestCase):
+    def test_confirmation_uses_commit_time_instead_of_delayed_query(self):
+        cluster = FakeCluster(lambda index: {'height': 2, 'block': 'same', 'committed_at_us': 1_000_200_000},
+                              lambda index: {'height': 2, 'block': 'same', 'committed_at_us': 1_000_700_000})
+        cluster.commit_clock_offsets_us = [100_000, 200_000]
+        load = Samples(1)
+        load.started, load.started_wall_us = 10, 1_000_000_000
+        load.samples[0]['sent_at'] = 10
+        with patch('Experiments.time.monotonic', return_value=20):
+            self.assertEqual(CheckSamples(cluster, load), 1)
+        sample = load.samples[0]
+        self.assertEqual(sample['included_at'], 10.5)
+        self.assertEqual(sample['observed_at'], 20)
+        self.assertEqual(sample['confirmation_time_source'], 'node_commit')
+        self.assertEqual(sample['block'], {'height': 2, 'block': 'same'})
+
+    def test_missing_commit_time_keeps_explicit_query_measurement(self):
+        cluster = FakeCluster(lambda index: {'block': 'same', 'committed_at_us': 1_000_200_000},
+                              lambda index: {'block': 'same'})
+        load = Samples(1)
+        load.started, load.started_wall_us = 10, 1_000_000_000
+        load.samples[0]['sent_at'] = 10
+        with patch('Experiments.time.monotonic', return_value=20):
+            self.assertEqual(CheckSamples(cluster, load), 1)
+        self.assertEqual(load.samples[0]['included_at'], 20)
+        self.assertEqual(load.samples[0]['confirmation_time_source'], 'rpc_observed')
+
+    def test_old_commit_time_is_recorded_as_invalid_and_never_clipped(self):
+        cluster = FakeCluster(lambda index: {'block': 'same', 'committed_at_us': 999_000_000})
+        load = Samples(1)
+        load.started, load.started_wall_us = 10, 1_000_000_000
+        load.samples[0]['sent_at'] = 10
+        with patch('Experiments.time.monotonic', return_value=20):
+            self.assertEqual(CheckSamples(cluster, load), 1)
+        self.assertEqual(load.samples[0]['included_at'], 20)
+        self.assertEqual(load.samples[0]['node_committed_at_us'], [999_000_000])
+        self.assertEqual(load.samples[0]['confirmation_time_source'], 'rpc_observed_invalid_commit_time')
+
     def test_pool_statistics_use_deltas_and_shared_work_is_not_counted_twice(self):
         tracker = NodeResources()
         for seconds in (1, 3):

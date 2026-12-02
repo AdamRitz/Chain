@@ -450,6 +450,88 @@ void TestScheduling(const Fixture& f) {
         std::find(f.config.bootstrapProducers.begin(), f.config.bootstrapProducers.end(), recovered->producer) != f.config.bootstrapProducers.end(),
         "Recovery failed or admitted outside identity");
 }
+
+void TestFixedSlots(const Fixture& f) {
+    struct Restore {
+        rules::FixedScheduleActivation activation=rules::fixedSchedule;
+        std::uint64_t deferred=rules::deferredStartEpoch;
+        ~Restore(){rules::fixedSchedule=activation;rules::deferredStartEpoch=deferred;}
+    } restore;
+    auto config=TwoStageConfig(f);
+    config.workIterations=3000000;config.workGroups=4;config.workGroupSize=16;
+    const auto genesis=legacy::EncodeConfig(config);
+    rules::fixedSchedule={65,20000};rules::deferredStartEpoch=66;
+    Require(legacy::EncodeConfig(config)==genesis,"Activation changed genesis or saved Work parameters");
+    Require(rules::FixedActivationHeight(config)==10402&&
+        rules::FixedEpoch(10401,30000,config)==64&&rules::FixedEpoch(10402,20160,config)==66,
+        "Fixed schedule changed historical height mapping or required 160 actual blocks");
+    Reject([&]{(void)rules::FixedEpoch(10402,19999,config);},"Fixed block preceded activation slot");
+
+    auto old=rules::Initialize(config,f.chainId,64,1000,f.anchor,config.bootstrapProducers,999);
+    const auto oldSchedule=rules::Preview(old,1003,config);
+    Require(oldSchedule&&oldSchedule->producer==config.bootstrapProducers[1],"Legacy timeout replay changed");
+    old.frozen=true;old.nextCommittee=old.committee;old.blocksProduced=160;old.lastSlot=1159;
+    auto first=rules::ForFixedSlot(old,20032,f.anchor,config);
+    Require(first.epoch==65&&first.startSlot==20000&&first.blocksProduced==0,
+        "Activation did not retain the previous committee and saved history");
+    for(std::uint64_t offset=0;offset<160;++offset) {
+        const auto scheduled=rules::Preview(first,20000+offset,config);
+        Require(scheduled&&scheduled->producer==config.bootstrapProducers[offset/32]&&
+            scheduled->turn==legacy::ProducerTurn{offset/32,offset%32+1}&&scheduled->disqualifiedMask==0,
+            "Fixed slot owner depends on missed blocks or timeout count");
+    }
+    auto firstB=rules::Preview(first,20032,config);
+    rules::Delta empty;empty.version=2;
+    auto accepted=rules::Advance(first,empty,20032,firstB->producer,firstB->turn,noHistory,config);
+    Require(accepted.blocksProduced==1&&accepted.lastSlot==20032,"Skipped A slots created synthetic blocks");
+    Require(!rules::Preview(accepted,20032,config),"Fixed schedule allowed two blocks at the same slot on one branch");
+    auto previous=first;previous.lastSlot=20020;previous.blocksProduced=160;previous.disqualifiedMask=31;
+    previous.turn={999,32};
+    const auto otherParent=rules::Preview(previous,20033,config);
+    const auto sameTime=rules::Preview(accepted,20033,config);
+    Require(otherParent&&sameTime&&otherParent->producer==sameTime->producer&&otherParent->turn==sameTime->turn,
+        "Different parent heights assigned different owners at the same fixed slot");
+    Reject([&]{(void)rules::Advance(accepted,empty,20033,config.bootstrapProducers[0],sameTime->turn,noHistory,config);},
+        "Previous owner produced during the following member's fixed window");
+
+    election::Digest secret{};secret[0]=99;
+    rules::Delta commit;commit.version=2;
+    commit.commits.push_back(election::CreateCommit(rules::BeaconContextFor(accepted),f.keys[1],secret));
+    auto schedule=rules::Preview(accepted,20040,config);
+    accepted=rules::Advance(accepted,commit,20040,schedule->producer,schedule->turn,noHistory,config);
+    rules::Delta reveal;reveal.version=2;
+    reveal.reveals.push_back(election::CreateReveal(rules::BeaconContextFor(accepted),f.keys[1],secret));
+    schedule=rules::Preview(accepted,20050,config);
+    accepted=rules::Advance(accepted,reveal,20050,schedule->producer,schedule->turn,noHistory,config);
+    const auto closed=rules::CloseFixedRound(accepted,config);
+    Require(closed.frozen&&closed.seedReady&&closed.reveals==accepted.reveals&&closed.blocksProduced==3&&
+        closed.missingMask==29,"Closing a sparse round changed committed reveals or fabricated blocks");
+    const auto next=rules::ForFixedSlot(accepted,20160,f.anchor,config);
+    Require(next.epoch==66&&next.electionVersion==3&&next.startSlot==20160&&next.committee==first.committee,
+        "Sparse round did not advance at its fixed boundary or lost the deferred upgrade");
+    Require(!rules::Preview(accepted,20160,config),"A previous round authorized the next round slot");
+    const auto farEpoch=1000065ULL;
+    const auto far=rules::ForFixedSlot(accepted,rules::FixedEpochStartSlot(farEpoch,config)+96,f.anchor,config,false);
+    Require(far.epoch==farEpoch&&far.blocksProduced==0&&far.lastSlot==accepted.lastSlot&&
+        rules::Preview(far,far.startSlot+96,config)->producer==config.bootstrapProducers[3],
+        "Long downtime required synthetic blocks or moved the fixed window");
+
+    using SlotHash=std::pair<std::uint64_t,election::Digest>;
+    const std::vector<SlotHash> missing;
+    const std::vector<SlotHash> present{{20032,{}}};
+    const auto emptyAnchor=rules::FixedRoundAnchor(f.chainId,65,missing,config);
+    const auto presentAnchor=rules::FixedRoundAnchor(f.chainId,65,present,config);
+    Require(emptyAnchor!=presentAnchor&&presentAnchor==rules::FixedRoundAnchor(f.chainId,65,present,config),
+        "Empty slot and actual block have ambiguous Work inputs");
+    const std::vector<SlotHash> moved{{20033,{}}};
+    Require(presentAnchor!=rules::FixedRoundAnchor(f.chainId,65,moved,config),"Anchor omitted signed slot position");
+    auto changed=present;changed[0].second[0]=1;
+    Require(presentAnchor!=rules::FixedRoundAnchor(f.chainId,65,changed,config),"Reorganization retained the old Work anchor");
+    Reject([&]{(void)rules::FixedRoundAnchor(f.chainId,65,std::vector<SlotHash>{{20032,{}},{20032,{}}},config);},
+        "Duplicate slot accepted in round anchor");
+    Reject([&]{(void)rules::FixedRoundAnchor(f.chainId,65,std::vector<SlotHash>{{20160,{}}},config);},
+        "Different round's block accepted in anchor");
+}
 } // namespace
 
 void TestDeferredElection(const Fixture& f) {
@@ -500,6 +582,21 @@ void TestDeferredElection(const Fixture& f) {
     const auto result=rules::deferredElections.Verify(following.pendingElection,rules::proofCache,rules::GetProofVerifier()).get();
     Require(result.checked==6&&result.members.size()==5&&result.members.front()==candidates[1].first.publicKey,
         "Invalid smaller ticket was elected or valid replacements were skipped");
+    {
+        const auto activation=rules::fixedSchedule;rules::fixedSchedule={2,1000};
+        auto sparse=state;sparse.lastSlot=1120;sparse.blocksProduced=3;
+        const auto nextFixed=rules::ForFixedSlot(sparse,1160,f.anchor,config,false);
+        Require(nextFixed.epoch==3&&nextFixed.committee==state.committee&&nextFixed.pendingElection&&
+            nextFixed.pendingElection->id==frozen.submittedElection->id,
+            "Fixed boundary lost submitted proofs when the finalization slot was empty");
+        const auto electedFixed=rules::ForFixedSlot(nextFixed,1320,f.anchor,config,false);
+        Require(electedFixed.epoch==4&&electedFixed.committee==result.members,
+            "Sparse fixed rounds did not activate the verified i+2 committee");
+        const auto afterDowntime=rules::ForFixedSlot(nextFixed,1000+1000*160,f.anchor,config,false);
+        Require(afterDowntime.epoch==1002&&afterDowntime.committee==result.members,
+            "Empty-round fast-forward skipped an outstanding committee election");
+        rules::fixedSchedule=activation;
+    }
     following.frozen=true;following.blocksProduced=160;following.lastSlot=1319;
     following.submittedElection=rules::MakeDeferredElection(following);
     const auto active=rules::ForNextEpoch(following,1320,f.anchor,config);
@@ -527,6 +624,7 @@ int main() {
         TestAggregateTicket(fixture);
         TestDeferredElection(fixture);
         TestScheduling(fixture);
+        TestFixedSlots(fixture);
         std::cout << "Work rules tests passed\n";
         return 0;
     } catch (const std::exception& error) {

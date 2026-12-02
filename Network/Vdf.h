@@ -326,7 +326,9 @@ bool WaitForPendingSuccessor(const ChainHead& head,uint64_t slot) {
     if(!VdfConsensus::config.workElection||!vdfIdentityReady)return false;
     const auto schedule=PublishedWorkSchedule(head,slot);
     if(!schedule||schedule->producer!=vdfPublicKey)return false;
-    const auto waitMs=min(uint64_t(1000),VdfConsensus::config.slotMs*VdfConsensus::config.producerTimeoutSlots);
+    const auto waitMs=WorkRules::FixedEnabledForHeight(head.height+1,VdfConsensus::config)?
+        VdfConsensus::config.slotMs:
+        min(uint64_t(1000),VdfConsensus::config.slotMs*VdfConsensus::config.producerTimeoutSlots);
     return pendingSuccessors.Wait(head.version,head.hash,GetSteadyTime(),waitMs*1'000'000ULL);
 }
 bool FreshVdfProposal(const vector<uint8_t>& data,const VdfConsensus::Extension& generated,uint64_t version) {
@@ -337,6 +339,7 @@ bool FreshVdfProposal(const vector<uint8_t>& data,const VdfConsensus::Extension&
             !equal(head.hash.begin(),head.hash.end(),data.begin())) return false;
     const auto slot=VdfConsensus::CurrentSlot();
     if (generated.slot>slot) return false;
+    if (WorkRules::FixedEnabledForHeight(head.height+1,VdfConsensus::config)&&generated.slot!=slot) return false;
     if (VdfConsensus::config.workElection) {
         const auto state=ReadWorkStateLocked(slot);
         const auto scheduled=WorkRules::Preview(state,slot,VdfConsensus::config);
@@ -415,8 +418,8 @@ void RunVdfBlockLoop() {
                 attemptedProofVersion=proofVersion;
                 auto data=GenerateBlock();
                 if (!data.empty()&&(atDeadline||ReadU64(data.data()+72)>=full)) {
-                    // Record the slot actually signed by GenerateBlock. A valid
-                    // block may finish execution after that slot has ended.
+                    // Fixed scheduling checks the signed slot again before the
+                    // first publication; work finishing later is discarded.
                     optional<VdfConsensus::Extension> generated;
                     if (ReadVdfExtension(data,generated)&&generated&&
                             FreshVdfProposal(data,*generated,head.version)&&!forkReady) {

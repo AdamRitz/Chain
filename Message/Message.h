@@ -31,8 +31,8 @@ bool VerifyMessageSize(uint8_t type,uint32_t size) {
         case 16:return size==17;
         case 17:return size>=221&&size<=176+45+maxEvmInput;
         case 18:return size>=225;
-        case 19:return size==0;
-        case 20:return size==80;
+        case 19:return size==0||size==1;
+        case 20:return size==80||size==88;
         case 21:case 23:return size==32;
         case 24:case 26:return size<=maxBlockBytes;
         case 25:return size==20||size==52;

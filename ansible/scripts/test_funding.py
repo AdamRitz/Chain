@@ -2,6 +2,7 @@
 import hashlib
 import json
 import re
+import struct
 
 
 def Canonical(value):
@@ -21,6 +22,15 @@ def Canonical(value):
     return {**value, 'accounts': sorted(accounts)}
 
 
-def NetworkId(value):
+def FixedNetworkId(base, settings=None):
+    settings = settings or {}
+    if 'work-fixed-start-round' not in settings:
+        return base
+    encoded = (b'Chain/FixedSlotNetwork/v1' + bytes.fromhex(base) +
+               struct.pack('<QQ', settings['work-fixed-start-round'], settings['work-fixed-start-slot']))
+    return hashlib.blake2b(encoded, digest_size=32).hexdigest()
+
+
+def NetworkId(value, settings=None):
     encoded = 'Chain/TestFunding/v1/'+json.dumps(Canonical(value), sort_keys=True, separators=(',', ':'))
-    return hashlib.blake2b(encoded.encode(), digest_size=32).hexdigest()
+    return FixedNetworkId(hashlib.blake2b(encoded.encode(), digest_size=32).hexdigest(), settings)

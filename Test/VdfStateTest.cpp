@@ -116,8 +116,8 @@ int main(int argc,char** argv) {
                     "parent and boundary metadata remain identical on repeated reads");
         }
         Require(vdfExtensionLoads==metadataLoads+1&&
-                vdfExtensionReadBytes==metadataBytes+main.blocks.back().second.size(),
-                "parent and boundary share one complete block read by hash");
+                vdfExtensionReadBytes==metadataBytes+consensus::Encode(*main.blocks.back().first.vdf).size(),
+                "parent and boundary share one saved extension read by hash");
 
         // A busy transaction pool must not repeatedly inspect a member which
         // is not scheduled. A later slot can make that same member eligible.
@@ -241,6 +241,10 @@ int main(int argc,char** argv) {
         append(alternate.Add(wallets[0],126,{},openProof));
         const auto savedHead=DBReadCurrentBlock();
         const auto savedContext=DBVdfContext(3);
+        string savedExtension;
+        Require(DBGet(DBHashKey("vdf-extension/",savedHead),savedExtension)&&
+                DBReadNumber(DBHashKey("block-slot/",savedHead))==126,
+                "committed block persists its extension and slot indices");
         // Publishing the network committee now warms current metadata on open.
         // A sentinel from the previous instance must still be discarded.
         array<uint8_t,32> staleMetadata{};staleMetadata.fill(239);
@@ -258,6 +262,7 @@ int main(int argc,char** argv) {
         cout<<"PASS "<<checks<<" VDF state checks. Database: "<<root.string()<<'\n';
         return 0;
     } catch (const exception& error) {
+        db.reset();
         cerr<<error.what()<<'\n';
         return 1;
     }

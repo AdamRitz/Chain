@@ -226,6 +226,12 @@ class LifecycleBatchTests(unittest.TestCase):
 
 
 class LatencyEvidenceTests(unittest.TestCase):
+    def test_node_commit_time_is_not_part_of_the_canonical_block_identity(self):
+        samples, expected, final, canonical, names = self.Evidence()
+        for index, name in enumerate(names):
+            final[name] = {key: {**value, 'committed_at_us': 1000+index} for key, value in final[name].items()}
+        self.assertTrue(B.LatencySummary(samples, expected, final, canonical, names)['passed'])
+
     def Evidence(self):
         expected = [dict(index=index, hash='%064x' % index, scheduled=10 + index / 10) for index in range(100)]
         position = dict(height=1, block='b' * 64)

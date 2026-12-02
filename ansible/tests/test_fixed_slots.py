@@ -1,0 +1,78 @@
+import hashlib
+import json
+from pathlib import Path
+import struct
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'scripts'))
+from cluster_benchmark import ResolveFixedSchedule, ValidateRuntimeSettings, RuntimeSettingsError
+from test_funding import FixedNetworkId
+from fixed_slots_test import Arguments
+
+
+class FixedSlotsTest(unittest.TestCase):
+    def test_ten_minute_entry_keeps_work_parameters_and_reuses_material(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            values = {'genesis': {'vdf': {'epoch_blocks': 160}},
+                'snapshot': {'height': 10401, 'rounds': 65, 'genesis': str(root/'genesis.json')},
+                'package': {'package': str(root/'release.tar.gz'), 'sha256': 'a'*64},
+                'matrix': {'nodes': 100},
+                'settings': {'work-deferred-start-round': 66, 'work-verify-threads': 1}}
+            for name, value in values.items():
+                (root/(name+'.json')).write_text(json.dumps(value))
+            config = {'matrix': str(root/'matrix.json'), 'package_manifest': str(root/'package.json'),
+                'work_snapshot': str(root/'snapshot.json'), 'release_id': 'fixed-test',
+                'sender': '/bin/sender', 'dataset': '/data/transactions.bin',
+                'dataset_genesis': '/data/accounts.json', 'dataset_manifest': '/data/dataset.json'}
+            original = ['test', '--node-settings', str(root/'settings.json'), '--duration', '300',
+                        '--consensus-timeout', '180', '--staged']
+            with patch('fixed_slots_test.cluster_matrix.QuickArguments', return_value=list(original)):
+                command = Arguments(config, 'test', root/'run')
+            self.assertEqual(command[command.index('--duration')+1], '600')
+            self.assertNotIn('--staged', command)
+            self.assertIn('--test-funding', command)
+            settings = json.loads(Path(command[command.index('--node-settings')+1]).read_text())
+            self.assertEqual(settings['work-fixed-start-round'], 65)
+            self.assertEqual(settings['work-fixed-start-slot'], 'auto')
+            self.assertEqual(settings['work-deferred-start-round'], 66)
+            self.assertEqual(settings['committee-tx-relay'], 0)
+            self.assertEqual(json.loads((root/'settings.json').read_text()), values['settings'])
+
+    def test_reused_plan_gets_one_fresh_shared_activation(self):
+        context = {'node_settings': {'work-fixed-start-round': 65, 'work-fixed-start-slot': 'auto'},
+                   'snapshot': {'height': 10401}}
+        genesis = {'vdf': {'work_election': True, 'epoch_blocks': 160, 'slot_ms': 200}}
+        first = ResolveFixedSchedule(context, genesis, now_ms=200000)
+        second = ResolveFixedSchedule(context, genesis, now_ms=400000)
+        self.assertEqual(first['node_settings']['work-fixed-start-slot'], 1150)
+        self.assertEqual(second['node_settings']['work-fixed-start-slot'], 2150)
+        self.assertEqual(context['node_settings']['work-fixed-start-slot'], 'auto')
+        context['snapshot']['height'] += 1
+        with self.assertRaises(ValueError):
+            ResolveFixedSchedule(context, genesis, now_ms=200000)
+
+    def test_network_identity_binds_round_and_slot(self):
+        base = '12'*32
+        settings = {'work-fixed-start-round': 65, 'work-fixed-start-slot': 12345}
+        expected = hashlib.blake2b(b'Chain/FixedSlotNetwork/v1'+bytes.fromhex(base)+
+                                  struct.pack('<QQ', 65, 12345), digest_size=32).hexdigest()
+        self.assertEqual(FixedNetworkId(base, settings), expected)
+        self.assertEqual(FixedNetworkId(base), base)
+        self.assertNotEqual(FixedNetworkId(base, {**settings, 'work-fixed-start-slot': 12346}), expected)
+
+    def test_old_binary_and_wal_are_rejected_before_load(self):
+        settings = {'work-fixed-start-round': 65, 'work-fixed-start-slot': 12345}
+        row = {'vdf': {'work_fixed_start_round': 65, 'work_fixed_start_slot': 12345}, 'db_wal_enabled': False}
+        ValidateRuntimeSettings(settings, [row])
+        with self.assertRaises(RuntimeSettingsError):
+            ValidateRuntimeSettings(settings, [{**row, 'db_wal_enabled': True}])
+        with self.assertRaises(RuntimeSettingsError):
+            ValidateRuntimeSettings(settings, [{'vdf': {}}])
+
+
+if __name__ == '__main__':
+    unittest.main()

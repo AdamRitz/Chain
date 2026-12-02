@@ -55,7 +55,16 @@ void SetTestFunding(const nlohmann::json& value) {
     next.enabled=true;
     testFunding=std::move(next);
 }
-const array<uint8_t,32>& NetworkChainId() { return testFunding.enabled?testFunding.networkId:genesisRoot; }
+#include "../Consensus/FixedSlotSchedule.h"
+array<uint8_t,32> NetworkChainId() {
+    const auto base=testFunding.enabled?testFunding.networkId:genesisRoot;
+    const auto& schedule=chain::work_consensus::fixedSchedule;
+    if(schedule.startEpoch==UINT64_MAX)return base;
+    array<uint8_t,16> encoded{};
+    chain::vdf_consensus::detail::Write64(encoded.data(),schedule.startEpoch);
+    chain::vdf_consensus::detail::Write64(encoded.data()+8,schedule.startSlot);
+    return chain::vdf_election::detail::Hash("Chain/FixedSlotNetwork/v1",{base,encoded});
+}
 bool TestFundingDue(uint64_t height) {
     return testFunding.enabled&&height>=testFunding.startHeight&&
         (height-testFunding.startHeight)%testFunding.intervalBlocks==0;

@@ -34,6 +34,7 @@ int main(int argc,char* argv[]) {
         int ioNum=2,verifyNum=2,candidateNum=1,blockVerifyCount=2,queryNum=1,computeNum=2,runSeconds=0;
         size_t workVerifyNum=0,txPostProcessNum=1;
         uint64_t deferredStartRound=UINT64_MAX;
+        uint64_t fixedStartRound=UINT64_MAX,fixedStartSlot=0;
         sharedComputeEnabled=true;
         bool sync=true,observeClock=false;
         for (int i=1;i<argc;i++) {
@@ -55,6 +56,8 @@ int main(int argc,char* argv[]) {
             if (node["vdf_bootstrap_produce"]) vdfBootstrapProduce=node["vdf_bootstrap_produce"].as<bool>();
             if (node["work_compute_percent"]) workComputePercent=unsigned(ParseNumber(node["work_compute_percent"].as<string>(),0,100));
             if (node["work_deferred_start_round"]) deferredStartRound=node["work_deferred_start_round"].as<uint64_t>();
+            if (node["work_fixed_start_round"]) fixedStartRound=node["work_fixed_start_round"].as<uint64_t>();
+            if (node["work_fixed_start_slot"]) fixedStartSlot=node["work_fixed_start_slot"].as<uint64_t>();
             if (node["work_pause_while_producing"]) workPauseWhileProducing=node["work_pause_while_producing"].as<bool>();
             if (node["io_threads"]) ioNum=node["io_threads"].as<int>();
             if (node["verify_threads"]) verifyNum=node["verify_threads"].as<int>();
@@ -108,6 +111,8 @@ int main(int argc,char* argv[]) {
             else if (name=="--vdf-bootstrap-produce") vdfBootstrapProduce=ParseNumber(value,0,1)!=0;
             else if (name=="--work-compute-percent") workComputePercent=unsigned(ParseNumber(value,0,100));
             else if (name=="--work-deferred-start-round") deferredStartRound=ParseNumber(value,1,UINT64_MAX-2);
+            else if (name=="--work-fixed-start-round") fixedStartRound=ParseNumber(value,0,UINT64_MAX-2);
+            else if (name=="--work-fixed-start-slot") fixedStartSlot=ParseNumber(value,1,UINT64_MAX-4096);
             else if (name=="--test-funding") testFundingPath=value;
             else if (name=="--work-pause-while-producing") workPauseWhileProducing=ParseNumber(value,0,1)!=0;
             else if (name=="--network-info") nodeNetworkInfoPath=value;
@@ -198,6 +203,10 @@ int main(int argc,char* argv[]) {
             if (!(input>>value)) throw runtime_error("Cannot read test funding configuration");
             funding=std::move(value);
         }
+        if((fixedStartRound!=UINT64_MAX)!=(fixedStartSlot!=0))
+            throw invalid_argument("Fixed schedule requires both start round and start slot");
+        WorkRules::fixedSchedule={fixedStartRound,fixedStartSlot};
+        WorkRules::deferredStartEpoch=deferredStartRound;
         InitDB(dataPath,sync,funding);
         if (workComputePercent!=100&&(!VdfConsensus::config.workElection||VdfConsensus::config.workProofVersion!=WorkElection::kGroupVersion))
             throw invalid_argument("Work compute percent below 100 requires Work proof version 2");
@@ -222,6 +231,14 @@ int main(int argc,char* argv[]) {
         GenerateGenesisBlock();
         if(!savedDeferred&&deferredStartRound!=UINT64_MAX) {
             rocksdb::WriteBatch upgrade;upgrade.Put("WorkDeferredStartRound",to_string(deferredStartRound));DBWriteBatch(upgrade);
+        }
+        if(WorkRules::fixedSchedule.startEpoch!=UINT64_MAX) {
+            // Persist the complete upgrade before starting any producer or peer.
+            const auto& activation=WorkRules::fixedSchedule;
+            rocksdb::WriteBatch upgrade;
+            upgrade.Put("WorkFixedSchedule",nlohmann::json{{"start_round",activation.startEpoch},
+                {"start_slot",activation.startSlot}}.dump());
+            DBWriteBatch(upgrade);
         }
         txpool.reserve(maxPoolTx);
         for (auto& cache:verifiedTransactions) { cache.hashes.reserve(maxVerifiedPerBucket); cache.pending.reserve(32); }
@@ -308,6 +325,7 @@ int main(int argc,char* argv[]) {
         }
         for (const auto& peer:peers) ClosePeer(peer);
         peers.clear();
+        DBFlush();
         auto stats=GetNodeStats();
         stats["io_threads"]=ioNum;
         stats["verify_threads"]=sharedComputeEnabled?0:verifyNum;

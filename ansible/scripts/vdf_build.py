@@ -239,7 +239,7 @@ def Main():
     parser.add_argument('--boost-dir')
     parser.add_argument('--library-path')
     parser.add_argument('--classroom', action='store_true')
-    parser.add_argument('--validation-profile', choices=('full', 'deferred-election'), default='full')
+    parser.add_argument('--validation-profile', choices=('full', 'deferred-election', 'fixed-slots'), default='full')
     parser.add_argument('--test-regex', default='')
     parser.add_argument('--target', action='append', default=[])
     args = parser.parse_args()

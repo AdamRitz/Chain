@@ -214,6 +214,49 @@ void TestMergedWork(boost::asio::io_context& io,const Wallet& wallet,const Walle
         "completed and cancelled work releases registry records, bytes and response slots");
     admission.peer->socket.close();
 }
+void TestSeparatePostProcessing(boost::asio::io_context& io,const Wallet& wallet,const Wallet& receiver,const Wallet& evmWallet) {
+    Connection admission(io);
+    chain::tx_postprocess::Configure(1);
+    const auto previousShared=sharedComputeEnabled;sharedComputeEnabled=true;
+    auto native=GenerateTx(wallet.public_key,receiver.public_key,1,80,wallet);
+    auto evm=MakeEvmBody(evmWallet,80),nextEvm=MakeEvmBody(evmWallet,81);
+    auto invalid=native;invalid[112]^=1;
+    const auto acceptedBefore=validTx.load();
+    unique_lock accounts(poolUsersMutex);
+    SubmitWork(io,admission,44,NativeBatch({native,invalid}));
+    SubmitWork(io,admission,17,evm);
+    SubmitWork(io,admission,18,EvmBatch({nextEvm}));
+    auto completed=async(launch::async,[]{chain::compute::GetPool().WaitIdle();});
+    const auto independent=completed.wait_for(seconds(2))==future_status::ready;
+    const auto registered=validTx.load()-acceptedBefore;
+    const auto retained=pendingTxVerify.load();
+    // Always release the lock before asserting so a failure cannot strand a worker.
+    accounts.unlock();completed.get();chain::tx_postprocess::WaitIdle();
+    Require(independent&&registered==0,"signature workers finish while account registration is blocked");
+    Require(retained==4,"postprocessing retains transaction reservations until registration finishes");
+    auto replies=ReadMessages(io,admission);
+    Require(replies.size()==1,"deferred registration preserves reliable admission reply");
+    RequireAck(replies[0],{TxAccepted,TxInvalid});
+    Require(validTx-acceptedBefore==3&&txpool.count(GetTransactionHash(native)),"native and both EVM packet types register after releasing the account lock");
+    Require(pendingTxVerify==0&&pendingTxBytes==0&&txReceivingBytes==0,"postprocessing releases all transaction quotas");
+
+    User previous;
+    {unique_lock lock(poolUsersMutex);previous=poolUsers.at(wallet.public_key);poolUsers.at(wallet.public_key).nonce=80;}
+    {lock_guard lock(txpoolMutex);DropUserPoolFrom(wallet.public_key,0);}
+    DBWriteTx(GetTransactionHash(native),native);
+    auto other=GenerateTx(wallet.public_key,receiver.public_key,2,80,wallet);
+    const auto expiredBefore=expiredNonceTx.load();
+    SubmitWork(io,admission,44,NativeBatch({native,other,invalid}));
+    chain::compute::GetPool().WaitIdle();chain::tx_postprocess::WaitIdle();
+    replies=ReadMessages(io,admission);
+    Require(replies.size()==1,"expired transactions retain their reliable response");
+    RequireAck(replies[0],{TxKnown,TxInvalid,TxInvalid});
+    Require(expiredNonceTx-expiredBefore==2,"expired nonce counter includes valid old bodies and excludes the invalid signature");
+    {unique_lock lock(poolUsersMutex);poolUsers.at(wallet.public_key)=previous;}
+    Require(pendingTxVerify==0&&TxWorkStats()["tx_work_active"]==0,"expired transaction completion releases its registry entries");
+    chain::tx_postprocess::Join();chain::tx_postprocess::Executor().reset();sharedComputeEnabled=previousShared;
+    admission.peer->socket.close();
+}
 int main(int argc,char** argv) {
     try {
         if (sodium_init()<0) return 1;
@@ -562,6 +605,7 @@ int main(int argc,char** argv) {
         }
         committeeTxRelay=false;isTxCommitteeMember=[]{return true;};
         TestMergedWork(io,wallet,receiver,evmWallet);
+        TestSeparatePostProcessing(io,wallet,receiver,evmWallet);
         isTxCommitteeMember=nullptr;committeeTxRelay=true;
         for (auto peer:{first.peer,second.peer,third.peer,legacy.peer}) {peer->closePosted=true;peer->socket.close();}
         peerPool.clear();db.reset();

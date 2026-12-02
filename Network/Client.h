@@ -362,10 +362,9 @@ EarlyRelayBudget earlyRelayBudget;
 atomic<uint64_t> preExecutionRelayedBlocks{0},preExecutionRelayLimited{0};
 void RelayBeforeExecution(const vector<uint8_t>& data,const Block& block,uint64_t source) {
     if (!preExecutionRelay||!block.vdf||!VdfConsensus::config.enabled) return;
-    {
-        shared_lock lock(dbCommitMutex);
-        if (!DBValidateVdfBlock(data)) return;
-    }
+    if(!source&&chain::work_consensus::FixedEnabledForHeight(block.height,VdfConsensus::config)&&
+        block.vdf->slot!=VdfConsensus::CurrentSlot())return;
+    if(!PublishedBlockProducerMatches(block,ReadChainHead()))return;
     if (!earlyRelayBudget.Reserve(block.height,block.vdf->slot,block.vdf->producer,data.size())) { preExecutionRelayLimited++;return; }
     if (source) RememberBlockSource(block.hash,source);
     AnnounceBlock(data);preExecutionRelayedBlocks++;
@@ -791,14 +790,17 @@ nlohmann::json GetNodeStats() {
     auto last=lastCommitTime.load();
     double elapsed=last>first&&first?double(last-first)/1e9:0;
     auto snapshot=ReadChainHead();
+    const auto headSampledAt=GetLogicalTimeUs();
     auto height=snapshot.height,chainTx=snapshot.transactions,burned=snapshot.burned;
     auto userCount=snapshot.users,evmCount=snapshot.contracts; auto head=snapshot.hash;
     auto sends=sendQueueBudget.Snapshot();
     nlohmann::json stats={{"work_ticket_inventory",1},{"relay_protocol",shortIds?2:1},{"relay_instance",NodeRelayInstance()},{"vdf_peer_protocol",VdfProducerMeshEnabled()?1:0},{"vdf_block_connection",VdfProducerMeshEnabled()},{"compact_prefill",shortIds&&compactPrefill},{"tx_inventory",txInventory},{"message_fragments",fragmentMessages},
         {"vdf",GetVdfStats()},{"received",receivedTx.load()},{"valid",validTx.load()},{"invalid",invalidTx.load()},
         {"duplicate",duplicateTx.load()},{"rejected",rejectedTx.load()},{"committed",committedTx.load()},
+        {"expired_nonce_tx",expiredNonceTx.load()},
         {"pool",poolSize},{"ready_pool",readySize},{"pending",pendingVerify.load()},{"peak_pending",peakPendingVerify.load()},
         {"blocks",blockCount.load()},{"height",height},{"head",U32ToHex(head)},
+        {"head_sampled_at_us",headSampledAt},
         {"elapsed_seconds",elapsed},{"local_commit_tps",elapsed>0?committedTx.load()/elapsed:0},
         {"verify_worker_ms",verifyNs.load()/1e6},{"pool_worker_ms",poolNs.load()/1e6},
         {"tx_postprocess_ms",txPostProcessNs.load()/1e6},{"tx_postprocess_tasks",txPostProcessTasks.load()},
@@ -828,6 +830,8 @@ nlohmann::json GetNodeStats() {
         {"db_slow_writes",dbSlowWrites.load()},{"db_max_write_ms",dbMaxWriteNs.load()/1e6},
         {"successor_waits",pendingSuccessors.waits.load()},{"successor_wait_timeouts",pendingSuccessors.timeouts.load()},
         {"db_writes",dbWriteCount.load()},{"network_bytes",networkBytes.load()},{"sync",dbSync},
+        {"db_wal_enabled",false},{"db_flush_ms",dbFlushNs.load()/1e6},
+        {"db_flush_count",dbFlushCount.load()},{"db_flush_failures",dbFlushFailures.load()},
         {"db_prepare_ms",dbPrepareNs.load()/1e6},{"db_batch_bytes",dbBatchBytes.load()},
         {"db_profiled_writes",dbProfileWrites.load()},{"db_wal_sample_ms",dbWalNs.load()/1e6},
         {"db_memtable_sample_ms",dbMemtableNs.load()/1e6},{"db_delay_sample_ms",dbDelayNs.load()/1e6},
@@ -915,6 +919,22 @@ nlohmann::json GetNodeStats() {
         {"state_version",snapshot.version},
         {"ingress_wait_ms",ingressWaitNs.load()/1e6},{"clock",GetClockStats()},{"experiment_index",experimentIndex}};
     stats.update(GetProcessResources());
+    for(const auto& [name,property]:{
+            pair{"db_memtable_bytes","rocksdb.cur-size-all-mem-tables"},
+            pair{"db_immutable_memtables","rocksdb.num-immutable-mem-table"},
+            pair{"db_pending_compaction_bytes","rocksdb.estimate-pending-compaction-bytes"},
+            pair{"db_running_flushes","rocksdb.num-running-flushes"},
+            pair{"db_running_compactions","rocksdb.num-running-compactions"},
+            pair{"db_sst_bytes","rocksdb.total-sst-files-size"},
+            pair{"db_background_errors","rocksdb.background-errors"}}) {
+        uint64_t value=0;
+        if(db->GetIntProperty(property,&value))stats[name]=value;
+    }
+    stats["db_wal_bytes"]=options.statistics->getTickerCount(rocksdb::WAL_FILE_BYTES);
+    stats["db_wal_syncs"]=options.statistics->getTickerCount(rocksdb::WAL_FILE_SYNCED);
+    stats["db_sst_flush_bytes"]=options.statistics->getTickerCount(rocksdb::FLUSH_WRITE_BYTES);
+    stats["db_compaction_read_bytes"]=options.statistics->getTickerCount(rocksdb::COMPACT_READ_BYTES);
+    stats["db_compaction_write_bytes"]=options.statistics->getTickerCount(rocksdb::COMPACT_WRITE_BYTES);
     stats.update(TxBodyWaitStats());
     stats.update(TxWorkStats());
     return stats;
