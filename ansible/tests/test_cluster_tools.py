@@ -1,5 +1,6 @@
 """Fixed-degree graph, tested-package distribution and lifecycle regressions."""
 import json
+import gzip
 import hashlib
 import io
 import os
@@ -360,10 +361,12 @@ class BenchmarkTests(unittest.TestCase):
             base = {'warmup': 0, 'duration': .04, 'drain_seconds': .02, 'ingress': 'shard',
                     'sample_hz': 1, 'batch': 1, 'poll_seconds': .005, 'wallets': 1,
                     'deadline_ms': 1000, 'max_backlog_growth': .1}
-            for callback in (None, lambda point: {'reason': 'fixture requested stop'}):
-                output = root / ('early' if callback else 'default')
+            callbacks = (None, lambda point: {'reason': 'fixture requested stop'})
+            for callback, compression in ((c, z) for c in callbacks for z in ('none', 'gzip')):
+                output = root / (('early' if callback else 'default') + '-' + compression)
                 output.mkdir()
-                plan = {**base, **({'stop_when': callback} if callback else {})}
+                plan = {**base, 'timeline_compression': compression,
+                        **({'stop_when': callback} if callback else {})}
                 with mock.patch.object(experiments, 'Load', FakeLoad), \
                      mock.patch.object(experiments, 'CheckSamples'), \
                      mock.patch.object(experiments, 'VerifyNativeState', return_value={'checked': 4}):
@@ -374,6 +377,17 @@ class BenchmarkTests(unittest.TestCase):
                 self.assertEqual(result['sent_unique'], 4)
                 self.assertEqual('early_stop' in result, callback is not None)
                 self.assertEqual((output / 'early-stop.json').exists(), callback is not None)
+                self.assertEqual(result['timeline_compression'], compression)
+                if compression == 'gzip':
+                    with gzip.open(output/'timeline.jsonl.gz', 'rt', encoding='utf-8') as stream:
+                        points = [json.loads(line) for line in stream]
+                    self.assertEqual(points[-1], json.loads((output/'latest-timeline.json').read_text()))
+                    self.assertEqual(points[-1]['nodes'], FakeCluster().Stats())
+                    self.assertFalse((output/'timeline.jsonl').exists())
+                    self.assertFalse((output/'latest-timeline.tmp').exists())
+                else:
+                    self.assertTrue((output/'timeline.jsonl').exists())
+                    self.assertFalse((output/'latest-timeline.json').exists())
                 if callback:
                     self.assertEqual(result['requested_duration_seconds'], .04)
                     self.assertFalse(result['sustainable'])

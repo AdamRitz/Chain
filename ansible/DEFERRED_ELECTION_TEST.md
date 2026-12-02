@@ -32,6 +32,14 @@ python3 ansible/scripts/cluster_matrix.py prepare \
 
 新增统计：`work_election_target_epoch`、`work_deferred_start_round`、`work_verification_paused_for_block`、`work_next_committee_verified`。原有计算线程池等待、运行时间及出块迟到统计继续记录。
 
+## 30 分钟测试
+
+使用 `cluster_quick.py prepare/test --duration 1800 --rate 10000 --warmup 2`，并传入同一份 `plan-8.json`、`B-N0.json`、发布包和 Work 快照。所需签名交易为 18,020,000 笔，文件大小 3,171,520,000 字节。准备入口会核对交易、创世账户和快照的一致性；新账户数据需要对应的创世和历史 Work。
+
+加上 `--timeline-compression gzip` 后，全部统计记录写入 `timeline.jsonl.gz`，每次采样的字段和采样频率保持原值。`latest-timeline.json` 保存最新一条完整记录，便于查看进度。默认仍生成 `timeline.jsonl`。绘图程序支持两种格式。
+
+每台节点启动前按 `1 GiB + 交易数 × 1024` 字节检查空闲空间；本例为 19,526,221,824 字节。控制机另存交易文件和压缩统计。保持两个 15 秒窗口、95% 吞吐阈值和积压增长的提前停止条件；结束后保存记录，核对进程已退出，再清理本轮数据库。
+
 ## 单台编译与打包
 
 源代码按原来的 `vdf_source.py stage` 放入新发布目录。随后运行：

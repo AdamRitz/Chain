@@ -3,6 +3,7 @@ import argparse
 import collections
 import concurrent.futures
 import csv
+import gzip
 import hashlib
 import json
 import math
@@ -34,6 +35,14 @@ def Percentile(values, fraction):
 
 def Save(path, value):
     Path(path).write_text(json.dumps(value, indent=2, ensure_ascii=False), encoding='utf-8')
+
+
+def OpenTimeline(output, compression='none'):
+    if compression == 'gzip':
+        return gzip.open(output/'timeline.jsonl.gz', 'wt', encoding='utf-8', compresslevel=1)
+    if compression != 'none':
+        raise ValueError('timeline_compression must be none or gzip')
+    return (output/'timeline.jsonl').open('w', encoding='utf-8')
 
 
 def ArrivalTime(index, rate, pattern):
@@ -424,6 +433,9 @@ def RecoverFault(cluster, fault):
 
 def LoadCase(cluster, case, plan, dataset, genesis, output):
     warmup, duration = plan['warmup'], plan['duration']
+    compression = plan.get('timeline_compression', 'none')
+    if compression not in ('none', 'gzip'):
+        raise ValueError('timeline_compression must be none or gzip')
     dataset_offset = plan.get('dataset_offset', 0)
     if type(dataset_offset) is not int or dataset_offset < 0:
         raise ValueError('dataset_offset must be a nonnegative transaction index')
@@ -450,7 +462,7 @@ def LoadCase(cluster, case, plan, dataset, genesis, output):
         time.sleep(.001)
     try:
         deadline = load.started+warmup+duration+plan['drain_seconds']
-        with (output/'timeline.jsonl').open('w', encoding='utf-8') as timeline:
+        with OpenTimeline(output, compression) as timeline:
             while time.monotonic() < deadline:
                 elapsed = time.monotonic()-load.started
                 if fault and not applied and elapsed >= warmup+fault['start']:
@@ -471,6 +483,10 @@ def LoadCase(cluster, case, plan, dataset, genesis, output):
                 point = {'seconds': time.monotonic()-load.started, 'sent': load.sent,
                          'common': common, 'nodes': stats}
                 metrics.Add(point); timeline.write(json.dumps(point)+'\n'); timeline.flush()
+                if compression == 'gzip':
+                    latest = output/'latest-timeline.tmp'
+                    latest.write_text(json.dumps(point)+'\n', encoding='utf-8')
+                    latest.replace(output/'latest-timeline.json')
                 if early_stop is None and plan.get('stop_when'):
                     early_stop = plan['stop_when'](point)
                     if early_stop:
@@ -544,7 +560,8 @@ def LoadCase(cluster, case, plan, dataset, genesis, output):
                    'invalid_or_rejected_sum': invalid, 'drained': checks is not None,
                    'recovery_seconds': recovery_seconds, 'checks': checks, 'events': events,
                    'sample_poll_seconds': plan['poll_seconds'], 'measurement_seconds': last['seconds']-first['seconds'] if first else 0,
-                   'measurement_samples': len(measured), 'parallel_ingress': load.parallel_ingress}
+                   'measurement_samples': len(measured), 'parallel_ingress': load.parallel_ingress,
+                   'timeline_compression': compression}
         if plan.get('stop_when'):
             summary.update(early_stop=early_stop, requested_duration_seconds=requested_duration)
         summary['resources'] = [resource.Summary(node['id']) for resource, node in zip(metrics.nodes, cluster.nodes)]

@@ -178,6 +178,8 @@ def Validate(context):
         value = context.get(key)
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not lower <= value <= upper:
             raise ValueError('Invalid ' + key)
+    if context.get('timeline_compression', 'none') not in ('none', 'gzip'):
+        raise ValueError('Invalid timeline_compression')
     readiness = context.get('readiness_timeout', 300)
     if isinstance(readiness, bool) or not isinstance(readiness, (int, float)) or not math.isfinite(readiness) or not 1 <= readiness <= 600:
         raise ValueError('Invalid readiness_timeout')
@@ -688,7 +690,7 @@ def Run(context):
         phase = 'benchmark'
         parameters = {key: context[key] for key in ('warmup', 'duration', 'drain_seconds', 'poll_seconds', 'sample_hz', 'batch', 'wallets')}
         parameters.update(ingress='shard', deadline_ms=1000, max_backlog_growth=context.get('max_backlog_growth', 10),
-                          parallel_ingress=True)
+                          parallel_ingress=True, timeline_compression=context.get('timeline_compression', 'none'))
         offset, cases = 0, []
         rates = context.get('rates') or [context['rate']]
         for index, rate in enumerate(rates):

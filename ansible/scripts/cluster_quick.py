@@ -227,6 +227,8 @@ def Parser():
     parser.add_argument('--consensus-timeout', type=float,
                         help='Wait for consensus; new Work chains derive the default from required history, within 1800..2400 seconds')
     parser.add_argument('--duration', type=float, default=300, help='Formal measurement seconds, excludes warmup and drain')
+    parser.add_argument('--timeline-compression', choices=('none', 'gzip'), default='none',
+                        help='Compress full statistics for long tests; preserve every sample')
     parser.add_argument('--warmup', type=float, default=2)
     parser.add_argument('--drain-seconds', type=float, default=5)
     parser.add_argument('--readiness-timeout', type=float, default=300)
@@ -364,6 +366,7 @@ def Execute(args, invoke=subprocess.run):
                          chain_cluster_snapshot=snapshot,
                          chain_cluster_consensus_timeout=consensus_timeout,
                          chain_cluster_wallets=args.wallets, chain_cluster_duration=args.duration,
+                         chain_cluster_timeline_compression=args.timeline_compression,
                          chain_cluster_warmup=args.warmup, chain_cluster_drain_seconds=args.drain_seconds,
                          chain_cluster_readiness_timeout=args.readiness_timeout,
                          chain_cluster_bootstrap_producers=args.bootstrap_producers,
@@ -380,6 +383,7 @@ def Execute(args, invoke=subprocess.run):
         Save(output / 'dataset.json', dataset)
         Save(output / 'test-plan.json', {
             'nodes': len(plan['nodes']), 'rates': rates, 'measurement_seconds_per_rate': args.duration,
+            'timeline_compression': args.timeline_compression,
             'ingress_exclude_committee': args.ingress_exclude_committee,
             'committee_tx_relay': settings.get('committee-tx-relay', 1),
             'warmup_seconds_per_rate': args.warmup, 'drain_seconds_per_rate': args.drain_seconds,

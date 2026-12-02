@@ -1,6 +1,7 @@
 """Plot measured cluster results as PNG and SVG. No benchmark data are synthesized."""
 import argparse
 import collections
+import gzip
 import json
 from pathlib import Path
 import statistics
@@ -143,7 +144,10 @@ def PlotFault(root, rows, output):
         recovery = [row['metrics']['recovery_seconds'] for row in group if row['metrics']['recovery_seconds'] is not None]
         middle = statistics.median(recovery) if recovery else 0
         chosen = min(group, key=lambda row: abs(row['metrics']['recovery_seconds']-middle) if row['metrics']['recovery_seconds'] is not None else float('inf'))
-        points = [json.loads(line) for line in (root/chosen['directory']/'timeline.jsonl').read_text().splitlines()]
+        timeline = root/chosen['directory']/'timeline.jsonl'
+        with (timeline.open(encoding='utf-8') if timeline.exists() else
+              gzip.open(timeline.with_suffix('.jsonl.gz'), 'rt', encoding='utf-8')) as stream:
+            points = [json.loads(line) for line in stream]
         xs, rates = [], []
         for before, after in zip(points, points[1:]):
             xs.append(after['seconds'])

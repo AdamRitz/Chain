@@ -25,6 +25,7 @@
   'forks': chain_cluster_forks | default(32) | int,
   'query_workers': chain_cluster_query_workers | default(32) | int,
   'duration': chain_cluster_duration | default(300) | float,
+  'timeline_compression': chain_cluster_timeline_compression | default('none'),
   'warmup': chain_cluster_warmup | default(2) | float,
   'drain_seconds': chain_cluster_drain_seconds | default(5) | float,
   'poll_seconds': chain_cluster_poll_seconds | default(0.1) | float,
