@@ -22,29 +22,17 @@ atomic<uint64_t> vdfSendLateNs{0},vdfSendDeadlines{0},vdfStaleProposals{0};
 bool vdfIdentityReady=false;
 bool vdfBootstrapProduce=true;
 #include "WorkElection.h"
-struct TxCommitteeSnapshot {
-    ChainHead head;
-    uint64_t slot=0;
-    VdfElection::PublicKey identity{};
-    bool member=false;
-};
-atomic<shared_ptr<const TxCommitteeSnapshot>> txCommitteeSnapshot;
 bool IsCurrentTxCommitteeMember() {
     if (!VdfConsensus::config.enabled||!vdfIdentityReady) return false;
-    auto head=ReadChainHead();const auto slot=VdfConsensus::CurrentSlot();
-    auto cached=txCommitteeSnapshot.load();
-    if (cached&&cached->head.version==head.version&&cached->head.hash==head.hash&&
-            cached->slot==slot&&cached->identity==vdfPublicKey) return cached->member;
-    // At most one state lookup per head/slot in the usual path; no per-tx DB read.
-    shared_lock lock(dbCommitMutex);head=ReadChainHead();
-    bool member=false;
-    if (VdfConsensus::config.workElection) member=WorkMember(ReadWorkStateLocked(slot),vdfPublicKey);
-    else {
-        const auto active=DBVdfActiveCandidates(DBReadBlockHeight()+1);
-        member=any_of(active.begin(),active.end(),[](const auto& candidate){return candidate.publicKey==vdfPublicKey;});
-    }
-    txCommitteeSnapshot.store(make_shared<const TxCommitteeSnapshot>(TxCommitteeSnapshot{head,slot,vdfPublicKey,member}));
-    return member;
+    const auto head=ReadChainHead();const auto committee=ReadPublishedCommittee(head);
+    if(find(committee.current.begin(),committee.current.end(),vdfPublicKey)!=committee.current.end())return true;
+    if(committee.ready)return false;
+    // While the next committee is being verified, only its possible members
+    // suspend forwarding. Unrelated ordinary nodes continue relaying.
+    const auto parent=head.producers?head.producers->work:nullptr;
+    if(parent&&parent->pendingElection)
+        for(const auto& ticket:parent->pendingElection->tickets)if(ticket->publicKey==vdfPublicKey)return true;
+    return false;
 }
 struct VdfAttempt {
     array<uint8_t,32> parent{},identity{};
@@ -116,11 +104,9 @@ uint64_t ReadVdfParentSlot() {
     return DBVdfParentSlot();
 }
 vector<VdfElection::Context> ReadVdfContexts() {
-    shared_lock lock(dbCommitMutex);
-    auto height=DBReadBlockHeight();
-    if (height==UINT64_MAX) throw runtime_error("Block height overflow");
-    auto current=VdfConsensus::Epoch(height+1);
-    return {DBVdfContext(current),DBVdfContext(current+1)};
+    const auto head=ReadChainHead();
+    if(!head.producers||VdfConsensus::config.workElection)return {};
+    return {head.producers->context,head.producers->nextContext};
 }
 bool IsExpectedVdfContext(const VdfElection::Context& context) {
     if (!VdfConsensus::config.enabled||VdfConsensus::config.workElection) return false;
@@ -242,7 +228,7 @@ void LoadVdfIdentity(const string& dataPath,const string& configuredPath) {
     vdfIdentityReady=true;
 }
 void InitializeVdfRuntime(const string& dataPath,const string& identityPath) {
-    txCommitteeSnapshot.store(nullptr);isTxCommitteeMember=IsCurrentTxCommitteeMember;
+    pendingSuccessors.Clear();isTxCommitteeMember=IsCurrentTxCommitteeMember;
     if (!VdfConsensus::config.enabled) return;
     { lock_guard lock(vdfAttemptMutex); vdfDeclinedAttempt.reset(); }
     if (produceBlocks) LoadVdfIdentity(dataPath,identityPath);
@@ -336,6 +322,13 @@ nlohmann::json GetVdfStats() {
     return result;
 }
 
+bool WaitForPendingSuccessor(const ChainHead& head,uint64_t slot) {
+    if(!VdfConsensus::config.workElection||!vdfIdentityReady)return false;
+    const auto schedule=PublishedWorkSchedule(head,slot);
+    if(!schedule||schedule->producer!=vdfPublicKey)return false;
+    const auto waitMs=min(uint64_t(1000),VdfConsensus::config.slotMs*VdfConsensus::config.producerTimeoutSlots);
+    return pendingSuccessors.Wait(head.version,head.hash,GetSteadyTime(),waitMs*1'000'000ULL);
+}
 bool FreshVdfProposal(const vector<uint8_t>& data,const VdfConsensus::Extension& generated,uint64_t version) {
     if (data.size()<112) return false;
     shared_lock lock(dbCommitMutex);
@@ -347,7 +340,8 @@ bool FreshVdfProposal(const vector<uint8_t>& data,const VdfConsensus::Extension&
     if (VdfConsensus::config.workElection) {
         const auto state=ReadWorkStateLocked(slot);
         const auto scheduled=WorkRules::Preview(state,slot,VdfConsensus::config);
-        return scheduled&&scheduled->producer==generated.producer&&generated.turn&&scheduled->turn==*generated.turn;
+        return scheduled&&scheduled->producer==generated.producer&&generated.turn&&scheduled->turn==*generated.turn&&
+            !WaitForPendingSuccessor(head,slot);
     }
     const auto height=head.height+1;
     if (VdfConsensus::Epoch(height)<2||generated.producerProof) return true;
@@ -415,7 +409,8 @@ void RunVdfBlockLoop() {
                 (attemptedSlot!=slot||attemptedReady!=ready||attemptedVersion!=stateVersion||attemptedProofVersion!=proofVersion);
             if (nodeRunning&&produceBlocks&&slot!=lastProducedSlot&&
                 (earlyAttempt||atDeadline)&&
-                !WasVdfAttemptDeclined(MakeVdfAttempt(head.height+1,head.hash,slot))) {
+                !WasVdfAttemptDeclined(MakeVdfAttempt(head.height+1,head.hash,slot))&&
+                !WaitForPendingSuccessor(head,slot)) {
                 attemptedSlot=slot; attemptedReady=ready; attemptedVersion=stateVersion;
                 attemptedProofVersion=proofVersion;
                 auto data=GenerateBlock();

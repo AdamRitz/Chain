@@ -1,6 +1,8 @@
 #ifndef CHAIN_BLOCK_H
 #define CHAIN_BLOCK_H
 #include "Transaction.h"
+#include "PendingSuccessor.h"
+#include "../DB/PublishedCommittee.h"
 #include "../Crypto/MerkleTree.h"
 #include "../Crypto/ComputePool.h"
 #include <boost/asio/thread_pool.hpp>
@@ -276,6 +278,15 @@ bool PrepareBlockVerification(const vector<uint8_t>& data,Block& block,vector<bo
     }
     return true;
 }
+chain::PendingSuccessors pendingSuccessors;
+shared_ptr<chain::PendingSuccessors::Reservation> TrackPendingSuccessor(const Block& block) {
+    if(!block.vdf||!block.vdf->turn||block.vdf->slot>chain::vdf_consensus::CurrentSlot())return {};
+    const auto head=ReadChainHead();
+    if(head.height==UINT64_MAX||block.height!=head.height+1||block.previousHash!=head.hash)return {};
+    const auto schedule=PublishedWorkSchedule(head,block.vdf->slot);
+    if(!schedule||schedule->producer!=block.vdf->producer||schedule->turn!=*block.vdf->turn)return {};
+    return pendingSuccessors.Track(head.version,head.hash);
+}
 bool VerifyBlock(const vector<uint8_t>& data,Block* result=nullptr) {
     const auto start=GetSteadyTime();
     Block block; vector<bool> verified; shared_ptr<chain::work_consensus::Delta> delta;
@@ -291,10 +302,14 @@ bool VerifyBlock(const vector<uint8_t>& data,Block* result=nullptr) {
 class VerifiedBlock {
     Block block;
     vector<uint8_t> data;
-    VerifiedBlock(Block parsed,vector<uint8_t> bytes):block(std::move(parsed)),data(std::move(bytes)) {}
+    shared_ptr<chain::PendingSuccessors::Reservation> successor;
+    VerifiedBlock(Block parsed,vector<uint8_t> bytes,shared_ptr<chain::PendingSuccessors::Reservation> waiting={}):
+        block(std::move(parsed)),data(std::move(bytes)),successor(std::move(waiting)) {}
     friend bool ProcessBlock(vector<uint8_t>,bool*,bool*,uint64_t);
     friend bool ProcessVerifiedBlock(unique_ptr<VerifiedBlock>,bool*,bool,uint64_t);
     friend void VerifyBlockAsync(vector<uint8_t>,function<void(unique_ptr<VerifiedBlock>,exception_ptr)>);
+public:
+    ~VerifiedBlock(){if(successor){successor.reset();WakeMainLoop();}}
 };
 
 void VerifyBlockAsync(vector<uint8_t> data,function<void(unique_ptr<VerifiedBlock>,exception_ptr)> complete) {
@@ -303,6 +318,7 @@ void VerifyBlockAsync(vector<uint8_t> data,function<void(unique_ptr<VerifiedBloc
         Block block;
         vector<size_t> cold;
         shared_ptr<chain::work_consensus::Delta> delta;
+        shared_ptr<chain::PendingSuccessors::Reservation> successor;
         function<void(unique_ptr<VerifiedBlock>,exception_ptr)> complete;
         uint64_t started=GetSteadyTime(),signaturesStarted=0;
         atomic<bool> finished{false};
@@ -312,14 +328,16 @@ void VerifyBlockAsync(vector<uint8_t> data,function<void(unique_ptr<VerifiedBloc
         if (pending->finished.exchange(true)) return;
         unique_ptr<VerifiedBlock> result;
         try {if (valid&&!error) {
-            result.reset(new VerifiedBlock(std::move(pending->block),std::move(pending->data)));
+            result.reset(new VerifiedBlock(std::move(pending->block),std::move(pending->data),std::move(pending->successor)));
             blockVerifyNs+=GetSteadyTime()-pending->started;
         }}catch(...){error=current_exception();}
+        if(pending->successor){pending->successor.reset();WakeMainLoop();}
         pending->complete(std::move(result),error);
     };
     try {
         vector<bool> verified;
         if (!PrepareBlockVerification(pending->data,pending->block,verified,pending->delta)) { finish(false); return; }
+        pending->successor=TrackPendingSuccessor(pending->block);
         for(size_t i=0;i<verified.size();++i) if(!verified[i])pending->cold.push_back(i);
         const auto parts=(pending->cold.size()+63)/64;
         if(parts>1)parallelSignatureBlocks++;
@@ -412,11 +430,12 @@ bool FutureRotationBlock(const Block& block) {
 bool NewReceivedBlock(const vector<uint8_t>& data) {
     if (data.size()<112) return false;
     auto height=ReadU64(data.data()+64);
-    uint64_t current;
-    array<uint8_t,32> head;
-    {
+    auto current=ReadChainHead().height;
+    // A successor can be authenticated while the previous block is writing.
+    // Historical equality checks still use the committed database view.
+    if(height<=current) {
         shared_lock lock(dbCommitMutex);
-        current=DBReadBlockHeight(); head=DBReadCurrentBlock();
+        current=DBReadBlockHeight();
         if (height>=2&&height<=current&&current-height<=256&&DBReadBlockByHeight(to_string(height))==data) {
             duplicateBlocks++; return false;
         }

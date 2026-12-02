@@ -825,6 +825,8 @@ nlohmann::json GetNodeStats() {
         {"tx_pool_wait_ms",txPoolWaitNs.load()/1e6},{"block_commit_ms",blockCommitNs.load()/1e6},
         {"queue_wait_ms",queueWaitNs.load()/1e6},{"block_build_ms",blockBuildNs.load()/1e6},
         {"block_verify_ms",blockVerifyNs.load()/1e6},{"db_write_ms",dbWriteNs.load()/1e6},
+        {"db_slow_writes",dbSlowWrites.load()},{"db_max_write_ms",dbMaxWriteNs.load()/1e6},
+        {"successor_waits",pendingSuccessors.waits.load()},{"successor_wait_timeouts",pendingSuccessors.timeouts.load()},
         {"db_writes",dbWriteCount.load()},{"network_bytes",networkBytes.load()},{"sync",dbSync},
         {"db_prepare_ms",dbPrepareNs.load()/1e6},{"db_batch_bytes",dbBatchBytes.load()},
         {"db_profiled_writes",dbProfileWrites.load()},{"db_wal_sample_ms",dbWalNs.load()/1e6},

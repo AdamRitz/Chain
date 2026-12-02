@@ -241,8 +241,14 @@ int main(int argc,char** argv) {
         append(alternate.Add(wallets[0],126,{},openProof));
         const auto savedHead=DBReadCurrentBlock();
         const auto savedContext=DBVdfContext(3);
+        // Publishing the network committee now warms current metadata on open.
+        // A sentinel from the previous instance must still be discarded.
+        array<uint8_t,32> staleMetadata{};staleMetadata.fill(239);
+        vdfExtensions[staleMetadata]=make_shared<const consensus::Extension>();
         db.reset(); InitDB(root.string(),true);
-        Require(vdfExtensions.empty(),"opening a database clears metadata from the previous database instance");
+        Require(!vdfExtensions.contains(staleMetadata),"opening a database clears metadata from the previous database instance");
+        for(const auto& [hash,extension]:vdfExtensions)
+            Require(!DBReadBlockByHash(hash).empty(),"published metadata must belong to the reopened database");
         GenerateGenesisBlock();
         Require(DBReadCurrentBlock()==savedHead&&DBVdfContext(3)==savedContext&&DBVdfParentSlot()==126,
                 "restart restores VDF context and parent slot from stored blocks");

@@ -26,14 +26,59 @@ void CheckTxCommittee(const std::vector<election::PublicKey>& committee,const st
     auto savedCallback=isTxCommitteeMember;
     vdfIdentityReady=true;relayTransactions=true;committeeTxRelay=false;produceBlocks=true;
     isTxCommitteeMember=IsCurrentTxCommitteeMember;
+    const auto relayBytes=DBReadBlockByHash(ReadChainHead().hash);
     for(const auto& wallet:wallets){
         vdfPublicKey=wallet.public_key;
         const bool member=std::find(committee.begin(),committee.end(),vdfPublicKey)!=committee.end();
         Require(IsCurrentTxCommitteeMember()==member,"Transaction relay cached the wrong Work committee");
         Require(CanRelayTransactions()!=member,"Transaction relay did not follow the active Work committee");
     }
+    // Hold the same lock as a synchronous disk write. Network lookups must
+    // finish while it is held, including after the clock moves to a new slot.
+    const auto savedClock=legacy::currentTimeMs;
+    const auto clockMs=legacy::CurrentSlot()*legacy::config.slotMs;
+    legacy::currentTimeMs=[clockMs]{return clockMs+legacy::config.slotMs;};
+    const auto expected=ReadWorkState(legacy::CurrentSlot());
+    std::unique_lock writeLock(dbCommitMutex);
+    auto reading=std::async(std::launch::async,[&] {
+        const bool member=std::find(committee.begin(),committee.end(),vdfPublicKey)!=committee.end();
+        Require(IsCurrentTxCommitteeMember()==member,"Published committee changed during a write");
+        (void)RefreshVdfProducerPeers();
+        (void)PrioritizeVdfBlockPeers(relayBytes,{},0);
+        const auto published=ReadPublishedWorkState(ReadChainHead(),legacy::CurrentSlot());
+        Require(published&&published->committee==expected.committee&&published->epoch==expected.epoch&&
+            published->startSlot==expected.startSlot&&published->seed==expected.seed&&
+            published->pendingElection==expected.pendingElection,"Published Work state differs from committed state");
+    });
+    const bool completed=reading.wait_for(std::chrono::milliseconds(250))==std::future_status::ready;
+    writeLock.unlock();reading.get();legacy::currentTimeMs=savedClock;
+    Require(completed,"Network committee lookups waited for a disk write");
     vdfPublicKey=savedKey;vdfIdentityReady=savedReady;relayTransactions=savedRelay;
     committeeTxRelay=savedCommittee;produceBlocks=savedProduce;isTxCommitteeMember=savedCallback;
+}
+
+void TestUnresolvedCommitteeRelay(const std::vector<Wallet>& wallets) {
+    struct Restore {
+        ChainHead head=ReadChainHead();
+        election::PublicKey key=vdfPublicKey;
+        bool ready=vdfIdentityReady;
+        ~Restore(){std::lock_guard lock(chainHeadMutex);publishedHead=head;vdfPublicKey=key;vdfIdentityReady=ready;}
+    } restore;
+    auto pending=std::make_shared<rules::DeferredElection>();pending->id.fill(201);
+    auto ticket=std::make_shared<election::Ticket>();ticket->publicKey=wallets[5].public_key;
+    pending->tickets.push_back(ticket);
+    auto state=std::make_shared<rules::State>();state->epoch=0;state->electionVersion=3;
+    state->committee=legacy::config.bootstrapProducers;state->pendingElection=pending;
+    state->frozen=true;state->blocksProduced=legacy::config.epochBlocks;
+    auto producers=std::make_shared<PublishedProducers>();producers->work=state;
+    {std::lock_guard lock(chainHeadMutex);publishedHead.height=legacy::EpochStart(1)-1;publishedHead.producers=producers;}
+    Require(!ReadPublishedCommittee(ReadChainHead()).ready,"Unverified committee was published as ready");
+    vdfIdentityReady=true;
+    for(std::size_t i=0;i<wallets.size();++i) {
+        vdfPublicKey=wallets[i].public_key;
+        Require(IsCurrentTxCommitteeMember()==(i<6),"Pending election stopped an unrelated transaction relay");
+    }
+    Require(!ReadPublishedWorkState(ReadChainHead(),legacy::CurrentSlot()),"Pending Work snapshot started committee verification");
 }
 
 void TestOwnTicketVerificationTiming() {
@@ -747,6 +792,7 @@ int main(int argc, char** argv) {
         InitDB(directory.string(), true); GenerateGenesisBlock();
         const auto genesis = DBReadCurrentBlock();
         CheckTxCommittee(legacy::config.bootstrapProducers,wallets);
+        TestUnresolvedCommitteeRelay(wallets);
         Branch main(genesis, wallets, 0, 5);
         for (unsigned i = 0; i < 31; ++i) {
             const auto& entry = main.Add();
@@ -755,6 +801,22 @@ int main(int argc, char** argv) {
                 const auto slot=entry.first.vdf->slot,version=ReadChainHead().version;
                 legacy::currentTimeMs=[slot]{return slot*legacy::config.slotMs;};
                 Require(FreshVdfProposal(entry.second,*entry.first.vdf,version),"Fresh own-turn proposal was discarded");
+                Block parsed;std::vector<bool> checked;std::shared_ptr<rules::Delta> delta;
+                Require(PrepareBlockVerification(entry.second,parsed,checked,delta),"Successor fixture failed authentication");
+                auto waiting=TrackPendingSuccessor(parsed);
+                Require(bool(waiting),"Authenticated successor was not tracked");
+                const auto head=ReadChainHead();
+                Require(pendingSuccessors.Wait(head.version,head.hash,1000,400),"Pending successor did not defer production");
+                Require(!pendingSuccessors.Wait(head.version+1,head.hash,1001,400),"Another state version inherited successor wait");
+                auto extra=TrackPendingSuccessor(parsed);
+                Require(!pendingSuccessors.Wait(head.version,head.hash,1400,400),"Repeated successors extended the wait");
+                waiting.reset();extra.reset();
+                Require(!pendingSuccessors.Wait(head.version,head.hash,1401,400),"Finished successor retained its reservation");
+                pendingSuccessors.Clear();
+                parsed.vdf->producer=wallets[6].public_key;
+                Require(!TrackPendingSuccessor(parsed),"Unauthorized producer suppressed takeover");
+                parsed=entry.first;parsed.previousHash[0]^=1;
+                Require(!TrackPendingSuccessor(parsed),"Another parent's successor suppressed takeover");
                 const auto state=ReadWorkState(slot);
                 const auto savedKey=vdfPublicKey;const bool savedReady=vdfIdentityReady;
                 vdfIdentityReady=true;vdfPublicKey=entry.first.vdf->producer;

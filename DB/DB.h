@@ -40,10 +40,17 @@ atomic<uint64_t> dbWriteNs{0},dbWriteCount{0};
 atomic<uint64_t> dbPrepareNs{0},dbBatchBytes{0};
 bool dbProfile=false;
 atomic<uint64_t> dbProfileWrites{0},dbWalNs{0},dbMemtableNs{0},dbDelayNs{0},dbOtherNs{0};
+atomic<uint64_t> dbSlowWrites{0},dbMaxWriteNs{0};
+struct PublishedProducers {
+    shared_ptr<const chain::work_consensus::State> work;
+    vector<chain::vdf_election::Candidate> current,active,candidates;
+    chain::vdf_election::Context context,nextContext;
+};
 struct ChainHead {
     uint64_t height=0,transactions=0,version=0,burned=0;
     size_t users=0,contracts=0;
     array<uint8_t,32> hash{};
+    shared_ptr<const PublishedProducers> producers;
 };
 ChainHead publishedHead;
 mutex chainHeadMutex;
@@ -289,7 +296,7 @@ void DBWriteBatch(rocksdb::WriteBatch& batch) {
         return;
     }
     auto start=GetSteadyTime();
-    bool sampled=dbProfile&&dbWriteCount.load()%64==0;
+    bool sampled=dbProfile;
     auto context=sampled?rocksdb::get_perf_context():nullptr;
     uint64_t wal=0,memtable=0,delay=0,other=0;
     struct PerfLevel {
@@ -308,7 +315,11 @@ void DBWriteBatch(rocksdb::WriteBatch& batch) {
         dbWalNs+=context->write_wal_time-wal; dbMemtableNs+=context->write_memtable_time-memtable;
         dbDelayNs+=context->write_delay_time-delay; dbOtherNs+=context->write_pre_and_post_process_time-other; dbProfileWrites++;
     }
-    dbWriteNs+=GetSteadyTime()-start;
+    const auto elapsed=GetSteadyTime()-start;
+    dbWriteNs+=elapsed;
+    auto maximum=dbMaxWriteNs.load();
+    while (maximum<elapsed&&!dbMaxWriteNs.compare_exchange_weak(maximum,elapsed)) {}
+    if (elapsed>=100'000'000ULL) dbSlowWrites++;
     dbBatchBytes+=batch.Data().size();
     dbWriteCount++;
 }
@@ -998,7 +1009,20 @@ bool DBValidateVdfBlock(const vector<uint8_t>& data,bool committing) {
 }
 // 调用方持有提交锁，在原子写入和账户发布完成后更新。
 void PublishChainHead() {
-    ChainHead head{DBReadBlockHeight(),DBReadNumber("ChainTx"),dbStateVersion,userBurned,users.size(),evmState.get_accounts().size(),DBReadCurrentBlock()};
+    ChainHead head{DBReadBlockHeight(),DBReadNumber("ChainTx"),dbStateVersion,userBurned,users.size(),evmState.get_accounts().size(),DBReadCurrentBlock(),{}};
+    const auto& settings=chain::vdf_consensus::config;
+    if (settings.enabled&&head.height&&head.height<UINT64_MAX) {
+        auto view=make_shared<PublishedProducers>();
+        if (settings.workElection) view->work=DBWorkState();
+        else {
+            view->current=DBVdfActiveCandidates(head.height);
+            view->active=DBVdfActiveCandidates(head.height+1);
+            view->candidates=DBVdfCandidatesForNextBlock();
+            const auto epoch=chain::vdf_consensus::Epoch(head.height+1);
+            view->context=DBVdfContext(epoch);view->nextContext=DBVdfContext(epoch+1);
+        }
+        head.producers=std::move(view);
+    }
     lock_guard lock(chainHeadMutex); publishedHead=head;
 }
 void DBWriteCurrentBlock(const array<uint8_t,32>& hash) {

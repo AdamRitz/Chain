@@ -680,7 +680,9 @@ bool QueueWorkMessage(uint8_t type,vector<uint8_t> bytes,uint64_t source) {
 void SendWorkRecords(const shared_ptr<Peer>& peer) {
     const auto now=GetSteadyTime();if (now-peer->workRecordsSentAt<500'000'000ULL) return;
     peer->workRecordsSentAt=now;
-    const auto slot=VdfConsensus::CurrentSlot();const auto state=ReadWorkState(slot);
+    const auto slot=VdfConsensus::CurrentSlot();
+    const auto published=ReadPublishedWorkState(ReadChainHead(),slot);if(!published)return;
+    const auto& state=*published;
     const auto records=ReadWorkSet(WorkRules::BeaconContextFor(state));const auto phase=WorkPhase(state,slot);
     if (phase<VdfConsensus::config.commitEndSlot)
         for (const auto& record:records.commits) if (none_of(state.commits.begin(),state.commits.end(),[&](const auto& item){return item.publicKey==record.publicKey;}))

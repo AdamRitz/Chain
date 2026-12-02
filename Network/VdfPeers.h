@@ -193,27 +193,23 @@ void ReceiveVdfPeerHints(const shared_ptr<Peer>& peer,span<const uint8_t> data) 
 }
 vector<VdfPeerTarget> RefreshVdfProducerPeers() {
     vector<array<uint8_t,32>> current,next;
-    {
-        shared_lock lock(dbCommitMutex);
-        auto height=DBReadBlockHeight()+1;
+    const auto head=ReadChainHead();
+    const auto committee=ReadPublishedCommittee(head);
+    current=committee.current;next=committee.next;
+    if(head.producers) {
         if (VdfConsensus::config.workElection) {
-            const auto state=ReadWorkStateLocked(VdfConsensus::CurrentSlot());
-            current=state.committee;
-            if(state.electionVersion>=3) {
-                if(state.pendingElection)
-                    if(const auto result=WorkRules::deferredElections.Ready(*state.pendingElection))
-                        next=result->members.size()==5?result->members:state.committee;
-            } else if (state.frozen) next=state.nextCommittee;
-            else {
+            const auto parent=head.producers->work;
+            if(parent&&parent->epoch==committee.epoch&&parent->electionVersion<3&&!parent->frozen) {
+                const auto& state=*parent;
                 auto records=state.pool;const auto received=ReadWorkSet(WorkRules::BeaconContextFor(state));
                 for (const auto& item:received.tickets) if (state.seedReady&&item->context==WorkRules::TicketContextFor(state,VdfConsensus::config)) records.push_back(item);
                 for (const auto& item:MergeWorkTickets(std::move(records))) {next.push_back(item->publicKey);if (next.size()==5) break;}
             }
         } else {
-            for (const auto& record:DBVdfActiveCandidates(height)) current.push_back(record.publicKey);
-            auto candidates=DBVdfCandidatesForNextBlock();
-            auto runtime=ReadVdfCandidates(DBVdfContext(VdfConsensus::Epoch(height)+1));
+            auto candidates=head.producers->candidates;
+            auto runtime=ReadVdfCandidates(head.producers->nextContext);
             candidates.insert(candidates.end(),runtime.begin(),runtime.end());
+            next.clear();
             for (const auto& record:MergeVdfCandidates(std::move(candidates))) next.push_back(record.publicKey);
         }
     }
@@ -282,17 +278,24 @@ vector<shared_ptr<Peer>> PrioritizeVdfBlockPeers(const vector<uint8_t>& data,vec
     const auto height=ReadU64(data.data()+64),epoch=VdfConsensus::Epoch(height);
     vector<array<uint8_t,32>> order;
     vector<array<uint8_t,32>> workNext;
-    {
-        shared_lock lock(dbCommitMutex);
+    const auto head=ReadChainHead();
+    const auto committee=ReadPublishedCommittee(head);
+    if(head.producers) {
         if (VdfConsensus::config.workElection) {
-            const auto state=DBWorkState();
-            order=DBWorkCommittee(epoch);
-            if (state) workNext=state->nextCommittee;
+            const auto& state=head.producers->work;
+            if(state&&state->epoch==epoch) {
+                order=state->committee;
+                workNext=committee.epoch==epoch?committee.next:(committee.ready?committee.current:vector<array<uint8_t,32>>{});
+            } else if(committee.ready&&committee.epoch==epoch) {order=committee.current;workNext=committee.next;}
             if (extension->work) {
                 WorkRules::Delta delta;
-                if (WorkRules::DecodeDelta(*extension->work,delta)&&delta.finalization) workNext=delta.finalization->nextCommittee;
+                if (WorkRules::DecodeDelta(*extension->work,delta)&&delta.finalization&&!delta.finalization->nextCommittee.empty())
+                    workNext=delta.finalization->nextCommittee;
             }
-        } else for (const auto& candidate:DBVdfActiveCandidates(height)) order.push_back(candidate.publicKey);
+        } else {
+            const auto& active=epoch==committee.epoch?head.producers->active:head.producers->current;
+            for(const auto& candidate:active)order.push_back(candidate.publicKey);
+        }
     }
     vector<shared_ptr<Peer>> result;
     lock_guard lock(peerMutex);
