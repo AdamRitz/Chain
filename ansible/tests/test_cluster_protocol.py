@@ -81,6 +81,32 @@ class StatsResponseTests(unittest.TestCase):
         self.assertEqual(reply.received, 5)
         self.assertTrue(reply.closed)
 
+    def test_state_query_accepts_funding_wallets_above_16k(self):
+        state = {'state_hash': 'a'*64, 'transactions': 2916608,
+                 'test_funding': {'enabled': True, 'chain_id': 'b'*64,
+                     'start_height': 10403, 'interval_blocks': 160,
+                     'amount': 1000000000, 'accounts': [f'{i:064x}' for i in range(1024)]}}
+        payload = json.dumps(state).encode()
+        self.assertGreater(len(payload), 16384)
+        reply = ReplySocket(36, payload)
+        client = Cluster.NodeClient(NODE)
+        self.addCleanup(client.Close)
+        with mock.patch.object(Cluster.socket, 'create_connection', return_value=reply):
+            self.assertEqual(client.Query(35), state)
+        self.assertEqual(reply.received, len(payload)+5)
+
+    def test_state_query_rejects_oversize_or_wrong_type_before_body(self):
+        for kind, size in ((36, Cluster.MAX_STATE_RESPONSE_BYTES+1), (14, 70000)):
+            with self.subTest(kind=kind, size=size):
+                reply = ReplySocket(kind, announced_size=size)
+                client = Cluster.NodeClient(NODE)
+                with mock.patch.object(Cluster.socket, 'create_connection', return_value=reply):
+                    with self.assertRaisesRegex(ValueError, 'Invalid measurement response'):
+                        client.Query(35)
+                self.assertEqual(reply.received, 5)
+                self.assertTrue(reply.closed)
+                self.assertIsNone(client.socket)
+
     def test_readiness_accepts_large_stats(self):
         payload = self.StatsPayload(20 * 1024)
         reply = ReplySocket(14, payload)

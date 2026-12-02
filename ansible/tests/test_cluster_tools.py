@@ -393,6 +393,22 @@ class BenchmarkTests(unittest.TestCase):
                     self.assertFalse(result['sustainable'])
                     self.assertFalse(result['tx_sustainable'])
 
+            output = root/'state-check-failed'
+            output.mkdir()
+            retained = {'tx_hash': 'a'*64, 'included_at': 12.5}
+            def FailStateCheck(*args):
+                FakeLoad.current.samples.append(retained)
+                raise ValueError('State response rejected')
+            with mock.patch.object(experiments, 'Load', FakeLoad), \
+                 mock.patch.object(experiments, 'CheckSamples'), \
+                 mock.patch.object(experiments, 'VerifyNativeState', side_effect=FailStateCheck):
+                with self.assertRaisesRegex(ValueError, 'State response rejected'):
+                    experiments.LoadCase(FakeCluster(), {'rate': 100, 'suite': 'throughput'},
+                                         base, root/'unused', {}, output)
+            self.assertTrue(FakeLoad.current.stop.is_set())
+            self.assertEqual(json.loads((output/'latency-samples.json').read_text()), [retained])
+            self.assertEqual(json.loads((output/'events.json').read_text()), [])
+
     def test_benchmark_cleans_nodes_after_early_stop_and_load_failure(self):
         import cluster_benchmark as benchmark
         with tempfile.TemporaryDirectory() as temporary:

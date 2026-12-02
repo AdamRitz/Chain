@@ -627,13 +627,13 @@ def LoadCase(cluster, case, plan, dataset, genesis, output):
         summary['tx_sustainable'] = bool(not fault and not early_stop and checks and throughput is not None and achieved is not None and
                                       achieved >= .95*case['rate'] and throughput >= .95*case['rate'] and invalid == 0 and
                                       tx_slope is not None and tx_slope <= plan['max_backlog_growth'] and not summary['unresolved_samples'])
-        Save(output/'latency-samples.json', load.samples)
-        Save(output/'events.json', events)
         return summary
     finally:
         load.stop.set(); thread.join(timeout=10)
         if thread.is_alive():
             raise RuntimeError('Load generator still running; check its sockets')
+        Save(output/'latency-samples.json', load.samples)
+        Save(output/'events.json', events)
 
 
 def MakeCases(plan, suite, count):
