@@ -371,6 +371,7 @@ void GenerateGenesisBlock() {
     batch.Put("ChainTx","0");
     batch.Put(DBHashKey("score/",block.hash),"0");
     batch.Put("GenesisConfig",GetGenesisConfig().dump());
+    if (testFunding.enabled) batch.Put("TestFundingConfig",testFunding.canonical.dump());
     batch.Put("UserBurned","0");
     for (const auto& [key,user]:genesisUsers) DBAddUser(batch,key,user);
     DBWriteBatch(batch);

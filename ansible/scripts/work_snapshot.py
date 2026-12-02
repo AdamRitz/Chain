@@ -111,7 +111,7 @@ def CheckRecords(records, rounds, version, expected_anchors=None, *, group_size=
             raise ValueError('Work group differs from its output records')
 
 
-def Prepare(path, plan, accounts, output):
+def Prepare(path, plan, accounts, output, *, test_funding=None):
     """Reuse the original genesis/keys and package only each node's own public proofs."""
     from nacl.signing import SigningKey
     source = File(path)
@@ -133,8 +133,16 @@ def Prepare(path, plan, accounts, output):
     if (not config.get('work_election') or config.get('epoch_blocks') != 160 or
             type(height) is not int or height < 1+(sample_count+1)*160):
         raise ValueError('Snapshot lacks a complete mature Work history')
-    if genesis.get('accounts') != accounts.get('accounts') or genesis.get('base_fee') != accounts.get('base_fee'):
+    if genesis.get('base_fee') != accounts.get('base_fee') or (test_funding is None and genesis.get('accounts') != accounts.get('accounts')):
         raise ValueError('Snapshot funded accounts differ from the signed dataset')
+    funding = None
+    if test_funding is not None:
+        from test_funding import Canonical
+        funding = Canonical({'enabled': True, 'chain_id': chain, 'start_height': height+1,
+                             'interval_blocks': test_funding['interval_blocks'], 'amount': test_funding['amount'],
+                             'accounts': [row['public_key'] for row in accounts['accounts']]})
+        if sum(row['balance'] for row in genesis['accounts'])+len(funding['accounts'])*funding['amount'] > 2**64-1:
+            raise ValueError('Test funding supply overflow')
     rounds = (height-1)//160
     anchors_path = File(record['anchors_file'])
     if Digest(anchors_path) != Hash(record['anchors_sha256']):
@@ -189,6 +197,8 @@ def Prepare(path, plan, accounts, output):
                 'transactions': 0, 'iterations': config['work_iterations'],
                 'ledger_archive': str(ledger), 'ledger_sha256': record['ledger_sha256'],
                 'work_archives': work_archives}
+    if funding is not None:
+        snapshot['test_funding'] = funding
     return genesis, {node: str(File(identities[node])) for node in ids}, snapshot
 
 

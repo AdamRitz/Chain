@@ -83,6 +83,22 @@ class StateVerificationTests(unittest.TestCase):
         self.assertEqual(self.cluster.common_calls, 1)
         self.assertEqual([kind for _, kind, _ in self.cluster.queries], [37] * 3 + [35] * 3 + [29] * 3)
 
+    def test_periodic_funding_checks_balances_at_each_nodes_height(self):
+        funding = {'enabled': True, 'chain_id': 'd'*64, 'start_height': 3,
+                   'interval_blocks': 160, 'amount': 1000, 'accounts': [self.first.hex()]}
+        self.cluster.test_funding = funding
+        for index, state in enumerate(self.cluster.states):
+            payments = index+1
+            state.update(test_funding=funding, height=3+index*160, test_funding_payments=payments,
+                         supply=197+payments*1000, state_hash=str(index)*64)
+            self.cluster.accounts[index][self.first.hex()]['balance'] += payments*1000
+        result = self.Verify()
+        self.assertEqual(result['accounts_checked_per_node'], 2)
+        self.assertEqual(result['test_funding'], funding)
+        self.cluster.accounts[1][self.first.hex()]['balance'] += 1
+        with self.assertRaisesRegex(AssertionError, 'Account state mismatch'):
+            self.Verify()
+
     def test_vdf_enabled_defaults_to_true_when_parameters_are_present(self):
         del self.genesis['vdf']['enabled']
         self.cluster.states[1]['head'] = 'd' * 64

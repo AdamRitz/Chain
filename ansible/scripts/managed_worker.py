@@ -219,6 +219,8 @@ def One(request):
             raise ValueError('Guard lifetime must be between 30 and 3600 seconds')
         work.update(binary=str(release / 'bin' / 'boost'), genesis=request['genesis'], arguments=arguments,
                     restart=restart)
+        if request.get('test_funding'):
+            work['test_funding'] = request['test_funding']
         # Readiness precedes process creation and the measured load window. A
         # timeout leaves a fresh case unclaimed and an audit restart ledger intact.
         port_probe = dict(address=bind_address, port=port, timeout_seconds=70,

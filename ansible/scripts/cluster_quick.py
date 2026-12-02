@@ -217,6 +217,9 @@ def Parser():
     parser.add_argument('--rates', type=int, nargs='+', help='Measure these rates on one chain, using consecutive signed transactions')
     parser.add_argument('--work-election', action='store_true', help='Create the historical Work election test chain')
     parser.add_argument('--work-snapshot', type=Path, help='Reuse a prepared empty ledger, original genesis/identities and Work proofs')
+    parser.add_argument('--test-funding', action='store_true', help='Periodically fund the signed dataset wallets on the retained test chain')
+    parser.add_argument('--test-funding-interval-blocks', type=int, default=160)
+    parser.add_argument('--test-funding-amount', type=int, default=1000000000)
     parser.add_argument('--work-iterations', type=int, default=3000000)
     parser.add_argument('--work-groups', type=int, default=4)
     parser.add_argument('--work-group-size', type=int, default=16)
@@ -250,6 +253,8 @@ def Parser():
 
 
 def Execute(args, invoke=subprocess.run):
+    if args.test_funding and (not args.work_snapshot or args.action not in ('prepare', 'test')):
+        raise ValueError('--test-funding requires --work-snapshot and prepare/test')
     if args.work_snapshot:
         args.work_election = True
     if not 1 <= args.forks <= 128 or not 1 <= args.query_workers <= 128:
@@ -335,7 +340,11 @@ def Execute(args, invoke=subprocess.run):
         identity_files, snapshot = {}, {}
         if args.work_snapshot:
             from work_snapshot import Prepare
-            genesis, identity_files, snapshot = Prepare(args.work_snapshot, plan, accounts, output)
+            funding = {'interval_blocks': args.test_funding_interval_blocks, 'amount': args.test_funding_amount} if args.test_funding else None
+            if funding:
+                genesis, identity_files, snapshot = Prepare(args.work_snapshot, plan, accounts, output, test_funding=funding)
+            else:
+                genesis, identity_files, snapshot = Prepare(args.work_snapshot, plan, accounts, output)
         elif args.work_election:
             from work_genesis import MakeGenesis
             identities, identity_files = WorkIdentities(plan, output)
@@ -346,6 +355,8 @@ def Execute(args, invoke=subprocess.run):
             genesis = RotationGenesis(accounts, consecutive_blocks=args.consecutive_blocks,
                 producer_timeout_slots=args.producer_timeout_slots, epoch_blocks=args.epoch_blocks)
         Save(genesis_path, genesis)
+        if snapshot.get('test_funding'):
+            Save(output/'test-funding.json', snapshot['test_funding'])
         settings = json.loads(args.node_settings.read_text(encoding='utf-8')) if args.node_settings else {}
         if args.committee_tx_relay is not None:
             settings['committee-tx-relay'] = args.committee_tx_relay

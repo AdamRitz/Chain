@@ -84,7 +84,7 @@ def ValidateSettings(settings):
         raise ValueError('node_settings must be an object')
     forbidden = {'data', 'genesis', 'metrics', 'config', 'port', 'bind', 'seed', 'seeds-file',
                  'peer-discovery', 'max-peers', 'max-connections', 'target-peers', 'backup-seed',
-                 'relay-transactions', 'run-seconds', 'stop-file', 'vdf-key', 'vdf-bootstrap-produce', 'block-tx-step'}
+                 'relay-transactions', 'run-seconds', 'stop-file', 'vdf-key', 'vdf-bootstrap-produce', 'block-tx-step', 'test-funding'}
     if any(not isinstance(key, str) or not re.fullmatch(r'[a-z][a-z0-9-]+', key) or key in forbidden or
            not isinstance(value, (str, int, float, bool)) for key, value in settings.items()):
         raise ValueError('Node settings cannot replace lifecycle, topology or identity arguments')
@@ -223,7 +223,14 @@ def Validate(context):
     genesis = json.loads(Path(context['genesis']).read_text(encoding='utf-8'))
     if context.get('ingress_exclude_committee') and (len(plan['nodes']) <= 5 or not genesis.get('vdf', {}).get('enabled', False)):
         raise ValueError('Ordinary ingress requires more than five nodes and VDF consensus')
-    if len(genesis.get('accounts', [])) != context['wallets'] or type(genesis.get('base_fee')) is not int:
+    funding = context.get('snapshot', {}).get('test_funding')
+    if funding:
+        from test_funding import Canonical
+        funding = Canonical(funding)
+        snapshot = context['snapshot']
+        if funding['chain_id'] != snapshot['chain_id'] or funding['start_height'] != snapshot['height']+1 or len(funding['accounts']) != context['wallets']:
+            raise ValueError('Test funding differs from the snapshot or dataset wallet count')
+    if (not funding and len(genesis.get('accounts', [])) != context['wallets']) or type(genesis.get('base_fee')) is not int:
         raise ValueError('Use a sender --prepare genesis with the declared wallet count')
     if genesis.get('vdf', {}).get('work_election'):
         identities = context.get('identity_files', {})
@@ -372,6 +379,7 @@ class Workers:
                              chain_worker_minimum_free_bytes=1024**3+count*1024)
             if self.context.get('snapshot'):
                 variables['chain_worker_snapshot'] = self.context['snapshot']
+                variables['chain_worker_test_funding'] = self.context['snapshot'].get('test_funding', {})
         request = output / 'request.json'
         Save(request, variables)
         command = [self.context['ansible_playbook']]
@@ -459,6 +467,10 @@ class SparseCluster(ExistingCluster.Cluster):
     def __init__(self, context, plan, genesis):
         nodes = [{'id': node['id'], 'host': node['query_host'], 'port': node['port']} for node in plan['nodes']]
         super().__init__(nodes, context['run'], genesis, context.get('node_settings', {}), context['output'])
+        self.test_funding = context.get('snapshot', {}).get('test_funding')
+        if self.test_funding:
+            from test_funding import Canonical
+            self.test_funding = Canonical(self.test_funding)
         self.pool.shutdown(wait=True)
         from concurrent.futures import ThreadPoolExecutor
         self.query_workers = min(context['query_workers'], len(nodes))
@@ -568,8 +580,15 @@ class SparseCluster(ExistingCluster.Cluster):
                 # Force fresh counters here: cached head-only replies retain old VDF lists.
                 rows = super().Stats()
                 ValidateRuntimeSettings(self.workers.context.get('node_settings', {}), rows)
+                if self.test_funding:
+                    from test_funding import NetworkId
+                    network_id = NetworkId(self.test_funding)
+                    if any(row.get('test_funding_enabled') is not True or row.get('network_chain_id') != network_id for row in rows):
+                        raise RuntimeSettingsError('Node test funding differs from this run')
                 peers_ready = all(not row['failed'] and row['peers'] >= len(node['neighbors'])
                                   for node, row in zip(self.plan['nodes'], rows))
+                if self.test_funding:
+                    peers_ready = peers_ready and all(row.get('test_funding_issued', 0) > 0 for row in rows)
                 if peers_ready and ConsensusReady(rows, self.genesis, settings):
                     common = self.Common(rows)
                     config = self.genesis.get('vdf', {})
@@ -633,7 +652,9 @@ class SparseCluster(ExistingCluster.Cluster):
             def CheckSnapshot(index):
                 head = self.clients[index].Query(19, raw=True)
                 anchor = self.clients[index].Query(29, struct.pack('<Q', snapshot['height']))
-                if (len(head) != 80 or head[:32].hex() != snapshot['chain_id'] or not isinstance(anchor, dict) or anchor.get('hash') != snapshot['head'] or
+                from test_funding import NetworkId
+                network_id = NetworkId(self.test_funding) if self.test_funding else snapshot['chain_id']
+                if (len(head) != 80 or head[:32].hex() != network_id or not isinstance(anchor, dict) or anchor.get('hash') != snapshot['head'] or
                         anchor.get('transactions') != 0):
                     raise ValueError('Restored chain differs from the prepared empty ledger')
                 return anchor

@@ -30,7 +30,7 @@ void AddConfiguredPeer(const string& value) {
 int main(int argc,char* argv[]) {
     try {
         Utf8Arguments unicode(argc,argv);
-        string configPath,dataPath="data/accounts-v7",metricsPath,genesisPath,stopFile,vdfKeyPath;
+        string configPath,dataPath="data/accounts-v7",metricsPath,genesisPath,stopFile,vdfKeyPath,testFundingPath;
         int ioNum=2,verifyNum=2,candidateNum=1,blockVerifyCount=2,queryNum=1,computeNum=2,runSeconds=0;
         size_t workVerifyNum=0,txPostProcessNum=1;
         uint64_t deferredStartRound=UINT64_MAX;
@@ -50,6 +50,7 @@ int main(int argc,char* argv[]) {
             if (node["peer_protocol"]) {auto version=node["peer_protocol"].as<unsigned>();if(version<1||version>2)throw invalid_argument("Invalid peer protocol");peerProtocolV2=version==2;}
             if (node["data"]) dataPath=node["data"].as<string>();
             if (node["genesis"]) genesisPath=node["genesis"].as<string>();
+            if (node["test_funding"]) testFundingPath=node["test_funding"].as<string>();
             if (node["vdf_key"]) vdfKeyPath=node["vdf_key"].as<string>();
             if (node["vdf_bootstrap_produce"]) vdfBootstrapProduce=node["vdf_bootstrap_produce"].as<bool>();
             if (node["work_compute_percent"]) workComputePercent=unsigned(ParseNumber(node["work_compute_percent"].as<string>(),0,100));
@@ -107,6 +108,7 @@ int main(int argc,char* argv[]) {
             else if (name=="--vdf-bootstrap-produce") vdfBootstrapProduce=ParseNumber(value,0,1)!=0;
             else if (name=="--work-compute-percent") workComputePercent=unsigned(ParseNumber(value,0,100));
             else if (name=="--work-deferred-start-round") deferredStartRound=ParseNumber(value,1,UINT64_MAX-2);
+            else if (name=="--test-funding") testFundingPath=value;
             else if (name=="--work-pause-while-producing") workPauseWhileProducing=ParseNumber(value,0,1)!=0;
             else if (name=="--network-info") nodeNetworkInfoPath=value;
             else if (name=="--stop-file") stopFile=value;
@@ -187,7 +189,16 @@ int main(int argc,char* argv[]) {
         InitSodium();
         VdfConsensus::currentTimeMs=[] { return uint64_t(max(int64_t(0),GetLogicalTimeUs()/1000)); };
         if (!genesisPath.empty()) LoadGenesisUsers(genesisPath);
-        InitDB(dataPath,sync);
+        optional<nlohmann::json> funding;
+        if (!testFundingPath.empty()) {
+            auto path=Utf8Path(testFundingPath);
+            if (!filesystem::is_regular_file(path)||filesystem::file_size(path)>8*1024*1024)
+                throw invalid_argument("Test funding must be a JSON file of at most 8 MiB");
+            ifstream input(path); nlohmann::json value;
+            if (!(input>>value)) throw runtime_error("Cannot read test funding configuration");
+            funding=std::move(value);
+        }
+        InitDB(dataPath,sync,funding);
         if (workComputePercent!=100&&(!VdfConsensus::config.workElection||VdfConsensus::config.workProofVersion!=WorkElection::kGroupVersion))
             throw invalid_argument("Work compute percent below 100 requires Work proof version 2");
         string savedDeferredRound;

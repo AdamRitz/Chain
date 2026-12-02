@@ -417,7 +417,7 @@ vector<uint8_t> ReadQueryResponse(uint8_t type,const vector<uint8_t>& data) {
         return GenerateMessage(16,reply);
     } else if (type==19) {
         array<uint8_t,80> reply;
-        auto head=ReadChainHead(); memcpy(reply.data(),genesisRoot.data(),32); memcpy(reply.data()+32,head.hash.data(),32);
+        auto head=ReadChainHead(); memcpy(reply.data(),NetworkChainId().data(),32); memcpy(reply.data()+32,head.hash.data(),32);
         WriteU64(reply.data()+64,head.height); WriteU64(reply.data()+72,head.transactions);
         return GenerateMessage(20,reply);
     } else if (type==23) {
@@ -473,7 +473,12 @@ vector<uint8_t> ReadQueryResponse(uint8_t type,const vector<uint8_t>& data) {
                 }
                 array<uint8_t,32> hash; crypto_generichash_final(&digest,hash.data(),hash.size());
                 reply={{"state_hash",U32ToHex(hash)},{"head",U32ToHex(DBReadCurrentBlock())},
-                    {"transactions",DBReadNumber("ChainTx")},{"supply",genesisSupply-userBurned},{"burned",userBurned}};
+                    {"transactions",DBReadNumber("ChainTx")},{"supply",UserSupplyAtHeight(DBReadBlockHeight())-userBurned},{"burned",userBurned}};
+                if (testFunding.enabled) {
+                    reply["test_funding"]=testFunding.canonical;
+                    reply["test_funding_payments"]=TestFundingPayments(DBReadBlockHeight());
+                    reply["height"]=DBReadBlockHeight();
+                }
             } else if (type==37) {
                 reply=nlohmann::json::array();
                 for (size_t offset=0;offset<data.size();offset+=32) {
@@ -652,7 +657,7 @@ awaitable<void> session(uint64_t key,shared_ptr<Peer> peer) {
         } else if (type==11) {
             ProcessTxTimeACKMessage(data,system_clock::now(),peer);
         } else if (type==20&&peer->port) {
-            if (memcmp(data.data(),genesisRoot.data(),32)) { ClosePeer(peer); co_return; }
+            if (memcmp(data.data(),NetworkChainId().data(),32)) { ClosePeer(peer); co_return; }
             if (!peer->vdfChainMatched) {peer->vdfChainMatched=true;SendVdfPeerHints(peer);}
             array<uint8_t,32> remote; memcpy(remote.data(),data.data()+32,32);
             peer->remoteHeight=ReadU64(data.data()+64);

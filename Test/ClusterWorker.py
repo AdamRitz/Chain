@@ -100,6 +100,14 @@ def Handle(request):
         genesis.write_text(json.dumps(request['genesis']), encoding='utf-8')
         command = [str(binary), '--data', str(directory/'db'), '--genesis', str(genesis),
                    '--metrics', str(directory/'final.json'), *map(str, request['arguments'])]
+        if request.get('test_funding'):
+            funding_path = directory/'test-funding.json'
+            if funding_path.exists() and json.loads(funding_path.read_text()) != request['test_funding']:
+                raise ValueError('Restart test funding mismatch')
+            if '--test-funding' in command:
+                raise ValueError('Worker owns the test funding configuration path')
+            funding_path.write_text(json.dumps(request['test_funding'], sort_keys=True), encoding='utf-8')
+            command += ['--test-funding', str(funding_path)]
         flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
         with (directory/'node.log').open('a', encoding='utf-8') as log:
             child = subprocess.Popen(command, cwd=directory, stdout=log, stderr=log,

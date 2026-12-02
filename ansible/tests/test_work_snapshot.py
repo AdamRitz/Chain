@@ -116,6 +116,23 @@ class WorkSnapshotTests(unittest.TestCase):
             self.assertEqual(genesis['vdf']['work_election_version'], 2)
             self.assertEqual((ready['work_groups'], ready['work_group_size'], ready['rounds']), (4, 16, 65))
 
+    def test_periodic_funding_reuses_old_history_with_new_wallets(self):
+        with Temporary() as temporary:
+            path, plan, accounts, output, source, _ = self.Fixture(
+                Path(temporary).resolve(), proof_version=2, work_group_size=16, election_version=2)
+            original = json.loads(Path(source['genesis']).read_text())
+            accounts['accounts'] = [{'public_key': 'ef'*32, 'balance': 1000000000}]
+            with self.assertRaisesRegex(ValueError, 'funded accounts differ'):
+                snapshot.Prepare(path, plan, accounts, output)
+            genesis, identities, ready = snapshot.Prepare(path, plan, accounts, output,
+                test_funding={'interval_blocks': 160, 'amount': 1000000000})
+            self.assertEqual(genesis, original)
+            self.assertEqual(identities, source['identity_files'])
+            self.assertEqual(ready['ledger_sha256'], source['ledger_sha256'])
+            self.assertEqual(ready['test_funding']['chain_id'], ready['chain_id'])
+            self.assertEqual(ready['test_funding']['start_height'], ready['height']+1)
+            self.assertEqual(ready['test_funding']['accounts'], ['ef'*32])
+
     def test_v2_prepare_restore_keeps_fixed_groups_and_unfinished_outputs(self):
         with Temporary() as temporary:
             root = Path(temporary).resolve()

@@ -4,6 +4,9 @@
 #include <filesystem>
 #include "../Tool/Path.h"
 #include <map>
+#include <set>
+#include <algorithm>
+#include <vector>
 #include <span>
 #include <unordered_map>
 #include <nlohmann/json.hpp>
@@ -218,4 +221,5 @@ bool ApplyUserTx(const UserMap& users,UserMap& changed,span<const uint8_t,176> t
     }
     return true;
 }
+#include "TestFunding.h"
 #endif

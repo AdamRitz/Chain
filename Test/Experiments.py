@@ -343,6 +343,10 @@ def VerifyNativeState(cluster, dataset, genesis, count, wallets):
         raise AssertionError('Common chain does not contain all sent transactions')
     expected = {row['public_key']: {'balance': row['balance'], 'nonce': 0} for row in genesis['accounts']}
     fee = genesis['base_fee']
+    funding = getattr(cluster, 'test_funding', None)
+    if funding:
+        for key in funding['accounts']:
+            expected.setdefault(key, {'balance': 0, 'nonce': 0})
     # The prepared dataset repeats one sender/receiver cycle with increasing account nonces.
     with Path(dataset).open('rb') as source:
         for index in range(min(wallets, count)):
@@ -356,6 +360,8 @@ def VerifyNativeState(cluster, dataset, genesis, count, wallets):
             expected[sender]['nonce'] = repetitions
             expected[receiver]['balance'] += repetitions*amount
     keys = list(expected)
+    if funding:
+        return VerifyFundedNativeState(cluster, expected, genesis, count, fee, funding, common)
     for begin in range(0, len(keys), 128):
         batch = keys[begin:begin+128]
         rows = cluster.All(lambda index: cluster.clients[index].Query(37, b''.join(bytes.fromhex(k) for k in batch)))
@@ -379,6 +385,52 @@ def VerifyNativeState(cluster, dataset, genesis, count, wallets):
             raise AssertionError('Common transaction-containing block changed during state verification')
         checks.update(common_block=common, node_states={node['id']: state for node, state in zip(cluster.nodes, states)})
     return checks
+
+
+def VerifyFundedNativeState(cluster, expected, genesis, count, fee, funding, common):
+    """Read accounts between two matching states; issuance can advance on empty blocks."""
+    keys = list(expected)
+    supply = sum(row['balance'] for row in genesis['accounts'])
+    def Check(index):
+        client = cluster.clients[index]
+        for attempt in range(5):
+            before = client.Query(35)
+            rows = []
+            for begin in range(0, len(keys), 128):
+                rows.extend(client.Query(37, b''.join(bytes.fromhex(key) for key in keys[begin:begin+128])))
+            after = client.Query(35)
+            fields = ('state_hash', 'transactions', 'supply', 'burned', 'test_funding_payments')
+            if any(before.get(key) != after.get(key) for key in fields):
+                time.sleep(.05)
+                continue
+            if after.get('test_funding') != funding:
+                raise AssertionError('Test funding configuration mismatch')
+            height = after['height']
+            payments = 0 if height < funding['start_height'] else (height-funding['start_height'])//funding['interval_blocks']+1
+            if after.get('test_funding_payments') != payments:
+                raise AssertionError('Test funding payment count mismatch')
+            funded = set(funding['accounts'])
+            wanted = [{'balance': expected[key]['balance']+(payments*funding['amount'] if key in funded else 0),
+                       'nonce': expected[key]['nonce']} for key in keys]
+            if rows != wanted:
+                raise AssertionError(f'Account state mismatch at {cluster.nodes[index]["id"]}')
+            issued = payments*funding['amount']*len(funded)
+            if after['transactions'] != count or after['burned'] != count*fee or after['supply'] != supply+issued-count*fee:
+                raise AssertionError('Transaction count, fees or issued supply mismatch')
+            return after
+        raise AssertionError('Account state kept changing during funding verification')
+    states = cluster.All(Check)
+    by_payment = {}
+    for state in states:
+        payment = state['test_funding_payments']
+        if by_payment.setdefault(payment, state['state_hash']) != state['state_hash']:
+            raise AssertionError('Account/contract state differs at the same payment count')
+    if common:
+        anchors = cluster.All(lambda index: cluster.clients[index].Query(29, struct.pack('<Q', common['height'])))
+        if not all(anchor == common for anchor in anchors):
+            raise AssertionError('Common transaction-containing block changed during state verification')
+    return {'accounts_checked_per_node': len(keys), 'common_block': common, 'test_funding': funding,
+            'node_states': {node['id']: state for node, state in zip(cluster.nodes, states)}}
 
 
 def ClockCase(cluster, plan, output):

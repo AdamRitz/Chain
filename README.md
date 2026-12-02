@@ -60,6 +60,8 @@ python Test/PlotExperiments.py --work experiment-results/smoke-001
 
 ## 建立测试链
 
+已有 Work 历史可用 `cluster_quick.py prepare/test --test-funding` 定期给测试钱包发余额，默认每 160 块发放一次。新钱包仍正常签名交易，可复用旧创世、节点身份和 VDF，无需重新计算历史。节点参数、金额及间隔设置见 [测试链自动发放](ansible/TEST_FUNDING.md)。
+
 生成已签名交易，同时生成创世资金配置：
 
 ```powershell

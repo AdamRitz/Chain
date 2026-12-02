@@ -171,7 +171,8 @@ bool DBGet(const string& key,string& value) {
     CheckDBStatus(status);
     return true;
 }
-void InitDB(const string& path="test",bool sync=true) {
+uint64_t DBReadNumber(const string& key);
+void InitDB(const string& path="test",bool sync=true,const optional<nlohmann::json>& funding=nullopt) {
     ClearVdfExtensionCache();
     ClearWorkStateCache();
     dbSync=sync;
@@ -205,6 +206,20 @@ void InitDB(const string& path="test",bool sync=true) {
         if (it->Valid()) throw runtime_error("Unversioned database: use a NEW account database directory");
         CheckDBStatus(it->status());
         if (!genesisConfigured) SetGenesisUsers({{"base_fee",0},{"accounts",nlohmann::json::array()}});
+    }
+    string savedFunding;
+    const bool hasFunding=DBGet("TestFundingConfig",savedFunding);
+    if (hasFunding) {
+        SetTestFunding(nlohmann::json::parse(savedFunding));
+        const auto recorded=testFunding.canonical;
+        if (funding) {
+            SetTestFunding(*funding);
+            if (testFunding.canonical!=recorded) throw runtime_error("Test funding configuration differs from database");
+        }
+    } else {
+        SetTestFunding(funding.value_or(nlohmann::json(nullptr)));
+        if (testFunding.enabled&&testFunding.startHeight<=DBReadNumber("BlockHeight"))
+            throw runtime_error("Test funding must start at a future block height");
     }
     users.clear();
     userBurned=0;
@@ -252,7 +267,12 @@ void InitDB(const string& path="test",bool sync=true) {
         string burned;
         if (!DBGet("UserBurned",burned)) throw runtime_error("Missing fee total");
         auto result=from_chars(burned.data(),burned.data()+burned.size(),userBurned);
-        if (result.ec!=errc()||result.ptr!=burned.data()+burned.size()||userBurned>genesisSupply||balanceTotal!=genesisSupply-userBurned) throw runtime_error("Account supply mismatch");
+        const auto supply=UserSupplyAtHeight(DBReadNumber("BlockHeight"));
+        if (result.ec!=errc()||result.ptr!=burned.data()+burned.size()||userBurned>supply||balanceTotal!=supply-userBurned) throw runtime_error("Account supply mismatch");
+    }
+    if (!version.empty()&&!hasFunding&&testFunding.enabled) {
+        rocksdb::WriteOptions write; write.sync=sync;
+        CheckDBStatus(db->Put(write,"TestFundingConfig",testFunding.canonical.dump()));
     }
     spdlog::info("RocksDB Started. Path:{}, Sync:{}",path,sync);
     InvalidateExecutionCache();
@@ -496,6 +516,8 @@ bool DBApplyBlockUsers(const vector<uint8_t>& data,UserMap& changed,EvmExecution
     EvmPayloads payloads;
     if (!ReadEvmPayloads(data,payloads)) return false;
     if (nativeBegin>num||(!payloads.empty()&&nativeBegin)) return false;
+    const auto height=ReadU64(data.data()+64);
+    if (nativeBegin&&TestFundingDue(height)) return false;
     if (nativeUndo) {
         if (payloads.empty()) nativeUndo->resize(size_t(num));
         else nativeUndo->clear();
@@ -505,7 +527,7 @@ bool DBApplyBlockUsers(const vector<uint8_t>& data,UserMap& changed,EvmExecution
         auto start=GetSteadyTime();
         const auto valid=DBApplyNativeTransactions(data,nativeBegin,size_t(num),changed,nativeUndo);
         userCheckNs+=GetSteadyTime()-start;
-        return valid;
+        return valid&&ApplyTestFunding(height,users,changed);
     }
     EvmExecution local;
     thread_local uint64_t knownVersion=UINT64_MAX;
@@ -540,7 +562,7 @@ bool DBApplyBlockUsers(const vector<uint8_t>& data,UserMap& changed,EvmExecution
         }
     }
     userCheckNs+=GetSteadyTime()-start;
-    return true;
+    return ApplyTestFunding(height,users,changed);
 }
 
 bool DBReadTxPosition(const array<uint8_t,32>& key,uint64_t& height,array<uint8_t,32>& block,uint32_t& index) {
@@ -1029,7 +1051,7 @@ CandidateCheckResult DBPrepareBlockUsers(const vector<uint8_t>& data,const vecto
                 }
             }
         }
-        if (executionPrefixReuse&&payloads.empty()) {
+        if (executionPrefixReuse&&payloads.empty()&&!TestFundingDue(height)) {
             const CachedExecution* source=nullptr;
             for (const auto& cached:executionCache) {
                 if (!DBCachedExecutionMatches(*cached,previous,height)||cached->data.size()<112||cached->evm.active) continue;
@@ -1103,9 +1125,10 @@ bool DBCommitBlockLocked(const array<uint8_t,32>& hash,const vector<uint8_t>& da
         auto valid=DBApplyBlockUsers(data,changed,&execution); commitExecuteNs+=GetSteadyTime()-start;
         if (!valid) { invalidUserBlocks++; return false; }
     }
-    if (baseFee&&num>(genesisSupply-userBurned)/baseFee) return false;
+    const auto supply=UserSupplyAtHeight(height);
+    if (userBurned>supply|| (baseFee&&num>(supply-userBurned)/baseFee)) return false;
     auto burned=userBurned+num*baseFee;
-    if (execution.gasUsed>genesisSupply-burned) return false;
+    if (execution.gasUsed>supply-burned) return false;
     burned+=execution.gasUsed;
     auto prepareStart=GetSteadyTime();
     // 写盘前准备哈希桶；提交后直接转移新增账户节点，减少状态发布时的分配。

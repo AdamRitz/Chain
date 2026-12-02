@@ -34,7 +34,7 @@ python3 ansible/scripts/cluster_matrix.py prepare \
 
 ## 30 分钟测试
 
-使用 `cluster_quick.py prepare/test --duration 1800 --rate 10000 --warmup 2`，并传入同一份 `plan-8.json`、`B-N0.json`、发布包和 Work 快照。所需签名交易为 18,020,000 笔，文件大小 3,171,520,000 字节。准备入口会核对交易、创世账户和快照的一致性；新账户数据需要对应的创世和历史 Work。
+使用 `cluster_quick.py prepare/test --duration 1800 --rate 10000 --warmup 2`，并传入同一份 `plan-8.json`、`B-N0.json`、发布包和 Work 快照。所需签名交易为 18,020,000 笔，文件大小 3,171,520,000 字节。使用新钱包的交易文件时，加上 `--test-funding`，从快照之后定期给新钱包发放余额，保留旧创世和历史 Work。开关默认关闭，关闭时仍要求交易钱包与原创世分配一致。参数及规则见 [测试链自动发放](TEST_FUNDING.md)。
 
 加上 `--timeline-compression gzip` 后，全部统计记录写入 `timeline.jsonl.gz`，每次采样的字段和采样频率保持原值。`latest-timeline.json` 保存最新一条完整记录，便于查看进度。默认仍生成 `timeline.jsonl`。绘图程序支持两种格式。
 
