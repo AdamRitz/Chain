@@ -1,0 +1,9 @@
+{
+  "run_id": "test10000-600s-20261203-041213",
+  "archive": "/opt/chain-deferred-election-20261201/sender-process-20261203/test10000-600s-20261203-041213-evidence.tar.gz",
+  "bytes": 2274818398,
+  "sha256": "ad5ed35cad36e7d86a26554d04764856a963ba2ee48a31d14c5b2219e5324f73",
+  "cleanup_ok": 100,
+  "databases_removed": 100,
+  "created_unix": 1796273551.1538517
+}
