@@ -1,7 +1,6 @@
 """Five reproducible cluster experiments. Run --help; see EXPERIMENTS.md."""
 import argparse
 import collections
-import concurrent.futures
 import csv
 import gzip
 import hashlib
@@ -12,7 +11,6 @@ from pathlib import Path
 import platform
 import random
 import re
-import socket
 import statistics
 import struct
 import threading
@@ -20,7 +18,8 @@ import time
 import psutil
 from Cluster import Cluster, LocalInventory, ReadInventory
 from Netem import NetemCommands
-from NetworkTest import ExeName, Frame, Run
+from NetworkTest import ExeName, Run
+from TransactionSender import TransactionSender
 
 MODES = {'latency': {'block-ms': 10, 'max-block-txs': 512},
          'throughput': {'block-ms': 50, 'max-block-txs': 6000}}
@@ -61,6 +60,7 @@ class Load:
         self.samples, self.sent, self.wire_transactions = [], 0, 0
         self.sample_cursor = 0
         self.ingress_transactions, self.retry_batches, self.retry_transactions = collections.Counter(), 0, 0
+        self.admission = {}
         self.lock, self.stop = threading.Lock(), threading.Event()
         self.error, self.late_ms = None, []
         self.started = 0
@@ -70,53 +70,17 @@ class Load:
         self.dataset_offset = dataset_offset
 
     def Run(self):
-        sockets = {}
-        socket_locks = [threading.Lock() for _ in self.cluster.nodes]
+        sender = TransactionSender(self.cluster, parallel=self.parallel_ingress)
         selector = getattr(self.cluster, 'select_ingress', None)
-        workers = concurrent.futures.ThreadPoolExecutor(getattr(self.cluster, 'ingress_workers', len(self.cluster.nodes))) if self.parallel_ingress else None
         account_targets = {}
-        def SendUnlocked(index, payload):
-            if index in self.cluster.offline:
-                if index in sockets: sockets.pop(index).close()
-                return 0
-            node = self.cluster.nodes[index]
-            try:
-                if index not in sockets:
-                    connection = socket.create_connection((node['host'], node['port']), timeout=5)
-                    connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                    connection.sendall(b'\x02'); sockets[index] = connection
-                sockets[index].sendall(Frame(10, payload))
-                with self.lock:
-                    self.ingress_transactions[self.cluster.nodes[index].get('id', str(index))] += len(payload)//176
-                return len(payload)//176
-            except OSError:
-                if index in sockets: sockets.pop(index).close()
-                if selector:
-                    self.cluster.failed_ingress(index)
-                    raise
-                if index not in self.cluster.offline: raise
-                return 0
-        def Send(index, payload):
-            with socket_locks[index]:
-                return SendUnlocked(index, payload)
-        def SendWithRetry(index, payload):
-            for attempt in range(3):
-                try:
-                    if selector:
-                        targets = selector()
-                        if index not in targets:
-                            index = targets[0]
-                    return Send(index, payload)
-                except OSError:
-                    if not selector or attempt == 2:
-                        raise
-                    with self.lock:
-                        self.retry_batches += 1
-                        self.retry_transactions += len(payload)//176
-                    targets = [target for target in selector() if target not in self.cluster.offline]
-                    if not targets:
-                        raise RuntimeError('No ordinary ingress available for transaction retry')
-                    index = targets[0]
+        def UpdateSenderStats():
+            stats = sender.Stats()
+            with self.lock:
+                self.wire_transactions = stats.get('submitted_transactions', 0)
+                self.retry_batches = stats.get('retry_batches', 0)
+                self.retry_transactions = stats.get('retry_transactions', 0)
+                self.ingress_transactions = stats.pop('ingress_transactions')
+                self.admission = stats
         try:
             with self.dataset.open('rb') as source, mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as data:
                 if len(data) < (self.dataset_offset+self.count)*176:
@@ -131,12 +95,7 @@ class Load:
                     scheduled = self.started+ArrivalTime(end-1, self.rate, self.pattern)
                     if self.stop.wait(max(0, scheduled-time.monotonic())):
                         break
-                    for index in list(sockets):
-                        if index in self.cluster.offline:
-                            sockets.pop(index).close()
-                    active = [i for i in (selector() if selector else range(len(self.cluster.nodes))) if i not in self.cluster.offline]
-                    if not active:
-                        raise RuntimeError('No live ingress nodes')
+                    active = sender.Targets()
                     package = data[(self.dataset_offset+begin)*176:(self.dataset_offset+end)*176]
                     if self.ingress == 'broadcast':
                         packages = {i: package for i in active}
@@ -151,11 +110,8 @@ class Load:
                                     account_targets[account] = owner
                             packages[owner].extend(package[offset:offset+176])
                     sent_at = time.monotonic()
-                    if workers:
-                        futures = [workers.submit(SendWithRetry, index, payload) for index, payload in packages.items()]
-                        self.wire_transactions += sum(future.result() for future in futures)
-                    else:
-                        self.wire_transactions += sum(SendWithRetry(index, payload) for index, payload in packages.items())
+                    sender.Submit(packages)
+                    UpdateSenderStats()
                     with self.lock:
                         self.sent = end
                         self.late_ms.append(max(0, sent_at-scheduled)*1000)
@@ -166,13 +122,14 @@ class Load:
                                                      'hash': data[position+80:position+112].hex(),
                                                      'scheduled': self.started+ArrivalTime(index, self.rate, self.pattern),
                                                      'sent_at': sent_at, 'included_at': None})
+                # Stopping the offered load still delivers every outstanding batch.
+                sender.Flush()
         except Exception as error:
             self.error = str(error)
         finally:
-            if workers: workers.shutdown(wait=True)
+            sender.Close()
+            UpdateSenderStats()
             self.finished = time.monotonic()
-            for connection in sockets.values():
-                connection.close()
 
 
 def CheckSamples(cluster, load, flush=False):
@@ -550,6 +507,7 @@ def LoadCase(cluster, case, plan, dataset, genesis, output):
                 if common:
                     common = {**common, 'transactions': common['transactions']-dataset_offset}
                 point = {'seconds': time.monotonic()-load.started, 'sent': load.sent,
+                         'transaction_admission': load.admission,
                          'common': common, 'nodes': stats}
                 metrics.Add(point); timeline.write(json.dumps(point)+'\n'); timeline.flush()
                 if compression == 'gzip':
@@ -579,9 +537,11 @@ def LoadCase(cluster, case, plan, dataset, genesis, output):
                 if elapsed >= warmup+duration and not thread.is_alive() and common and common['transactions'] == load.sent:
                     break
                 time.sleep(plan['poll_seconds'])
-        load.stop.set(); thread.join(timeout=10)
+        load.stop.set(); thread.join(timeout=35)
         if thread.is_alive():
             raise TimeoutError('Load generator did not stop')
+        if load.error:
+            raise RuntimeError('Load generator: '+load.error)
         if fault and applied and not recovered:
             RecoverFault(cluster, fault); recovered = True
         common = cluster.Common()
@@ -614,6 +574,7 @@ def LoadCase(cluster, case, plan, dataset, genesis, output):
                    'sent_unique': load.sent, 'sent_wire_copies': load.wire_transactions,
                    'transaction_ingress_counts': dict(load.ingress_transactions),
                    'retry_batches': load.retry_batches, 'retry_transactions': load.retry_transactions,
+                   'transaction_admission': load.admission,
                    'p50_ms': Percentile(latency, .5), 'p95_ms': Percentile(latency, .95), 'p99_ms': Percentile(latency, .99),
                    'p99_after_send_ms': Percentile(sent_latency, .99), 'samples': len(samples),
                    'unresolved_samples': len(samples)-len(completed), 'deadline_ms': plan['deadline_ms'],
@@ -648,10 +609,11 @@ def LoadCase(cluster, case, plan, dataset, genesis, output):
                                       tx_slope is not None and tx_slope <= plan['max_backlog_growth'] and not summary['unresolved_samples'])
         return summary
     finally:
-        load.stop.set(); thread.join(timeout=10)
+        load.stop.set(); thread.join(timeout=35)
         if thread.is_alive():
             raise RuntimeError('Load generator still running; check its sockets')
         Save(output/'latency-samples.json', load.samples)
+        Save(output/'transaction-admission.json', {'error': load.error, **load.admission})
         Save(output/'events.json', events)
 
 

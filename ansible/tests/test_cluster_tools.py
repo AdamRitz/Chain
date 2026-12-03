@@ -383,6 +383,7 @@ class BenchmarkTests(unittest.TestCase):
                 self.started = 0
                 self.sent, self.wire_transactions = 4, 4
                 self.ingress_transactions, self.retry_batches, self.retry_transactions = {}, 0, 0
+                self.admission = {}
                 self.samples, self.late_ms = [], []
                 self.parallel_ingress, self.error = False, None
                 self.stop = threading.Event()
@@ -448,6 +449,24 @@ class BenchmarkTests(unittest.TestCase):
             self.assertTrue(FakeLoad.current.stop.is_set())
             self.assertEqual(json.loads((output/'latency-samples.json').read_text()), [retained])
             self.assertEqual(json.loads((output/'events.json').read_text()), [])
+
+            output = root/'admission-failed-after-stop'
+            output.mkdir()
+            def FailFinalReply(load):
+                load.started = time.monotonic()
+                load.stop.wait()
+                load.admission = {'pending_transactions': 1}
+                load.error = 'Transaction admission deadline exceeded'
+            with mock.patch.object(experiments, 'Load', FakeLoad), \
+                 mock.patch.object(FakeLoad, 'Run', FailFinalReply), \
+                 mock.patch.object(experiments, 'CheckSamples'), \
+                 mock.patch.object(experiments, 'VerifyNativeState') as state_check:
+                with self.assertRaisesRegex(RuntimeError, 'admission deadline exceeded'):
+                    experiments.LoadCase(FakeCluster(), {'rate': 100, 'suite': 'throughput'},
+                                         base, root/'unused', {}, output)
+                state_check.assert_not_called()
+            self.assertEqual(json.loads((output/'transaction-admission.json').read_text()),
+                             {'error': 'Transaction admission deadline exceeded', 'pending_transactions': 1})
 
     def test_benchmark_cleans_nodes_after_early_stop_and_load_failure(self):
         import cluster_benchmark as benchmark
@@ -642,7 +661,7 @@ class EntryPointTests(unittest.TestCase):
                          'build_validation.py'):
                 shutil.copyfile(scripts / name, destination / name)
             (root / 'Test').mkdir()
-            for name in ('Cluster.py', 'ClusterWorker.py', 'Netem.py', 'NetworkTest.py', 'Experiments.py', 'TransactionIngress.py'):
+            for name in ('Cluster.py', 'ClusterWorker.py', 'Netem.py', 'NetworkTest.py', 'Experiments.py', 'TransactionIngress.py', 'TransactionSender.py'):
                 shutil.copyfile(test_source / name, root / 'Test' / name)
             before = {path.relative_to(root).as_posix(): build.Hash(path)
                       for path in root.rglob('*') if path.is_file()}

@@ -107,6 +107,7 @@ bash scripts/Build-Linux.sh --install
 | `timeline.jsonl` | 每次采样的共同前缀、队列、资源、链头 |
 | `clock.json` | 时钟差及探测往返时间 |
 | `latency-samples.json`、`events.json` | 交易抽样时间及故障时刻 |
+| `transaction-admission.json` | 发送器的交易接收回执、重试、未确认数量和错误 |
 | `node*.json` | 远端进程记录、退出统计和日志末尾 |
 | `node*-database-cleanup.json` | 每个节点的数据库删除结果 |
 | `cleanup-errors.json` | 需要继续处理的退出或网络清理失败 |
@@ -129,6 +130,10 @@ bash scripts/Build-Linux.sh --install
 中央处理器（Central Processing Unit，CPU）的平均忙碌核心数计算为进程 CPU 秒数增量除以墙钟测量秒数。例如 6.4 表示平均占用约 6.4 个逻辑处理器。资源结果同时包含驻留内存、应用层收发字节、进程写入量和数据库写入耗时。Linux 写入量来自 `/proc/self/io`；Windows 进程输入输出计数也包括其他设备操作，解释磁盘瓶颈时结合主机磁盘观测。应用层网络字节不包含协议头和重传。
 
 先观察 `achieved_send_tps` 和 `send_lateness_p99_ms` 判断负载是否到达节点，再结合忙碌核心数、排队、网络流量和数据库耗时定位瓶颈。控制机默认使用单发送线程，`broadcast` 的总发包量随节点数增长；可选 `parallel_ingress=true` 并行发送同一批交易。`shard` 与 `broadcast` 的输入方式分别报告。控制机 CPU 使用另存为 `controller_cpu_core_equivalents`。
+
+发送器使用请求 44 / 回复 45，每条连接连续发送最多四批。节点回复已接收或已存在后才释放交易原文，断线补发全部未确认交易，繁忙回复只重试对应交易。离开发送名单时关闭连接；闲置 20 秒的连接在再次发送前重建。每批最多等待 30 秒，最多三次连接失败，无法交付则结束测试并保存错误。
+
+结果和时间线中的 `transaction_admission` 包含 `submitted_transactions`、`acknowledged_transactions`、`pending_transactions`、`accepted`、`known`、`busy_responses`、`attempted_transactions`、`retry_batches`、`retry_transactions`、`transport_failures` 等计数。`submitted_transactions` 包含广播副本，重试仅增加 `attempted_transactions` 和重试计数。`transaction_ingress_counts` 按返回有效回执的节点统计。接收回执不作为确认时间；确认时间仍取区块入链记录。发送停止后继续处理剩余回执，失败写入 `transaction-admission.json`。
 
 ## 时间同步与轮次
 

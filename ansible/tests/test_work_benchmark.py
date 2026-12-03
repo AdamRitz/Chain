@@ -171,10 +171,12 @@ class WorkBenchmarkTests(unittest.TestCase):
             records = [bytes([n])*176 for n in range(1, 5)]
             path.write_bytes(b''.join(records))
             connection = mock.MagicMock()
+            connection.recv.side_effect = [struct.pack('<BI', 45, 2), bytes(2)]
             view = SimpleNamespace(nodes=[{'host': 'unused', 'port': 1}], offline=set())
             load = Load(view, path, 100000, .00002, 'steady', 'shard', 100000,
                         batch=2, dataset_offset=2)
-            with mock.patch('Experiments.socket.create_connection', return_value=connection):
+            with mock.patch('TransactionSender.socket.create_connection', return_value=connection), \
+                 mock.patch('TransactionSender.select.select', return_value=([connection], [], [])):
                 load.Run()
             self.assertIsNone(load.error)
             self.assertEqual(load.sent, 2)

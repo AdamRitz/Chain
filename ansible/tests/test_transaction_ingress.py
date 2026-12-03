@@ -125,14 +125,20 @@ class IngressTests(unittest.TestCase):
         router.Update(Rows())
         failures, accepted = [], []
         class Connection:
-            def __init__(self, endpoint): self.endpoint = endpoint
+            def __init__(self, endpoint): self.endpoint, self.replies = endpoint, bytearray()
             def setsockopt(self, *args): pass
+            def settimeout(self, *args): pass
             def close(self): pass
+            def recv(self, size):
+                data = bytes(self.replies[:size]); del self.replies[:size]
+                return data
             def sendall(self, data):
                 if len(data) == 1: return
                 if self.endpoint[1] == 10005:
                     failures.append(data[5:]);raise ConnectionResetError('fixture')
                 accepted.append(data[5:])
+                count = len(data[5:])//176
+                self.replies.extend(struct.pack('<BI', 45, count)+bytes(count))
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary)/'tx.bin'
             # Account 0 chooses target 5, then retries at ordinary target 6.
@@ -141,7 +147,8 @@ class IngressTests(unittest.TestCase):
             view = SimpleNamespace(nodes=Nodes(), offline=set(), select_ingress=router.Targets,
                                    failed_ingress=router.Failed, ingress_workers=2)
             load = Load(view, path, 100000, .00002, 'steady', 'shard', 100000, batch=2, parallel_ingress=True)
-            with mock.patch('Experiments.socket.create_connection', side_effect=lambda endpoint, **kwargs: Connection(endpoint)):
+            with mock.patch('TransactionSender.socket.create_connection', side_effect=lambda endpoint, **kwargs: Connection(endpoint)), \
+                 mock.patch('TransactionSender.select.select', side_effect=lambda readers, *args: ([c for c in readers if c.replies], [], [])):
                 load.Run()
             self.assertIsNone(load.error)
             self.assertEqual((load.sent, load.wire_transactions, load.retry_batches), (2, 2, 1))
