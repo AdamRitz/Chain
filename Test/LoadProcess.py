@@ -149,7 +149,8 @@ class ProcessLoad(Load):
         context = multiprocessing.get_context('spawn')
         parent, child = context.Pipe()
         options = {name: getattr(self, name) for name in ('rate', 'pattern', 'ingress', 'batch',
-                   'parallel_ingress', 'dataset_offset', 'read_buffer_mib', 'read_prefill_mib', 'read_hook')}
+                   'parallel_ingress', 'dataset_offset', 'read_buffer_mib', 'read_prefill_mib', 'read_hook',
+                   'send_window_ms')}
         options.update(nodes=self.cluster.nodes, dataset=str(Path(self.dataset).resolve()),
                        total_seconds=self.count/self.rate, sample_hz=self.rate/self.every,
                        count=self.count, sample_every=self.every)

@@ -47,6 +47,7 @@ class FixedSlotsTest(unittest.TestCase):
             self.assertEqual(batched[batched.index('--batch')+1], '1024')
             self.assertEqual(batched[batched.index('--duration')+1], '1800')
             self.assertEqual(command[command.index('--batch')+1], '1000')
+            self.assertEqual(float(command[command.index('--send-window-ms')+1]), 50)
             with patch('fixed_slots_test.cluster_matrix.QuickArguments', return_value=list(original)):
                 hour = Arguments(config, 'test', root/'hour', duration=3600)
             self.assertEqual(hour[hour.index('--duration')+1], '3600')
@@ -59,6 +60,13 @@ class FixedSlotsTest(unittest.TestCase):
             with patch('fixed_slots_test.cluster_matrix.QuickArguments', return_value=list(original)):
                 timed = Arguments({**config, 'batch_ms': 100}, 'test', root/'timed', rate=12000)
             self.assertEqual(timed[timed.index('--batch')+1], '1200')
+            self.assertEqual(float(timed[timed.index('--send-window-ms')+1]), 50)
+            with patch('fixed_slots_test.cluster_matrix.QuickArguments', return_value=list(original)):
+                uniform = Arguments({**config, 'send_window_ms': 0}, 'test', root/'uniform')
+            self.assertEqual(float(uniform[uniform.index('--send-window-ms')+1]), 0)
+            for invalid in (-1, 101, True, '50', float('nan'), float('inf')):
+                with self.assertRaisesRegex(ValueError, 'send_window_ms'):
+                    Arguments({**config, 'send_window_ms': invalid}, 'prepare', root/'bad-window')
             for invalid in (True, 0, 10001, 1.5):
                 with self.assertRaisesRegex(ValueError, 'Batch'):
                     Arguments({**config, 'batch': invalid}, 'test', root/'invalid')

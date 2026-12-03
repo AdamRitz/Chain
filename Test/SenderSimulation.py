@@ -200,6 +200,7 @@ def Run(args):
     cluster.failed_ingress = lambda index: None
     load_type = ProcessLoad if args.isolated else Load
     load = load_type(cluster, dataset, args.rate, args.duration, 'steady', 'shard', 20, batch=args.batch,
+        send_window_ms=args.send_window_ms,
         read_buffer_mib=args.read_buffer_mib, read_prefill_mib=args.read_prefill_mib,
         read_hook=ReadDelay(args.read_prefill_mib*1024*1024, args.read_stall_seconds) if args.read_stall_seconds else None)
     thread = threading.Thread(target=load.Run, daemon=True)
@@ -255,6 +256,7 @@ def Run(args):
                   'scope': 'sender simulation; no consensus or signature verification',
                   'target_tps': args.rate, 'actual_send_tps': actual, 'seconds': elapsed,
                   'configured_seconds': args.duration, 'batch': args.batch, 'nodes': args.nodes,
+                  'batch_interval_ms': args.batch*1000/args.rate, 'send_window_ms': args.send_window_ms,
                   'monitor': args.monitor, 'faults': args.faults, 'isolated': args.isolated, 'error': load.error,
                   'sender_process': getattr(load, 'sender_process', None),
                   'transaction_file': load.FileStats(), 'read_stall_seconds': args.read_stall_seconds,
@@ -286,6 +288,8 @@ def Main():
     parser.add_argument('--duration', type=float, default=30)
     parser.add_argument('--rate', type=int, default=10000)
     parser.add_argument('--batch', type=int, default=128)
+    parser.add_argument('--send-window-ms', type=float, default=0,
+                        help='Spread each batch within this many milliseconds; 0 keeps uniform pacing')
     parser.add_argument('--nodes', type=int, default=100)
     parser.add_argument('--stats-fixture')
     parser.add_argument('--monitor', type=int, choices=(0, 1), default=1)

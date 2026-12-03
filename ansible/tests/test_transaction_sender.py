@@ -1,5 +1,6 @@
 """Admission replay, nonce continuity, pipelining and committee rotation over TCP."""
 from pathlib import Path
+from contextlib import ExitStack
 import socket
 import struct
 import sys
@@ -13,7 +14,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'Test'))
 from Experiments import Load
 from NetworkTest import Frame, ReadAll
-from TransactionSender import PendingBatch, TransactionConnection, TransactionSender, SendRate
+from TransactionSender import PendingBatch, TransactionConnection, TransactionSender, SendRate, ValidateSendWindow
 
 
 def Transaction(nonce):
@@ -102,6 +103,64 @@ class AdmissionPeer:
 
 
 class SenderTests(unittest.TestCase):
+    def test_four_async_connections_send_batches_in_fifty_ms_every_hundred_ms(self):
+        with ExitStack() as stack:
+            peers = [stack.enter_context(AdmissionPeer()) for _ in range(4)]
+            view = SimpleNamespace(nodes=[peer.Cluster().nodes[0] for peer in peers], offline=set())
+            sender = TransactionSender(view, rate=20000, burst=1000)
+            starts, completions = [], [[], [], []]
+            try:
+                base = time.perf_counter()+.1
+                for batch in range(3):
+                    start = base+batch*.1
+                    starts.append(start)
+                    packages = {index: b''.join(Transaction(batch*1000+index*250+n+1) for n in range(250))
+                                for index in range(4)}
+                    sender.Submit(packages, not_before=start, send_window=.05, released=True,
+                        on_sent=lambda index, sent_at, batch=batch: completions[batch].append((index, sent_at)))
+                sender.Flush()
+                for start, completed in zip(starts, completions):
+                    self.assertEqual(len(completed), 4)
+                    for index, sent_at in completed:
+                        self.assertGreaterEqual(sent_at, start+index*.0125)
+                        self.assertLess(sent_at, start+.05)
+                self.assertEqual(sender.Stats()['sent_transactions'], 3000)
+                self.assertEqual(sum(len(payload)//176 for peer in peers for payload in peer.requests), 3000)
+            finally:
+                sender.Close()
+
+    def test_load_records_completed_windows_and_keeps_absolute_batch_starts(self):
+        with AdmissionPeer() as peer, tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary)/'tx.bin'
+            path.write_bytes(b''.join(Transaction(nonce) for nonce in range(1, 3001)))
+            load = Load(peer.Cluster(), path, 10000, .3, 'steady', 'shard', 100,
+                        batch=1000, send_window_ms=50)
+            submit = TransactionSender.Submit
+            scheduled = []
+            def Observe(sender, packages, **options):
+                scheduled.append((options['not_before'], options['send_window'], options['interval'], sender.pacer.rate))
+                return submit(sender, packages, **options)
+            with mock.patch.object(TransactionSender, 'Submit', Observe):
+                load.Run()
+            self.assertIsNone(load.error)
+            self.assertEqual(load.sent, 3000)
+            self.assertEqual(load.admission['send_windows'], 3)
+            self.assertEqual(load.admission['send_window_late_batches'], 0)
+            self.assertEqual(load.admission['pending_transactions'], 0)
+            self.assertEqual(len(scheduled), 3)
+            for number, (start, window, interval, rate) in enumerate(scheduled):
+                self.assertAlmostEqual(start-load.started, (number+1)*.1-.0001)
+                self.assertAlmostEqual(window, .05)
+                self.assertAlmostEqual(interval, .1 if number else .0999)
+                self.assertEqual(rate, 20000)
+
+    def test_send_window_validation(self):
+        for value in (0, 50, 100):
+            ValidateSendWindow(value, 10000, 1000)
+        for value in (-1, 100.1, True, '50', float('nan'), float('inf')):
+            with self.assertRaises(ValueError):
+                ValidateSendWindow(value, 10000, 1000)
+
     def test_partial_busy_retry_uses_proportional_interval(self):
         class Socket:
             def recv(self, size): return Frame(45, bytes([0]*249+[2]))

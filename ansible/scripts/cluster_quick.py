@@ -19,6 +19,13 @@ from cluster_plan import Identifier, Inventory, MakePlan
 from stage_release import Digest, ManifestDigest
 
 
+def ValidateSendWindow(milliseconds, rate, batch):
+    if (isinstance(milliseconds, bool) or not isinstance(milliseconds, (int, float)) or
+            not math.isfinite(milliseconds) or milliseconds < 0 or
+            rate <= 0 or batch < 1 or milliseconds > batch*1000/rate):
+        raise ValueError('send_window_ms must be between zero and the batch interval')
+
+
 def Save(path, value):
     path.write_text(json.dumps(value, indent=2) + '\n', encoding='utf-8')
 
@@ -241,6 +248,8 @@ def Parser():
     parser.add_argument('--epoch-blocks', type=int, help='New test chain: must equal 5 * consecutive-blocks (default 160)')
     parser.add_argument('--wallets', type=int, default=1024)
     parser.add_argument('--batch', type=int, default=128)
+    parser.add_argument('--send-window-ms', type=float, default=0,
+                        help='Active send window per batch; 0 uses uniform pacing')
     parser.add_argument('--read-buffer-mib', type=int, default=64)
     parser.add_argument('--read-prefill-mib', type=int, default=32)
     parser.add_argument('--database-bytes-per-tx', type=int, default=1024,
@@ -281,6 +290,8 @@ def Execute(args, invoke=subprocess.run):
         raise ValueError('consensus-timeout must be in 1..2400 seconds')
     if not 1 <= args.read_prefill_mib <= args.read_buffer_mib <= 4096:
         raise ValueError('Use 1 <= read-prefill-mib <= read-buffer-mib <= 4096')
+    for rate in args.rates or [args.rate]:
+        ValidateSendWindow(args.send_window_ms, rate, args.batch)
     if not 176 <= args.database_bytes_per_tx <= 4096:
         raise ValueError('database-bytes-per-tx must be in 176..4096')
     for value, lower, upper in ((args.early_stop_ratio, .01, .99),
@@ -394,6 +405,7 @@ def Execute(args, invoke=subprocess.run):
                          chain_cluster_bootstrap_producers=args.bootstrap_producers,
                          chain_cluster_query_workers=args.query_workers, chain_cluster_forks=args.forks,
                          chain_cluster_batch=args.batch, chain_cluster_node_settings=settings,
+                         chain_cluster_send_window_ms=args.send_window_ms,
                          chain_cluster_read_buffer_mib=args.read_buffer_mib,
                          chain_cluster_read_prefill_mib=args.read_prefill_mib,
                          chain_cluster_database_bytes_per_tx=args.database_bytes_per_tx,
@@ -411,6 +423,7 @@ def Execute(args, invoke=subprocess.run):
             'nodes': len(plan['nodes']), 'rates': rates, 'measurement_seconds_per_rate': args.duration,
             'timeline_compression': args.timeline_compression,
             'read_buffer_mib': args.read_buffer_mib, 'read_prefill_mib': args.read_prefill_mib,
+            'send_window_ms': args.send_window_ms,
             'ingress_exclude_committee': args.ingress_exclude_committee,
             'committee_tx_relay': settings.get('committee-tx-relay', 1),
             'warmup_seconds_per_rate': args.warmup, 'drain_seconds_per_rate': args.drain_seconds,

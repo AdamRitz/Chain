@@ -18,7 +18,7 @@ import psutil
 from Cluster import Cluster, LocalInventory, ReadInventory
 from Netem import NetemCommands
 from NetworkTest import ExeName, Run
-from TransactionSender import TransactionSender
+from TransactionSender import TransactionSender, ValidateSendWindow
 from TransactionFile import TransactionFile, ValidateReadOptions
 
 MODES = {'latency': {'block-ms': 10, 'max-block-txs': 512},
@@ -53,10 +53,14 @@ def ArrivalTime(index, rate, pattern):
 
 class Load:
     def __init__(self, cluster, dataset, rate, total_seconds, pattern, ingress, sample_hz, batch=128, parallel_ingress=False, dataset_offset=0,
-                 read_buffer_mib=64, read_prefill_mib=32, read_hook=None):
+                 read_buffer_mib=64, read_prefill_mib=32, read_hook=None, send_window_ms=0):
         self.cluster, self.dataset = cluster, Path(dataset)
         self.rate, self.count = rate, int(rate*total_seconds)
         self.pattern, self.ingress, self.batch = pattern, ingress, batch
+        ValidateSendWindow(send_window_ms, rate, batch)
+        if send_window_ms and pattern != 'steady':
+            raise ValueError('send_window_ms requires a steady batch schedule')
+        self.send_window_ms = send_window_ms
         self.every = max(1, int(rate/sample_hz))
         self.samples, self.sent, self.wire_transactions = [], 0, 0
         self.sample_cursor = 0
@@ -108,8 +112,11 @@ class Load:
                 raise MemoryError('Insufficient available memory for transaction prefill plus 512 MiB')
             if reader.Start():
                 copies = len(self.cluster.nodes) if self.ingress == 'broadcast' else 1
+                # A 1000-transaction batch in 50 ms uses 20000 TPS while active;
+                # its original 100 ms starts still determine the average load.
+                active_rate = (self.batch*1000/self.send_window_ms if self.send_window_ms else self.rate)*copies
                 sender = TransactionSender(self.cluster, parallel=self.parallel_ingress, on_progress=UpdateSenderStats,
-                    rate=self.rate*copies if self.pattern == 'steady' else None, burst=self.batch)
+                    rate=active_rate if self.pattern == 'steady' else None, burst=self.batch)
                 # File prefill can cross a committee change. Resolve fresh ingress
                 # before starting the measurement clock.
                 sender.Targets()
@@ -124,7 +131,9 @@ class Load:
                     # The last transaction in the batch determines send time; each sample keeps its own arrival time.
                     planned = ArrivalTime(end-1, self.rate, self.pattern)
                     interval = planned-previous_planned
+                    previous_planned = planned
                     scheduled = self.started+planned
+                    send_window = self.send_window_ms/1000*(end-begin)/self.batch
                     if self.pattern == 'steady':
                         # Pace once at the sockets. Keep at most two seconds of
                         # unacknowledged work, separate from the file buffer.
@@ -136,7 +145,6 @@ class Load:
                         if self.Wait(max(0, release-time.perf_counter())):
                             break
                         now = time.perf_counter()
-                        previous_planned = planned
                         previous_release = now if now-release >= interval else release
                     package = reader.Read((end-begin)*176)
                     if package is None or (begin and time.perf_counter() >= deadline):
@@ -163,9 +171,15 @@ class Load:
                             groups.setdefault(owner, []).append(sample)
                     counts = {index: len(payload)//176 for index, payload in packages.items()}
                     broadcast_done = [False]
+                    remaining, last_sent = set(counts), [0.0]
                     def OnSent(index, sent_at, groups=groups, samples=batch_samples, counts=counts,
-                               done=broadcast_done, count=end-begin, scheduled=scheduled):
+                               done=broadcast_done, count=end-begin, scheduled=scheduled,
+                               remaining=remaining, last_sent=last_sent, window=send_window):
                         with self.lock:
+                            remaining.discard(index)
+                            last_sent[0] = max(last_sent[0], sent_at)
+                            if window and not remaining:
+                                sender.RecordWindow(scheduled, last_sent[0], window)
                             if self.ingress == 'broadcast':
                                 if done[0]:
                                     return
@@ -181,7 +195,7 @@ class Load:
                     with self.lock:
                         self.samples.extend(batch_samples)
                     sender.Submit(packages, targets=active, interval=interval, on_sent=OnSent, released=True,
-                                  not_before=scheduled if self.pattern == 'steady' else 0)
+                                  not_before=scheduled if self.pattern == 'steady' else 0, send_window=send_window)
                 # Stopping the offered load still delivers every outstanding batch.
                 self.feed_finished = time.perf_counter()
                 sender.Flush()
@@ -560,7 +574,8 @@ def LoadCase(cluster, case, plan, dataset, genesis, output):
     load = ProcessLoad(cluster, dataset, case['rate'], warmup+duration, case.get('pattern', 'steady'),
                 'shard' if case.get('fault', {}).get('kind') == 'partition' else plan['ingress'],
                 plan['sample_hz'], plan.get('latency_batch', plan['batch']) if case['suite'] in ['latency', 'fault'] else plan['batch'], plan.get('parallel_ingress', False),
-                read_buffer_mib=plan.get('read_buffer_mib', 64), read_prefill_mib=plan.get('read_prefill_mib', 32))
+                read_buffer_mib=plan.get('read_buffer_mib', 64), read_prefill_mib=plan.get('read_prefill_mib', 32),
+                send_window_ms=plan.get('send_window_ms', 0))
     load.dataset_offset = dataset_offset
     thread = threading.Thread(target=load.Run, daemon=True)
     metrics, events = LoadMetrics(warmup, duration, cluster.nodes), []
@@ -600,6 +615,8 @@ def LoadCase(cluster, case, plan, dataset, genesis, output):
                 point = {'seconds': time.perf_counter()-load.started, 'sent': load.sent,
                          'transaction_admission': load.admission,
                          'transaction_file': load.file_read,
+                         'send_window_ms': plan.get('send_window_ms', 0),
+                         'batch_interval_ms': plan['batch']*1000/case['rate'],
                          'common': common, 'nodes': stats}
                 encoded = json.dumps(point)+'\n'
                 metrics.Add(point); timeline.write(encoded); timeline.flush()
@@ -669,6 +686,8 @@ def LoadCase(cluster, case, plan, dataset, genesis, output):
                    'retry_batches': load.retry_batches, 'retry_transactions': load.retry_transactions,
                    'transaction_admission': load.admission,
                    'transaction_file': load.file_read,
+                   'send_window_ms': plan.get('send_window_ms', 0),
+                   'batch_interval_ms': plan['batch']*1000/case['rate'],
                    'drain_elapsed_seconds': drain_elapsed,
                    'load_finished_seconds': load.feed_finished-load.started if load.feed_finished else None,
                    'p50_ms': Percentile(latency, .5), 'p95_ms': Percentile(latency, .95), 'p99_ms': Percentile(latency, .99),

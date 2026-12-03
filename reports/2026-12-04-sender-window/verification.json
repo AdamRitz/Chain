@@ -1,0 +1,28 @@
+{
+  "simulation": {
+    "receivers": 100,
+    "file": "simulation-result.json",
+    "duration_seconds": 70,
+    "exit_code": 0
+  },
+  "windows": {
+    "exit_code": 0,
+    "modules": [
+      "test_transaction_sender",
+      "test_load_process",
+      "test_fixed_slots",
+      "test_cluster_tools"
+    ],
+    "seconds": 35.991,
+    "tests": 91
+  },
+  "linux": {
+    "log": "D:\\Codex\\ni-h\\work\\sender-window-20261204\\linux-unit-tests.log",
+    "exit_code": 0,
+    "tests": 9
+  },
+  "result_fields_regression": {
+    "exit_code": 0,
+    "test": "test_cluster_tools.BenchmarkTests.test_load_case_stops_sender_keeps_partial_metrics_and_default_has_no_callback"
+  }
+}

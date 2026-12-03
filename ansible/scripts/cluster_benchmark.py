@@ -245,6 +245,8 @@ def Validate(context):
     if (not isinstance(rates, list) or not 1 <= len(rates) <= 20 or len(set(rates)) != len(rates) or
             any(type(rate) is not int or not 1 <= rate <= 10000000 for rate in rates)):
         raise ValueError('Use 1..20 distinct rates in 1..10000000')
+    for rate in rates:
+        Experiments.ValidateSendWindow(context.get('send_window_ms', 0), rate, context['batch'])
     if type(context.get('bootstrap_producers', 1)) is not int or not 0 <= context.get('bootstrap_producers', 1) <= 64:
         raise ValueError('Invalid bootstrap_producers')
     if type(context.get('early_stop_enabled', True)) is not bool:
@@ -797,6 +799,7 @@ def Run(context):
         parameters = {key: context[key] for key in ('warmup', 'duration', 'drain_seconds', 'poll_seconds', 'sample_hz', 'batch', 'wallets')}
         parameters.update(ingress='shard', deadline_ms=1000, max_backlog_growth=context.get('max_backlog_growth', 10),
                           read_buffer_mib=context.get('read_buffer_mib', 64), read_prefill_mib=context.get('read_prefill_mib', 32),
+                          send_window_ms=context.get('send_window_ms', 0),
                           parallel_ingress=True, timeline_compression=context.get('timeline_compression', 'none'))
         offset, cases = 0, []
         rates = context.get('rates') or [context['rate']]

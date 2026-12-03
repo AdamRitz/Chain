@@ -21,6 +21,8 @@ def Arguments(config, action, output, *, duration=600, rate=10000, staged=False)
     batch = config.get('batch', max(1, round(rate*batch_ms/1000)))
     if batch > 10000:
         raise ValueError('Batch interval exceeds 10000 transactions at this rate')
+    send_window_ms = config.get('send_window_ms', batch*500/rate)
+    cluster_quick.ValidateSendWindow(send_window_ms, rate, batch)
     snapshot = json.loads(Path(config['work_snapshot']).read_text(encoding='utf-8'))
     package = json.loads(Path(config['package_manifest']).read_text(encoding='utf-8'))
     matrix = json.loads(Path(config['matrix']).read_text(encoding='utf-8'))
@@ -57,6 +59,7 @@ def Arguments(config, action, output, *, duration=600, rate=10000, staged=False)
     command[command.index('--batch')+1] = str(batch)
     command[command.index('--consensus-timeout')+1] = '240'
     command += ['--timeline-compression', 'gzip', '--test-funding']
+    command += ['--send-window-ms', str(send_window_ms)]
     for option, default in [('read-buffer-mib', 4096), ('read-prefill-mib', 4096), ('drain-seconds', 120),
                             ('database-bytes-per-tx', 512)]:
         value = str(config.get(option.replace('-', '_'), default))
@@ -79,6 +82,8 @@ def Main():
     parser.add_argument('--duration', type=int, default=600)
     parser.add_argument('--rate', type=int, default=10000)
     parser.add_argument('--batch-ms', type=int, help='Send one batch per this many milliseconds; default 100')
+    parser.add_argument('--send-window-ms', type=float,
+                        help='Send each batch within this window; default half of the batch interval, 0 uses uniform pacing')
     parser.add_argument('--read-buffer-mib', type=int, help='Transaction read buffer; default 4096 MiB')
     parser.add_argument('--read-prefill-mib', type=int, help='Fill this much before measurement; default 4096 MiB')
     parser.add_argument('--staged', action='store_true')
@@ -87,7 +92,7 @@ def Main():
     if args.batch_ms is not None:
         config.pop('batch', None)
         config['batch_ms'] = args.batch_ms
-    for key in ('read_buffer_mib', 'read_prefill_mib'):
+    for key in ('read_buffer_mib', 'read_prefill_mib', 'send_window_ms'):
         if getattr(args, key) is not None:
             config[key] = getattr(args, key)
     command = Arguments(config, args.action,

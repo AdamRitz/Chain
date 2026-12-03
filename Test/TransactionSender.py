@@ -1,6 +1,7 @@
 """Independent asynchronous transaction streams with ordered admission replies."""
 from collections import Counter, deque
 from dataclasses import dataclass, replace
+import math
 import select
 import socket
 import struct
@@ -9,6 +10,13 @@ import threading
 import time
 
 from NetworkTest import Frame
+
+
+def ValidateSendWindow(milliseconds, rate, batch):
+    if (isinstance(milliseconds, bool) or not isinstance(milliseconds, (int, float)) or
+            not math.isfinite(milliseconds) or milliseconds < 0 or
+            rate <= 0 or batch < 1 or milliseconds > batch*1000/rate):
+        raise ValueError('send_window_ms must be between zero and the batch interval')
 
 
 class SendRate:
@@ -306,6 +314,17 @@ class TransactionSender:
         if self.on_progress:
             self.on_progress()
 
+    def RecordWindow(self, started, finished, seconds):
+        completion = (finished-started)*1000
+        lateness = max(0.0, completion-seconds*1000)
+        with self.condition:
+            self.counters['send_windows'] += 1
+            self.counters['send_window_late_batches'] += int(lateness > 0)
+            self.counters['send_window_max_completion_ms'] = max(
+                self.counters['send_window_max_completion_ms'], completion)
+            self.counters['send_window_max_lateness_ms'] = max(
+                self.counters['send_window_max_lateness_ms'], lateness)
+
     def RecordReply(self, index, statuses, elapsed):
         accepted, known, busy = statuses.count(0), statuses.count(1), statuses.count(2)
         with self.condition:
@@ -342,13 +361,19 @@ class TransactionSender:
         if self.closed:
             raise RuntimeError('Transaction sender is closed')
 
-    def Submit(self, packages, *, targets=None, interval=0, on_sent=None, released=False, not_before=0):
+    def Submit(self, packages, *, targets=None, interval=0, on_sent=None, released=False, not_before=0,
+               send_window=0):
         if interval < 0:
             raise ValueError('Negative transaction batch interval')
+        if not math.isfinite(send_window) or send_window < 0:
+            raise ValueError('Invalid transaction send window')
         active = tuple(targets) if targets is not None else self.Targets()
         if not active:
             raise RuntimeError('No live ordinary ingress nodes')
         batches, now = [], time.perf_counter()
+        size = sum(len(payload) for payload in packages.values())
+        offset = 0
+        start = not_before or now
         for index, payload in packages.items():
             if not payload or len(payload) % 176:
                 raise ValueError('Transaction payload must contain complete 176-byte records')
@@ -356,9 +381,12 @@ class TransactionSender:
                 raise ValueError('Transaction request exceeds the global rate burst limit')
             slot = active.index(index) if index in active else int.from_bytes(payload[:8], 'little') % len(active)
             callback = (lambda sent_at, index=index: on_sent(index, sent_at)) if on_sent else None
+            # Spread peer requests across the active part of this batch. The
+            # absolute start of the next batch does not depend on these writes.
+            release = start+send_window*offset/size if send_window else not_before
             batches.append((slot, PendingBatch(bytes(payload), now+self.delivery_seconds, interval, callback,
-                                              released=released, not_before=not_before)))
-        size = sum(len(batch.payload) for _, batch in batches)
+                                              released=released, not_before=release)))
+            offset += len(payload)
         with self.condition:
             self.Check()
             outstanding = self.counters['submitted_transactions']-self.counters['acknowledged_transactions']

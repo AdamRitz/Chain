@@ -16,6 +16,21 @@ from test_transaction_sender import AdmissionPeer, Transaction
 
 
 class LoadProcessTests(unittest.TestCase):
+    def test_child_receives_batch_window_and_returns_its_counters(self):
+        with AdmissionPeer() as peer, tempfile.TemporaryDirectory() as temporary:
+            load = self.MakeLoad(peer, Path(temporary), 40, 100)
+            load.send_window_ms = 20
+            thread = self.Start(load)
+            try:
+                thread.join(5)
+                self.assertFalse(thread.is_alive())
+                self.assertIsNone(load.error)
+                self.assertEqual(load.sent, 40)
+                self.assertEqual(load.admission['send_windows'], 10)
+                self.assertEqual(load.admission['acknowledged_transactions'], 40)
+            finally:
+                self.Finish(load, thread)
+
     def test_expired_committee_statistics_wait_before_measurement_and_resume(self):
         with AdmissionPeer() as peer, tempfile.TemporaryDirectory() as temporary:
             load = self.MakeLoad(peer, Path(temporary), 100, 100)

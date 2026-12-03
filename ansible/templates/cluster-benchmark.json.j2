@@ -32,6 +32,7 @@
   'metrics_period': chain_cluster_metrics_period | default(1.0) | float,
   'sample_hz': chain_cluster_sample_hz | default(20) | float,
   'batch': chain_cluster_batch | default(128) | int,
+  'send_window_ms': chain_cluster_send_window_ms | default(0) | float,
   'read_buffer_mib': chain_cluster_read_buffer_mib | default(64) | int,
   'read_prefill_mib': chain_cluster_read_prefill_mib | default(32) | int,
   'database_bytes_per_tx': chain_cluster_database_bytes_per_tx | default(1024) | int,
