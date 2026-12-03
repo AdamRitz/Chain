@@ -102,6 +102,41 @@ class AdmissionPeer:
 
 
 class SenderTests(unittest.TestCase):
+    def test_partial_busy_retry_uses_proportional_interval(self):
+        class Socket:
+            def recv(self, size): return Frame(45, bytes([0]*249+[2]))
+            def close(self): pass
+        sender = TransactionSender(SimpleNamespace(nodes=[{'id': 'node'}], offline=set()))
+        stream = TransactionConnection(sender, 0)
+        stream.index, stream.connection = 0, Socket()
+        payload = b''.join(Transaction(i) for i in range(250))
+        stream.pending.append(PendingBatch(payload, 200, .1, sent_at=99, released=True))
+        try:
+            with mock.patch('TransactionSender.time.perf_counter', return_value=100):
+                stream.ReadReplies()
+            self.assertEqual(stream.waiting[0].payload, Transaction(249))
+            self.assertAlmostEqual(stream.waiting[0].interval, .1/250)
+            self.assertAlmostEqual(stream.next_write, 100.002)
+            self.assertTrue(stream.recovering)
+        finally:
+            stream.CloseSocket()
+            stream.wake_read.close()
+            stream.wake_write.close()
+
+    def test_released_batch_does_not_wait_for_second_rate_limit(self):
+        with AdmissionPeer() as peer:
+            sender = TransactionSender(peer.Cluster())
+            try:
+                sender.Submit({0: Transaction(1)}, interval=1)
+                sender.Flush()
+                started = time.perf_counter()
+                sender.Submit({0: Transaction(2)}, interval=1, released=True)
+                sender.Flush()
+                self.assertLess(time.perf_counter()-started, .3)
+                self.assertEqual(sender.Stats()['sent_transactions'], 2)
+            finally:
+                sender.Close()
+
     def test_connection_timer_jitter_does_not_accumulate(self):
         clock, sent = [100.0], []
         class Socket:
@@ -114,7 +149,7 @@ class SenderTests(unittest.TestCase):
         stream.connection = Socket()
         stream.next_write = clock[0]
         try:
-            with mock.patch('TransactionSender.time.monotonic', side_effect=lambda: clock[0]):
+            with mock.patch('TransactionSender.time.perf_counter', side_effect=lambda: clock[0]):
                 for nonce in range(20):
                     clock[0] = max(clock[0], stream.next_write)+.002
                     stream.Enqueue(PendingBatch(Transaction(nonce), 200, .0128))
@@ -427,7 +462,7 @@ class SenderTests(unittest.TestCase):
             path = Path(temporary)/'tx.bin'
             path.write_bytes(b''.join(Transaction(nonce) for nonce in range(1, 5)))
             load = Load(peer.Cluster(), path, 100000, .00004, 'steady', 'shard', 100000, batch=2)
-            with mock.patch.object(load.stop, 'wait', side_effect=[False, True]):
+            with mock.patch.object(load, 'Wait', side_effect=[False, True]):
                 load.Run()
             self.assertIsNone(load.error)
             self.assertEqual((load.sent, load.wire_transactions), (2, 2))
@@ -474,8 +509,8 @@ class SenderTests(unittest.TestCase):
             path.write_bytes(b''.join(Transaction(n) for n in range(1, 7)))
             load = Load(SimpleNamespace(), path, 10, .6, 'steady', 'shard', 10, batch=1)
             with mock.patch('Experiments.TransactionSender', ImmediateSender), \
-                 mock.patch('Experiments.time.monotonic', side_effect=lambda: clock[0]), \
-                 mock.patch.object(load.stop, 'wait', side_effect=Wait):
+                 mock.patch('Experiments.time.perf_counter', side_effect=lambda: clock[0]), \
+                 mock.patch.object(load, 'Wait', side_effect=Wait):
                 load.Run()
             self.assertIsNone(load.error)
             self.assertEqual(load.sent, 6)
@@ -503,8 +538,8 @@ class SenderTests(unittest.TestCase):
             path.write_bytes(b''.join(Transaction(n) for n in range(1280)))
             load = Load(SimpleNamespace(), path, 10000, .128, 'steady', 'shard', 20, batch=128)
             with mock.patch('Experiments.TransactionSender', ImmediateSender), \
-                 mock.patch('Experiments.time.monotonic', side_effect=lambda: clock[0]), \
-                 mock.patch.object(load.stop, 'wait', side_effect=Wait):
+                 mock.patch('Experiments.time.perf_counter', side_effect=lambda: clock[0]), \
+                 mock.patch.object(load, 'Wait', side_effect=Wait):
                 load.Run()
             self.assertIsNone(load.error)
             self.assertEqual(load.sent, 1280)

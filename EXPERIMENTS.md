@@ -1,5 +1,20 @@
 # 五组多节点实验
 
+## 当前百节点测试：发送器准备
+
+`ansible/scripts/fixed_slots_test.py` 默认使用独立发送进程，100 ms 一批。10,000 TPS 对应每批 1000 笔；钱包继续固定分配到四个普通接收位置，委员会不接收测试发送器直接提交的交易。发送与回执异步处理，节点名单变化时补发未收到回执的交易。查询和 JSON/gzip 记录由主进程完成。
+
+在一台机器上检查发送器，无需启动云集群：
+
+```sh
+python3 -B Test/SenderSimulation.py --output /tmp/sender-check-new --duration 30 --rate 10000 --batch 1000 --faults
+python3 -B Test/SenderSimulation.py --output /tmp/sender-long-new --duration 300 --rate 10000 --batch 1000
+```
+
+输出目录必须是新目录。模拟启动 100 个 TCP 接收端，检查发送速率、断线补发、回执丢失、忙碌回复、接收节点替换和 nonce 连续性；`result.json` 保存实际发送速率、队列增长和独立发送进程的 CPU/内存。模拟交易不执行密码学验签或链共识。
+
+百节点入口可用 `--batch-ms 100` 指定间隔；配置文件也可设置 `batch_ms`，或保留原来的显式 `batch`。节点二进制、Work 历史和签名数据均可复用，发送器修改只需更新控制机脚本。下方保留早期五组实验的方法。
+
 统一入口是 `Test/Experiments.py`，实验参数在 `Experiments/plan.json`。节点从清单读取，当前正式性能计划固定十个节点，默认从每秒 20,000 笔起步，共五个档位，每轮测量 10 秒、各一次。正确性回归使用本机临时节点。十台服务器及更大规模的运行结果由部署后的实验生成。
 
 ## 实验内容

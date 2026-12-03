@@ -20,6 +20,7 @@ class PendingBatch:
     failures: int = 0
     notified: bool = False
     sent_at: float = 0
+    released: bool = False
 
 
 class TransactionConnection:
@@ -32,6 +33,7 @@ class TransactionConnection:
         self.incoming = bytearray()
         self.outgoing, self.writing = memoryview(b''), None
         self.last_write = self.next_write = 0
+        self.recovering = False
         self.wake_read, self.wake_write = socket.socketpair()
         self.wake_read.setblocking(False)
         self.wake_write.setblocking(False)
@@ -56,13 +58,14 @@ class TransactionConnection:
         self.outgoing, self.writing = memoryview(b''), None
 
     def CheckDeadline(self, batch):
-        remaining = batch.deadline - time.monotonic()
+        remaining = batch.deadline - time.perf_counter()
         if remaining <= 0:
             raise RuntimeError('Transaction admission deadline exceeded; hash=' + batch.payload[80:112].hex())
         return min(self.sender.timeout, remaining)
 
     def Reconnect(self, failed=False):
         self.CloseSocket()
+        self.recovering = True
         # Retain whole requests after partial writes/replies. Retries precede
         # unsent requests, including when the committee changes.
         with self.lock:
@@ -99,12 +102,14 @@ class TransactionConnection:
                     raise ValueError(f'Transaction rejected: status={status}, hash={digest}')
             del self.incoming[:5+size]
             self.pending.popleft()
-            self.sender.RecordReply(self.index, statuses, time.monotonic()-batch.sent_at)
+            self.sender.RecordReply(self.index, statuses, time.perf_counter()-batch.sent_at)
             busy = b''.join(batch.payload[i*176:(i+1)*176] for i, status in enumerate(statuses) if status == 2)
             if busy:
+                self.recovering = True
+                retry_interval = batch.interval*len(busy)/len(batch.payload)
                 with self.lock:
-                    self.waiting.appendleft(replace(batch, payload=busy))
-                self.next_write = max(self.next_write, time.monotonic()+max(.002, batch.interval))
+                    self.waiting.appendleft(replace(batch, payload=busy, interval=retry_interval))
+                self.next_write = max(self.next_write, time.perf_counter()+max(.002, retry_interval))
 
     def Write(self):
         if not self.outgoing:
@@ -116,7 +121,7 @@ class TransactionConnection:
             if batch.attempts:
                 self.sender.Record(retry_batches=1, retry_transactions=len(batch.payload)//176)
             batch.attempts += 1
-            batch.sent_at = time.monotonic()
+            batch.sent_at = time.perf_counter()
             self.pending.append(batch)
             self.writing, self.outgoing = batch, memoryview(Frame(44, batch.payload))
             self.sender.Record(attempted_transactions=len(batch.payload)//176)
@@ -128,14 +133,17 @@ class TransactionConnection:
             raise ConnectionError('Transaction socket stopped accepting data')
         self.outgoing = self.outgoing[count:]
         if not self.outgoing:
-            self.last_write = time.monotonic()
+            self.last_write = time.perf_counter()
             if self.writing:
                 batch, self.writing = self.writing, None
                 # Small scheduling delays must not lower the configured rate.
                 # A missed interval resets the schedule instead of accumulating
                 # requests to send immediately after a long pause.
-                reference = self.last_write if self.last_write-self.next_write >= batch.interval else self.next_write
-                self.next_write = reference+batch.interval
+                if self.last_write-batch.sent_at >= max(.1, batch.interval*4):
+                    self.recovering = True
+                if not batch.released or self.recovering:
+                    reference = self.last_write if self.last_write-self.next_write >= batch.interval else self.next_write
+                    self.next_write = reference+batch.interval
                 if not batch.notified:
                     batch.notified = True
                     if batch.on_sent:
@@ -155,12 +163,17 @@ class TransactionConnection:
                     self.index = index
                 with self.lock:
                     first = self.waiting[0] if self.waiting else None
+                if first is None and not self.outgoing and not self.pending:
+                    self.recovering = False
                 if first:
                     self.CheckDeadline(first)
+                    queued = time.perf_counter()-(first.deadline-self.sender.delivery_seconds)
+                    if len(self.pending) >= self.sender.window or queued >= max(.1, first.interval*4):
+                        self.recovering = True
                 if self.pending:
                     self.CheckDeadline(self.pending[0])
                 try:
-                    now = time.monotonic()
+                    now = time.perf_counter()
                     if self.pending and now-self.pending[0].sent_at >= self.sender.timeout:
                         raise TimeoutError('Transaction admission reply timed out')
                     if first and self.connection is not None and not self.pending and now-self.last_write >= self.sender.idle_seconds:
@@ -179,11 +192,14 @@ class TransactionConnection:
                         break
                     if targets[self.slot % len(targets)] != self.index:
                         continue
-                    now = time.monotonic()
+                    now = time.perf_counter()
+                    # Load already releases normal batches at their scheduled
+                    # time. Pace here only for direct callers or recovery.
+                    paced = first and (not first.released or self.recovering)
                     can_write = self.connection is not None and (self.outgoing or
-                        (first and len(self.pending) < self.sender.window and now >= self.next_write))
+                        (first and len(self.pending) < self.sender.window and (not paced or now >= self.next_write)))
                     timeout = .02
-                    if first and len(self.pending) < self.sender.window and self.next_write > now:
+                    if paced and len(self.pending) < self.sender.window and self.next_write > now:
                         timeout = min(timeout, self.next_write-now)
                     readers = [self.wake_read]+([self.connection] if self.connection is not None else [])
                     readable, writable, _ = select.select(readers, [self.connection] if can_write else [], [], timeout)
@@ -281,19 +297,19 @@ class TransactionSender:
         if self.closed:
             raise RuntimeError('Transaction sender is closed')
 
-    def Submit(self, packages, *, targets=None, interval=0, on_sent=None):
+    def Submit(self, packages, *, targets=None, interval=0, on_sent=None, released=False):
         if interval < 0:
             raise ValueError('Negative transaction batch interval')
         active = tuple(targets) if targets is not None else self.Targets()
         if not active:
             raise RuntimeError('No live ordinary ingress nodes')
-        batches, now = [], time.monotonic()
+        batches, now = [], time.perf_counter()
         for index, payload in packages.items():
             if not payload or len(payload) % 176:
                 raise ValueError('Transaction payload must contain complete 176-byte records')
             slot = active.index(index) if index in active else int.from_bytes(payload[:8], 'little') % len(active)
             callback = (lambda sent_at, index=index: on_sent(index, sent_at)) if on_sent else None
-            batches.append((slot, PendingBatch(bytes(payload), now+self.delivery_seconds, interval, callback)))
+            batches.append((slot, PendingBatch(bytes(payload), now+self.delivery_seconds, interval, callback, released=released)))
         size = sum(len(batch.payload) for _, batch in batches)
         with self.condition:
             self.Check()

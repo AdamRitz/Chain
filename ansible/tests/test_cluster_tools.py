@@ -421,11 +421,13 @@ class BenchmarkTests(unittest.TestCase):
                 self.sent, self.wire_transactions = 4, 4
                 self.ingress_transactions, self.retry_batches, self.retry_transactions = {}, 0, 0
                 self.admission = {}
+                self.sender_process = {}
                 self.samples, self.late_ms = [], []
                 self.parallel_ingress, self.error = False, None
                 self.stop = threading.Event()
+            def Refresh(self): pass
             def Run(self):
-                self.started = time.monotonic()
+                self.started = time.perf_counter()
                 self.stop.wait(.5)
         class FakeCluster:
             nodes = [{'id': 'n1'}]
@@ -445,7 +447,7 @@ class BenchmarkTests(unittest.TestCase):
                 output.mkdir()
                 plan = {**base, 'timeline_compression': compression,
                         **({'stop_when': callback} if callback else {})}
-                with mock.patch.object(experiments, 'Load', FakeLoad), \
+                with mock.patch('LoadProcess.ProcessLoad', FakeLoad), \
                      mock.patch.object(experiments, 'CheckSamples'), \
                      mock.patch.object(experiments, 'VerifyNativeState', return_value={'checked': 4}):
                     result = experiments.LoadCase(FakeCluster(), {'rate': 100, 'suite': 'throughput'},
@@ -477,7 +479,7 @@ class BenchmarkTests(unittest.TestCase):
             def FailStateCheck(*args):
                 FakeLoad.current.samples.append(retained)
                 raise ValueError('State response rejected')
-            with mock.patch.object(experiments, 'Load', FakeLoad), \
+            with mock.patch('LoadProcess.ProcessLoad', FakeLoad), \
                  mock.patch.object(experiments, 'CheckSamples'), \
                  mock.patch.object(experiments, 'VerifyNativeState', side_effect=FailStateCheck):
                 with self.assertRaisesRegex(ValueError, 'State response rejected'):
@@ -490,11 +492,11 @@ class BenchmarkTests(unittest.TestCase):
             output = root/'admission-failed-after-stop'
             output.mkdir()
             def FailFinalReply(load):
-                load.started = time.monotonic()
+                load.started = time.perf_counter()
                 load.stop.wait()
                 load.admission = {'pending_transactions': 1}
                 load.error = 'Transaction admission deadline exceeded'
-            with mock.patch.object(experiments, 'Load', FakeLoad), \
+            with mock.patch('LoadProcess.ProcessLoad', FakeLoad), \
                  mock.patch.object(FakeLoad, 'Run', FailFinalReply), \
                  mock.patch.object(experiments, 'CheckSamples'), \
                  mock.patch.object(experiments, 'VerifyNativeState') as state_check:
@@ -698,7 +700,7 @@ class EntryPointTests(unittest.TestCase):
                          'build_validation.py'):
                 shutil.copyfile(scripts / name, destination / name)
             (root / 'Test').mkdir()
-            for name in ('Cluster.py', 'ClusterWorker.py', 'Netem.py', 'NetworkTest.py', 'Experiments.py', 'TransactionIngress.py', 'TransactionSender.py'):
+            for name in ('Cluster.py', 'ClusterWorker.py', 'Netem.py', 'NetworkTest.py', 'Experiments.py', 'TransactionIngress.py', 'TransactionSender.py', 'LoadProcess.py'):
                 shutil.copyfile(test_source / name, root / 'Test' / name)
             before = {path.relative_to(root).as_posix(): build.Hash(path)
                       for path in root.rglob('*') if path.is_file()}

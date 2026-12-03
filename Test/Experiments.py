@@ -69,6 +69,17 @@ class Load:
             raise ValueError('dataset_offset must be a nonnegative transaction index')
         self.dataset_offset = dataset_offset
 
+    def Wait(self, delay):
+        # Event.wait uses the coarse Windows wait timeout on Python 3.12.
+        # sleep uses its high-resolution timer; cancellation remains <=50 ms.
+        deadline = time.perf_counter()+delay
+        while not self.stop.is_set():
+            remaining = deadline-time.perf_counter()
+            if remaining <= 0:
+                return False
+            time.sleep(min(.05, remaining))
+        return True
+
     def Run(self):
         def UpdateSenderStats():
             with self.lock:
@@ -84,7 +95,7 @@ class Load:
                 if len(data) < (self.dataset_offset+self.count)*176:
                     raise ValueError('Dataset is smaller than offered load')
                 self.started_wall_us = time.time_ns()/1000
-                self.started = time.monotonic()
+                self.started = time.perf_counter()
                 previous_planned, previous_release = 0, self.started
                 for begin in range(0, self.count, self.batch):
                     if self.stop.is_set():
@@ -95,9 +106,9 @@ class Load:
                     interval = planned-previous_planned
                     scheduled = self.started+planned
                     release = max(scheduled, previous_release+interval)
-                    if self.stop.wait(max(0, release-time.monotonic())):
+                    if self.Wait(max(0, release-time.perf_counter())):
                         break
-                    now = time.monotonic()
+                    now = time.perf_counter()
                     # Keep the planned cadence through ordinary timer jitter.
                     # After a whole missed interval, resume from now without debt.
                     previous_planned = planned
@@ -142,7 +153,7 @@ class Load:
                             self.late_ms.append(max(0, sent_at-scheduled)*1000)
                     with self.lock:
                         self.samples.extend(batch_samples)
-                    sender.Submit(packages, targets=active, interval=interval, on_sent=OnSent)
+                    sender.Submit(packages, targets=active, interval=interval, on_sent=OnSent, released=True)
                 # Stopping the offered load still delivers every outstanding batch.
                 sender.Flush()
         except Exception as error:
@@ -150,7 +161,7 @@ class Load:
         finally:
             sender.Close()
             UpdateSenderStats()
-            self.finished = time.monotonic()
+            self.finished = time.perf_counter()
 
 
 def CheckSamples(cluster, load, flush=False):
@@ -177,7 +188,7 @@ def CheckSamples(cluster, load, flush=False):
         batch = pending[begin:begin + 128]
         payload = b''.join(bytes.fromhex(sample['hash']) for sample in batch)
         rows = cluster.All(lambda index: cluster.clients[index].Query(31, payload))
-        now = time.monotonic()
+        now = time.perf_counter()
         for column, sample in enumerate(batch):
             values = [row[column] for row in rows]
             positions = [{key: value for key, value in row.items() if key != 'committed_at_us'}
@@ -429,8 +440,8 @@ def VerifyFundedNativeState(cluster, expected, genesis, count, fee, funding, com
 
 
 def ClockCase(cluster, plan, output):
-    points, started = [], time.monotonic()
-    while time.monotonic()-started < plan.get('sync_duration', plan['duration']):
+    points, started = [], time.perf_counter()
+    while time.perf_counter()-started < plan.get('sync_duration', plan['duration']):
         def Probe(index):
             wall, monotonic = time.time_ns()/1000, time.monotonic_ns()
             raw = cluster.clients[index].Query(27, struct.pack('<Q', monotonic), raw=True)
@@ -441,7 +452,7 @@ def ClockCase(cluster, plan, output):
             return {'offset_us': (t2+t3)/2-(wall+elapsed/2), 'round_trip_us': elapsed-(t3-t2)}
         probes = cluster.All(Probe)
         offsets = [row['offset_us'] for row in probes]
-        point = {'seconds': time.monotonic()-started, 'spread_ms': (max(offsets)-min(offsets))/1000,
+        point = {'seconds': time.perf_counter()-started, 'spread_ms': (max(offsets)-min(offsets))/1000,
                  'probe_uncertainty_ms': max(row['round_trip_us'] for row in probes)/2000,
                  'nodes': probes, 'stats': cluster.Stats()}
         points.append(point)
@@ -479,6 +490,7 @@ def RecoverFault(cluster, fault):
 
 
 def LoadCase(cluster, case, plan, dataset, genesis, output):
+    from LoadProcess import ProcessLoad
     warmup, duration = plan['warmup'], plan['duration']
     compression = plan.get('timeline_compression', 'none')
     if compression not in ('none', 'gzip'):
@@ -491,7 +503,7 @@ def LoadCase(cluster, case, plan, dataset, genesis, output):
         if not before or before['transactions'] != dataset_offset:
             raise ValueError('The previous rate must finish before the next dataset segment')
     requested_duration, early_stop = duration, None
-    load = Load(cluster, dataset, case['rate'], warmup+duration, case.get('pattern', 'steady'),
+    load = ProcessLoad(cluster, dataset, case['rate'], warmup+duration, case.get('pattern', 'steady'),
                 'shard' if case.get('fault', {}).get('kind') == 'partition' else plan['ingress'],
                 plan['sample_hz'], plan.get('latency_batch', plan['batch']) if case['suite'] in ['latency', 'fault'] else plan['batch'], plan.get('parallel_ingress', False))
     load.dataset_offset = dataset_offset
@@ -503,23 +515,23 @@ def LoadCase(cluster, case, plan, dataset, genesis, output):
     recovery_observations = []
     controller = psutil.Process()
     cpu_start = controller.cpu_times()
-    controller_start = time.monotonic()
+    controller_start = time.perf_counter()
     thread.start()
     while not load.started and thread.is_alive():
         time.sleep(.001)
     try:
         deadline = load.started+warmup+duration+plan['drain_seconds']
         with OpenTimeline(output, compression) as timeline:
-            while time.monotonic() < deadline:
-                elapsed = time.monotonic()-load.started
+            while time.perf_counter() < deadline:
+                elapsed = time.perf_counter()-load.started
                 if fault and not applied and elapsed >= warmup+fault['start']:
                     applied = True
                     ApplyFault(cluster, fault)
-                    events.append({'event': 'fault_applied', 'seconds': time.monotonic()-load.started})
+                    events.append({'event': 'fault_applied', 'seconds': time.perf_counter()-load.started})
                 if fault and applied and not recovered and elapsed >= warmup+fault['start']+fault['duration']:
-                    recovery_started = time.monotonic()
+                    recovery_started = time.perf_counter()
                     RecoverFault(cluster, fault); recovered = True
-                    events.append({'event': 'fault_removed', 'seconds': time.monotonic()-load.started,
+                    events.append({'event': 'fault_removed', 'seconds': time.perf_counter()-load.started,
                                    'recovery_started_seconds': recovery_started-load.started})
                 stats = cluster.Stats()
                 if any(row and row['failed'] for row in stats):
@@ -527,13 +539,15 @@ def LoadCase(cluster, case, plan, dataset, genesis, output):
                 common = cluster.Common(stats)
                 if common:
                     common = {**common, 'transactions': common['transactions']-dataset_offset}
-                point = {'seconds': time.monotonic()-load.started, 'sent': load.sent,
+                load.Refresh()
+                point = {'seconds': time.perf_counter()-load.started, 'sent': load.sent,
                          'transaction_admission': load.admission,
                          'common': common, 'nodes': stats}
-                metrics.Add(point); timeline.write(json.dumps(point)+'\n'); timeline.flush()
+                encoded = json.dumps(point)+'\n'
+                metrics.Add(point); timeline.write(encoded); timeline.flush()
                 if compression == 'gzip':
                     latest = output/'latest-timeline.tmp'
-                    latest.write_text(json.dumps(point)+'\n', encoding='utf-8')
+                    latest.write_text(encoded, encoding='utf-8')
                     latest.replace(output/'latest-timeline.json')
                 if early_stop is None and plan.get('stop_when'):
                     early_stop = plan['stop_when'](point)
@@ -544,11 +558,11 @@ def LoadCase(cluster, case, plan, dataset, genesis, output):
                         load.stop.set()
                         duration = max(0, point['seconds']-warmup)
                         metrics.end = warmup+duration
-                        deadline = time.monotonic()+plan['drain_seconds']
+                        deadline = time.perf_counter()+plan['drain_seconds']
                 CheckSamples(cluster, load)
                 if recovery_started and recovery_seconds is None:
                     if all(stats) and len({row['head'] for row in stats}) == 1:
-                        recovery_observations.append(time.monotonic()-recovery_started)
+                        recovery_observations.append(time.perf_counter()-recovery_started)
                         if len(recovery_observations) >= 3:
                             recovery_seconds = recovery_observations[-3]
                     else:
@@ -613,6 +627,7 @@ def LoadCase(cluster, case, plan, dataset, genesis, output):
                    'sample_poll_seconds': plan['poll_seconds'], 'measurement_seconds': last['seconds']-first['seconds'] if first else 0,
                    'measurement_samples': len(measured), 'parallel_ingress': load.parallel_ingress,
                    'async_ingress': True,
+                   'sender_process': load.sender_process,
                    'timeline_compression': compression}
         summary['confirmation_time_sources'] = dict(collections.Counter(
             row.get('confirmation_time_source', 'rpc_observed') for row in completed))
@@ -620,7 +635,7 @@ def LoadCase(cluster, case, plan, dataset, genesis, output):
             summary.update(early_stop=early_stop, requested_duration_seconds=requested_duration)
         summary['resources'] = [resource.Summary(node['id']) for resource, node in zip(metrics.nodes, cluster.nodes)]
         cpu_end = controller.cpu_times()
-        controller_seconds = time.monotonic()-controller_start
+        controller_seconds = time.perf_counter()-controller_start
         summary['controller_cpu_core_equivalents'] = ((cpu_end.user+cpu_end.system-cpu_start.user-cpu_start.system)/controller_seconds
                                                     if controller_seconds > 0 else None)
         summary['sustainable'] = bool(not fault and not early_stop and checks and throughput is not None and achieved is not None and
@@ -783,12 +798,12 @@ def Main(args):
         print(json.dumps({'starting': name, **case}), flush=True)
         try:
             cluster.Start()
-            ready_until = time.monotonic()+30
+            ready_until = time.perf_counter()+30
             while True:
                 stats = cluster.Stats()
                 if all(row['peers'] >= len(cluster.nodes)-1 for row in stats):
                     break
-                if time.monotonic() >= ready_until:
+                if time.perf_counter() >= ready_until:
                     raise TimeoutError('Configured peer graph did not connect')
                 time.sleep(.1)
             result['metrics'] = ClockCase(cluster, plan, output) if case['suite'] == 'sync' else LoadCase(cluster, case, plan, dataset, genesis, output)

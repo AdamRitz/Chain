@@ -45,7 +45,10 @@ class FixedSlotsTest(unittest.TestCase):
                 batched = Arguments({**config, 'batch': 1024}, 'test', root/'batched', duration=1800)
             self.assertEqual(batched[batched.index('--batch')+1], '1024')
             self.assertEqual(batched[batched.index('--duration')+1], '1800')
-            self.assertEqual(command[command.index('--batch')+1], '128')
+            self.assertEqual(command[command.index('--batch')+1], '1000')
+            with patch('fixed_slots_test.cluster_matrix.QuickArguments', return_value=list(original)):
+                timed = Arguments({**config, 'batch_ms': 100}, 'test', root/'timed', rate=12000)
+            self.assertEqual(timed[timed.index('--batch')+1], '1200')
             for invalid in (True, 0, 10001, 1.5):
                 with self.assertRaisesRegex(ValueError, 'Batch'):
                     Arguments({**config, 'batch': invalid}, 'test', root/'invalid')

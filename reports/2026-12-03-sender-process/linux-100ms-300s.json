@@ -1,0 +1,67 @@
+{
+  "ok": true,
+  "scope": "sender simulation; no consensus or signature verification",
+  "target_tps": 10000,
+  "actual_send_tps": 9998.360147122517,
+  "seconds": 300.049203655,
+  "configured_seconds": 300.0,
+  "batch": 1000,
+  "nodes": 100,
+  "monitor": 1,
+  "faults": false,
+  "isolated": 1,
+  "error": null,
+  "sender_process": {
+    "pid": 497,
+    "cpu_seconds": 11.75,
+    "peak_resident_bytes": 563081216
+  },
+  "queued_growth_per_second": 0.03139165200276703,
+  "admission": {
+    "submitted_transactions": 3000000,
+    "connections": 4,
+    "attempted_transactions": 3000000,
+    "sent_transactions": 3000000,
+    "accepted": 3000000,
+    "known": 0,
+    "busy_responses": 0,
+    "acknowledged_transactions": 3000000,
+    "pending_transactions": 0,
+    "queued_transactions": 0,
+    "receipt_latency": {
+      "node003": {
+        "batches": 3000,
+        "total_ms": 19332.81082900162,
+        "max_ms": 8.678782000004048
+      },
+      "node002": {
+        "batches": 3000,
+        "total_ms": 19387.098612000205,
+        "max_ms": 8.171134999997776
+      },
+      "node001": {
+        "batches": 3000,
+        "total_ms": 19498.274963000345,
+        "max_ms": 8.408922000000985
+      },
+      "node004": {
+        "batches": 3000,
+        "total_ms": 19323.986711000493,
+        "max_ms": 8.389177999998054
+      }
+    }
+  },
+  "server": {
+    "accepted": 3000000,
+    "duplicates": 0,
+    "committed": 3000000,
+    "busy": 0,
+    "disconnections": 0,
+    "queries": 412800,
+    "requests": 12000,
+    "seconds": 301.821027657
+  },
+  "json_write_ms_p50": 46.957548999984056,
+  "json_write_ms_max": 367.30562999997574,
+  "controller_cpu_seconds": 142.82999999999998
+}

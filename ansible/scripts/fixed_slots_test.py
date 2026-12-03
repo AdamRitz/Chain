@@ -13,6 +13,14 @@ def Arguments(config, action, output, *, duration=600, rate=10000, staged=False)
         raise ValueError('Duration must be 1..1800 seconds and rate 1..100000')
     if 'batch' in config and (type(config['batch']) is not int or not 1 <= config['batch'] <= 10000):
         raise ValueError('Batch must be an integer between 1 and 10000')
+    if 'batch' in config and 'batch_ms' in config:
+        raise ValueError('Set either batch or batch_ms')
+    batch_ms = config.get('batch_ms', 100)
+    if type(batch_ms) is not int or not 1 <= batch_ms <= 1000:
+        raise ValueError('batch_ms must be an integer between 1 and 1000')
+    batch = config.get('batch', max(1, round(rate*batch_ms/1000)))
+    if batch > 10000:
+        raise ValueError('Batch interval exceeds 10000 transactions at this rate')
     snapshot = json.loads(Path(config['work_snapshot']).read_text(encoding='utf-8'))
     package = json.loads(Path(config['package_manifest']).read_text(encoding='utf-8'))
     matrix = json.loads(Path(config['matrix']).read_text(encoding='utf-8'))
@@ -46,8 +54,7 @@ def Arguments(config, action, output, *, duration=600, rate=10000, staged=False)
         file.write('\n')
     command[index] = str(settings_file)
     command[command.index('--duration')+1] = str(duration)
-    if 'batch' in config:
-        command[command.index('--batch')+1] = str(config['batch'])
+    command[command.index('--batch')+1] = str(batch)
     command[command.index('--consensus-timeout')+1] = '240'
     command += ['--timeline-compression', 'gzip', '--test-funding']
     if action == 'prepare':
@@ -64,9 +71,14 @@ def Main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--duration', type=int, default=600)
     parser.add_argument('--rate', type=int, default=10000)
+    parser.add_argument('--batch-ms', type=int, help='Send one batch per this many milliseconds; default 100')
     parser.add_argument('--staged', action='store_true')
     args = parser.parse_args()
-    command = Arguments(json.loads(args.config.read_text(encoding='utf-8')), args.action,
+    config = json.loads(args.config.read_text(encoding='utf-8'))
+    if args.batch_ms is not None:
+        config.pop('batch', None)
+        config['batch_ms'] = args.batch_ms
+    command = Arguments(config, args.action,
         args.output.resolve(), duration=args.duration, rate=args.rate, staged=args.staged)
     return cluster_quick.Execute(cluster_quick.Parser().parse_args(command))
 
