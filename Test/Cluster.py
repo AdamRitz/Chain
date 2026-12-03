@@ -87,22 +87,30 @@ class NodeClient:
 
     def Query(self, kind, payload=b'', raw=False):
         with self.lock:
-            try:
-                if self.socket is None:
-                    self.socket = socket.create_connection((self.node['host'], self.node['port']), timeout=5)
-                    self.socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                    self.socket.sendall(b'\x02')
-                self.socket.sendall(Frame(kind, payload))
-                response, size = struct.unpack('<BI', ReadAll(self.socket, 5))
-                limit = {13: MAX_STATS_RESPONSE_BYTES, 31: MAX_POSITION_RESPONSE_BYTES,
-                         35: MAX_STATE_RESPONSE_BYTES}.get(kind, 16384)
-                if response != kind+1 or size > limit:
-                    raise ValueError('Invalid measurement response')
-                data = ReadAll(self.socket, size)
-                return data if raw else json.loads(data)
-            except BaseException:
-                self.Close()
-                raise
+            # File prefill can outlast the server's 30-second idle deadline.
+            # Retry a read once when a previously used connection has expired.
+            attempts = 2 if self.socket is not None and kind in (13, 15, 19, 23, 25, 29, 31, 33, 35, 37) else 1
+            for attempt in range(attempts):
+                try:
+                    if self.socket is None:
+                        self.socket = socket.create_connection((self.node['host'], self.node['port']), timeout=5)
+                        self.socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                        self.socket.sendall(b'\x02')
+                    self.socket.sendall(Frame(kind, payload))
+                    response, size = struct.unpack('<BI', ReadAll(self.socket, 5))
+                    limit = {13: MAX_STATS_RESPONSE_BYTES, 31: MAX_POSITION_RESPONSE_BYTES,
+                             35: MAX_STATE_RESPONSE_BYTES}.get(kind, 16384)
+                    if response != kind+1 or size > limit:
+                        raise ValueError('Invalid measurement response')
+                    data = ReadAll(self.socket, size)
+                    return data if raw else json.loads(data)
+                except OSError:
+                    self.Close()
+                    if attempt+1 == attempts:
+                        raise
+                except BaseException:
+                    self.Close()
+                    raise
 
 
 class Cluster:

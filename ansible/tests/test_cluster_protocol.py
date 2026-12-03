@@ -46,6 +46,51 @@ class ReplySocket:
 
 
 class StatsResponseTests(unittest.TestCase):
+    def test_query_reconnects_once_after_cached_socket_eof(self):
+        expired = ReplySocket(14)
+        expired.data.clear()
+        replacement = ReplySocket(14, b'{"failed": false}')
+        client = Cluster.NodeClient(NODE)
+        client.socket = expired
+        self.addCleanup(client.Close)
+        with mock.patch.object(Cluster.socket, 'create_connection', return_value=replacement) as connect:
+            self.assertEqual(client.Query(13), {'failed': False})
+        self.assertTrue(expired.closed)
+        connect.assert_called_once()
+
+    def test_query_reconnect_preserves_raw_head_response(self):
+        expired = ReplySocket(20)
+        expired.data.clear()
+        replacement = ReplySocket(20, bytes(range(88)))
+        client = Cluster.NodeClient(NODE)
+        client.socket = expired
+        self.addCleanup(client.Close)
+        with mock.patch.object(Cluster.socket, 'create_connection', return_value=replacement):
+            self.assertEqual(client.Query(19, b'\x01', raw=True), bytes(range(88)))
+
+    def test_query_stops_after_replacement_connection_fails(self):
+        expired, replacement = ReplySocket(14), ReplySocket(14)
+        expired.data.clear()
+        replacement.data.clear()
+        client = Cluster.NodeClient(NODE)
+        client.socket = expired
+        with mock.patch.object(Cluster.socket, 'create_connection', return_value=replacement) as connect:
+            with self.assertRaisesRegex(ConnectionError, 'Unexpected end of frame'):
+                client.Query(13)
+        connect.assert_called_once()
+        self.assertTrue(replacement.closed)
+        self.assertIsNone(client.socket)
+
+    def test_invalid_cached_reply_is_not_retried(self):
+        invalid = ReplySocket(14, announced_size=Cluster.MAX_STATS_RESPONSE_BYTES+1)
+        client = Cluster.NodeClient(NODE)
+        client.socket = invalid
+        with mock.patch.object(Cluster.socket, 'create_connection') as connect:
+            with self.assertRaisesRegex(ValueError, 'Invalid measurement response'):
+                client.Query(13)
+        connect.assert_not_called()
+        self.assertTrue(invalid.closed)
+
     def StatsPayload(self, size):
         payload = json.dumps({'failed': False, 'vdf': 'x' * (size - 28)}).encode()
         self.assertEqual(len(payload), size)
