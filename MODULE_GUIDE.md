@@ -4,6 +4,8 @@
 
 `Test/Experiments.py::Load` 和 `Test/TransactionSender.py::TransactionConnection` 保留每批原定发送时间，小于一批间隔的线程唤醒延迟在下一批等待中扣除。延迟达到一整批间隔时，从当前时间重新安排，不追赶暂停期间的交易。这样既保持设定发送速率，也避免长暂停后集中补发。修复前每批按实际唤醒时间重新计时，百节点测试实际只发送约 8200 TPS；该轮已保存并停止。
 
+`ansible/scripts/fixed_slots_test.py` 的配置文件可设置 `batch`，范围为 1～10000，省略时沿用 128。较大批次减少负载线程和每条连接的调度次数；目标 TPS 保持原值，批次间隔相应增加。每次测试在 `cluster-context.json` 中保存实际批次大小。
+
 ## 2026-12-03 性能积压持续两分钟后停止测试
 
 `ansible/scripts/cluster_benchmark.py::LowTpsStop` 要求低 TPS 且积压增加的连续区间达到 120 秒，恢复后重新计时。`--early-stop-slow-seconds` 经快速入口及 Ansible 模板传入，默认和最小值均为 120 秒；原来的窗口数量仍需满足。旧计划只设置两个或三个窗口也不会提前触发。节点统计提供采样时间时，使用节点经过时间与控制机经过时间的较小值累计，重复缓存统计不累计。结果保存 `slow_seconds`、`required_slow_seconds` 和完整判断窗口。

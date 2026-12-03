@@ -29,7 +29,7 @@ class FixedSlotsTest(unittest.TestCase):
                 'sender': '/bin/sender', 'dataset': '/data/transactions.bin',
                 'dataset_genesis': '/data/accounts.json', 'dataset_manifest': '/data/dataset.json'}
             original = ['test', '--node-settings', str(root/'settings.json'), '--duration', '300',
-                        '--consensus-timeout', '180', '--staged']
+                        '--consensus-timeout', '180', '--batch', '128', '--staged']
             with patch('fixed_slots_test.cluster_matrix.QuickArguments', return_value=list(original)):
                 command = Arguments(config, 'test', root/'run')
             self.assertEqual(command[command.index('--duration')+1], '600')
@@ -41,6 +41,14 @@ class FixedSlotsTest(unittest.TestCase):
             self.assertEqual(settings['work-deferred-start-round'], 66)
             self.assertEqual(settings['committee-tx-relay'], 0)
             self.assertEqual(json.loads((root/'settings.json').read_text()), values['settings'])
+            with patch('fixed_slots_test.cluster_matrix.QuickArguments', return_value=list(original)):
+                batched = Arguments({**config, 'batch': 1024}, 'test', root/'batched', duration=1800)
+            self.assertEqual(batched[batched.index('--batch')+1], '1024')
+            self.assertEqual(batched[batched.index('--duration')+1], '1800')
+            self.assertEqual(command[command.index('--batch')+1], '128')
+            for invalid in (True, 0, 10001, 1.5):
+                with self.assertRaisesRegex(ValueError, 'Batch'):
+                    Arguments({**config, 'batch': invalid}, 'test', root/'invalid')
             values['snapshot']['height'] = 10402
             (root/'snapshot.json').write_text(json.dumps(values['snapshot']))
             with patch('fixed_slots_test.cluster_matrix.QuickArguments', return_value=list(original)):

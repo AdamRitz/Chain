@@ -11,6 +11,8 @@ import cluster_quick
 def Arguments(config, action, output, *, duration=600, rate=10000, staged=False):
     if not 1 <= duration <= 1800 or not 1 <= rate <= 100000:
         raise ValueError('Duration must be 1..1800 seconds and rate 1..100000')
+    if 'batch' in config and (type(config['batch']) is not int or not 1 <= config['batch'] <= 10000):
+        raise ValueError('Batch must be an integer between 1 and 10000')
     snapshot = json.loads(Path(config['work_snapshot']).read_text(encoding='utf-8'))
     package = json.loads(Path(config['package_manifest']).read_text(encoding='utf-8'))
     matrix = json.loads(Path(config['matrix']).read_text(encoding='utf-8'))
@@ -44,6 +46,8 @@ def Arguments(config, action, output, *, duration=600, rate=10000, staged=False)
         file.write('\n')
     command[index] = str(settings_file)
     command[command.index('--duration')+1] = str(duration)
+    if 'batch' in config:
+        command[command.index('--batch')+1] = str(config['batch'])
     command[command.index('--consensus-timeout')+1] = '240'
     command += ['--timeline-compression', 'gzip', '--test-funding']
     if action == 'prepare':
