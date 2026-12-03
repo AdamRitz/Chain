@@ -1,0 +1,67 @@
+- name: Check SSH connections in parallel and retain every host result
+  hosts: chain
+  gather_facts: false
+  tasks:
+    - name: Require an absolute result directory and a fresh check identifier
+      ansible.builtin.assert:
+        that:
+          - chain_ready_result_dir is match('^/.+')
+          - chain_cleanup_run_id is match('^[A-Za-z0-9_-]{1,60}$')
+          - chain_ready_minimum_free_bytes | int >= 0
+      run_once: true
+    - name: Create each host result directory on the controller
+      ansible.builtin.file:
+        path: "{{ chain_ready_result_dir }}/{{ inventory_hostname }}"
+        state: directory
+        mode: '0700'
+      delegate_to: localhost
+      become: false
+    - name: Check SSH and save the result even when a server is offline
+      block:
+        - name: Wait briefly for SSH and Python
+          ansible.builtin.wait_for_connection:
+            connect_timeout: 5
+            sleep: 1
+            timeout: "{{ chain_ready_connect_timeout | default(20) | int }}"
+          register: chain_ready_connection
+      always:
+        - name: Save this host connection status
+          ansible.builtin.copy:
+            content: "{{ {'host': inventory_hostname, 'connected': not (chain_ready_connection.failed | default(true)), 'elapsed': chain_ready_connection.elapsed | default(0), 'error': chain_ready_connection.msg | default('')} | to_nice_json }}\n"
+            dest: "{{ chain_ready_result_dir }}/{{ inventory_hostname }}/connection.json"
+            mode: '0600'
+          delegate_to: localhost
+          become: false
+
+- ansible.builtin.import_playbook: cluster_cleanup.yml
+  when: chain_ready_cleanup | default(false) | bool
+  vars:
+    chain_cleanup_action: run
+    chain_cleanup_result_dir: "{{ chain_ready_result_dir }}/cleanup"
+
+- name: Check available space after cleanup
+  hosts: chain
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Read free disk space and CPU count without scanning old directories
+      ansible.builtin.command:
+        argv:
+          - "{{ chain_python | default('/usr/bin/python3') }}"
+          - -B
+          - -c
+          - "import json,os,shutil; print(json.dumps({'free_bytes':shutil.disk_usage('/').free,'cpu_count':os.cpu_count()}))"
+      register: chain_ready_space
+      changed_when: false
+    - name: Save this host capacity result
+      ansible.builtin.copy:
+        content: "{{ {'host': inventory_hostname, 'capacity': chain_ready_space.stdout | from_json, 'minimum_free_bytes': chain_ready_minimum_free_bytes | int} | to_nice_json }}\n"
+        dest: "{{ chain_ready_result_dir }}/{{ inventory_hostname }}/space.json"
+        mode: '0600'
+      delegate_to: localhost
+      become: false
+    - name: Require sufficient space before the controller starts the benchmark
+      ansible.builtin.assert:
+        that:
+          - (chain_ready_space.stdout | from_json).free_bytes | int >= chain_ready_minimum_free_bytes | int
+        fail_msg: "{{ inventory_hostname }} has {{ (chain_ready_space.stdout | from_json).free_bytes }} free bytes; requires {{ chain_ready_minimum_free_bytes }}."

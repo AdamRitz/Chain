@@ -7,19 +7,20 @@
     cleanup_root: /var/tmp/chain-cleanup
     cleanup_tools: /opt/chain-cleanup-tools
     cleanup_python: "{{ chain_python | default('/usr/bin/python3') }}"
-    cleanup_audit_id: "{{ chain_cleanup_audit_id | default(chain_cleanup_run_id) }}"
+    cleanup_audit_id: "{{ chain_cleanup_run_id if cleanup_mode == 'run' else (chain_cleanup_audit_id | default(chain_cleanup_run_id)) }}"
     cleanup_case: "{{ cleanup_root }}/{{ chain_cleanup_run_id }}"
     cleanup_audit: "{{ cleanup_root }}/{{ cleanup_audit_id }}/audit.json"
     cleanup_plan_source: "{{ (chain_cleanup_plan_files | default({})).get(inventory_hostname, chain_cleanup_plan | default('')) }}"
+    cleanup_backup_source: "{{ (chain_cleanup_backup_record_files | default({})).get(inventory_hostname, chain_cleanup_backup_record_local | default('')) }}"
   tasks:
     - name: Require explicit run identifiers and a controller evidence directory
       ansible.builtin.assert:
         that:
-          - cleanup_mode in ['audit', 'apply']
+          - cleanup_mode in ['audit', 'apply', 'run']
           - chain_cleanup_run_id is match('^[A-Za-z0-9_-]{1,60}$')
           - cleanup_audit_id is match('^[A-Za-z0-9_-]{1,60}$')
           - chain_cleanup_result_dir is match('^/.+')
-          - cleanup_mode != 'audit' or chain_cleanup_plan_files is defined or chain_cleanup_plan is defined
+          - cleanup_mode == 'apply' or chain_cleanup_plan_files is defined or chain_cleanup_plan is defined
           - cleanup_mode != 'apply' or chain_cleanup_audit_id is defined
           - cleanup_mode != 'apply' or chain_cleanup_run_id != cleanup_audit_id
     - name: Create the tool and evidence directories
@@ -38,9 +39,9 @@
         src: "{{ cleanup_plan_source }}"
         dest: "{{ cleanup_case }}/plan.json"
         mode: '0600'
-      when: cleanup_mode == 'audit'
+      when: cleanup_mode in ['audit', 'run']
     - name: Copy an existing controller backup record before auditing
-      when: cleanup_mode == 'audit' and chain_cleanup_backup_record_local is defined
+      when: cleanup_mode in ['audit', 'run'] and cleanup_backup_source | length > 0
       block:
         - name: Validate paths before copying the backup record
           ansible.builtin.command:
@@ -59,7 +60,7 @@
             mode: '0700'
         - name: Copy the retained backup manifest
           ansible.builtin.copy:
-            src: "{{ chain_cleanup_backup_record_local }}"
+            src: "{{ cleanup_backup_source }}"
             dest: "{{ (lookup('file', cleanup_plan_source) | from_json).backup_record }}"
             mode: '0600'
     - name: Audit the selected directories without deleting files
@@ -69,15 +70,15 @@
       register: cleanup_audit_run
       changed_when: false
       failed_when: false
-      when: cleanup_mode == 'audit'
+      when: cleanup_mode in ['audit', 'run']
     - name: Apply the previously saved target audit
       ansible.builtin.command:
         argv: ["{{ cleanup_python }}", -B, "{{ cleanup_tools }}/cluster_cleanup.py", apply,
                --audit, "{{ cleanup_audit }}", --output, "{{ cleanup_case }}/result.json"]
       register: cleanup_apply_run
-      changed_when: cleanup_apply_run.rc == 0
+      changed_when: cleanup_apply_run.rc == 0 and (cleanup_apply_run.stdout | from_json).changed | default(false)
       failed_when: false
-      when: cleanup_mode == 'apply'
+      when: cleanup_mode in ['apply', 'run']
     - name: Retain the tool exit status on the target
       ansible.builtin.copy:
         content: "{{ (cleanup_audit_run if cleanup_mode == 'audit' else cleanup_apply_run) | to_nice_json }}\n"

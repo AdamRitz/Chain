@@ -1,5 +1,9 @@
 # Chain 模块与修改指南
 
+## 2026-12-03 开机后批量检查和清理
+
+`ansible/scripts/cluster_ready.py` 调用 `cluster_ready.yml`，并行检查 SSH、按各主机的清单审计和删除旧文件、检查可用空间。`check` 仅检查，`clean` 自动完成审计和删除；失败主机写入 `summary.json`，调用方在返回 0 后启动测试。不会读取交易数据集。`cluster_cleanup.py` 保留一次文件内容 SHA256，删除前用完整文件列表及 inode、类型、大小、mtime、ctime 检查变化，避免重复读取文件。不存在的目录直接跳过。用法见 `ansible/CLEANUP.md`。
+
 ## 2026-12-03 一小时测试与 4 GiB 交易缓存
 
 `Test/TransactionFile.py` 用独立线程顺序读取交易文件，保存原始字节。`read_buffer_mib` 限制缓存和正在读取的内存总量；`read_prefill_mib` 决定开始计时前读取多少。每次读取最多 4 MiB，已消费的整块缓冲立即释放，读盘时不持有缓存锁。缓存不足、读取耗时和内存峰值写入 `transaction_file`。默认通用测试使用 64/32 MiB；百节点固定时间片入口使用 4096/4096 MiB，文件不足该大小时全部预读。

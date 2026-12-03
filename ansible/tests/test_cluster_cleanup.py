@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -166,6 +167,29 @@ class CleanupTests(unittest.TestCase):
             output.write(b'changed')
         self.assertEqual(cleanup.Apply(audit)['paths'][0]['status'], 'skipped')
 
+    def test_apply_does_not_read_audited_file_contents_again(self):
+        audit = cleanup.Audit(self.plan)
+        original = cleanup.FileHash
+        with mock.patch.object(cleanup, 'FileHash', wraps=original) as hashed:
+            self.assertTrue(cleanup.Apply(audit)['ok'])
+        self.assertEqual([call.args[0] for call in hashed.call_args_list], [self.backup])
+
+    def test_write_with_restored_size_and_mtime_is_detected(self):
+        member = self.target / 'object.o'
+        info = member.stat()
+        audit = cleanup.Audit(self.plan)
+        time.sleep(0.01)
+        member.write_bytes(b'change')
+        os.utime(member, ns=(info.st_atime_ns, info.st_mtime_ns))
+        self.assertEqual(cleanup.Apply(audit)['paths'][0]['status'], 'skipped')
+        self.assertTrue(member.exists())
+
+    def test_old_audit_without_metadata_hash_still_works(self):
+        audit = cleanup.Audit(self.plan)
+        audit['paths'][0]['snapshot'].pop('metadata_sha256')
+        audit['audit_sha256'] = cleanup.Digest({k:v for k,v in audit.items() if k != 'audit_sha256'})
+        self.assertTrue(cleanup.Apply(audit)['ok'])
+
     def test_proc_scanner_checks_all_sources_without_logging_secrets(self):
         proc = self.root / 'proc'
         process = proc / '123'
@@ -191,6 +215,7 @@ class CleanupTests(unittest.TestCase):
             audit = cleanup.Audit(plan)
             self.assertEqual(audit['paths'][0]['snapshot']['state'], 'absent')
             self.assertEqual(cleanup.Apply(audit)['paths'][0]['status'], 'already_absent')
+        self.refs.assert_not_called()
 
     def test_package_cache_requires_exact_location_and_regular_archives(self):
         package = self.root / 'tools/vdf/packages'

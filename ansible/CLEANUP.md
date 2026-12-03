@@ -2,6 +2,36 @@
 
 `cluster_cleanup.yml` 默认只审计。每台机器先保存目录清单，再根据该机器的审计结果删除。清单、文件 SHA256、进程引用和删除结果会保存到控制机，供后续 99 台机器复用。
 
+## 开机后一次完成检查和清理
+
+`cluster_ready.py` 用 32 个 Ansible 进程检查 SSH、清理清单中的旧文件、检查测试所需空间。各台服务器自动生成自己的审计文件；共用路径清单即可，无需逐台整理。已不存在的目录直接跳过，不扫描进程或读取文件内容。
+
+在测试配置中增加：
+
+```json
+{
+  "clock_inventory": "/absolute/inventory.json",
+  "cleanup_plan": "/absolute/cleanup-plan.json",
+  "cleanup_backup_record": "/absolute/cleanup-backup.json",
+  "extra_vars_file": "/absolute/connection-env.json",
+  "database_bytes_per_tx": 512
+}
+```
+
+```bash
+# 只检查连接和空间。
+python3 -B ansible/scripts/cluster_ready.py check --config /absolute/test.json \
+  --output /absolute/check-001 --duration 3600 --rate 10000
+
+# 连接检查、自动审计、删除旧文件、空间检查。
+python3 -B ansible/scripts/cluster_ready.py clean --config /absolute/test.json \
+  --output /absolute/clean-001 --duration 3600 --rate 10000
+```
+
+结果目录每次使用新名称。`--limit node001` 只检查该主机。`summary.json` 列出连接失败、空间不足和清理失败的机器；全部通过才返回 0。调用方先执行该命令，成功后执行测试。检查过程不读取交易数据集、不编译程序，也不启动区块链节点。
+
+空间要求为 `rate × (duration + 2) × database_bytes_per_tx + 1 GiB`，与当前一小时测试入口一致。`cleanup_plan_files` 和 `cleanup_backup_record_files` 可按主机覆盖清单、备份记录；通用备份仅用于已有共同程序包的旧程序文件。各台独有的数据库、日志和结果需要分别保存。
+
 ## 清单
 
 清单使用绝对路径，逐项列出目标，不展开通配符。`managed_roots` 可以包含多个 `/opt/chain-*` 或 `/opt/fisco-*` 根目录。其他机器没有某个旧目录时，会记录 `already_absent`。
@@ -56,7 +86,7 @@ python3 -B cluster_cleanup.py apply --audit /var/tmp/cleanup-audit-001.json --ou
 
 输入文件也使用绝对路径，例如 `--plan /var/tmp/plan.json`。审计记录实际路径、文件数、字节数、inode、时间、目录 SHA256，以及 `/proc` 的 `cmdline`、`exe`、`cwd`、`fd`、`maps` 引用。报告只记录 PID 和引用类型，不保存命令行内容。每个普通文件计算完整 SHA256，大目录需要相应磁盘读取时间。
 
-执行删除时重新检查文件内容、目录类型、保护路径和进程引用。结果包含 `removed`、`already_absent`、`skipped`、`failed` 和磁盘清理前后容量。`skipped` 或 `failed` 会返回非零退出码；其余已删除目录的结果仍会保存。删除后可用同一审计文件重复执行，输出改用新名称。
+审计时读取文件内容一次。删除前检查完整文件列表、inode、类型、大小、mtime 和 ctime；不再重复读取已审计的文件内容。进程引用每阶段统一扫描一次。旧审计文件没有元数据摘要时仍使用完整 SHA256 复核。结果包含 `removed`、`already_absent`、`skipped`、`failed` 和磁盘清理前后容量。`skipped` 或 `failed` 会返回非零退出码；其余已删除目录的结果仍会保存。删除后可用同一审计文件重复执行，输出改用新名称。
 
 ## Ansible 批量执行
 
@@ -88,6 +118,11 @@ ansible-playbook -i /absolute/inventory.ini cluster_cleanup.yml -f 32 \
   -e @/absolute/cleanup-vars.json \
   -e chain_cleanup_action=apply -e chain_cleanup_audit_id=audit-001 \
   -e chain_cleanup_run_id=apply-001
+
+# 已有明确清单和备份记录时，一次执行审计与清理。
+ansible-playbook -i /absolute/inventory.ini cluster_cleanup.yml -f 32 \
+  -e @/absolute/cleanup-vars.json -e chain_cleanup_action=run \
+  -e chain_cleanup_run_id=clean-001
 ```
 
 先在已开启的一台上使用 `--limit 主机名`。其余机器开启后再移除 `--limit`。每台机器保留独立审计，不能把一台的 inode 和文件摘要用于另一台。清单路径不同的机器可以通过以下变量选择各自的文件：

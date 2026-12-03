@@ -116,12 +116,12 @@ def CheckPlan(plan):
     return roots, paths, backup
 
 
-def Snapshot(path):
+def Snapshot(path, *, contents=True):
     """Hash regular file contents and inode/type/size/time metadata."""
     path = Ordinary(path)
     if not path.exists():
         return {'state': 'absent', 'real_path': str(path)}
-    entries, total, files, directories, links = [], 0, 0, 0, 0
+    entries, metadata, total, files, directories, links = [], [], 0, 0, 0, 0
 
     def Walk(current):
         nonlocal total, files, directories, links
@@ -136,16 +136,20 @@ def Snapshot(path):
             # spelling; recursive removal unlinks them without following.
             links += 1
             record.append(os.readlink(current))
+            metadata.append(list(record))
             entries.append(record)
         elif stat.S_ISDIR(info.st_mode):
             directories += 1
+            metadata.append(list(record))
             entries.append(record)
             for child in sorted(current.iterdir()):
                 Walk(child)
         elif stat.S_ISREG(info.st_mode):
             files += 1
             total += info.st_size
-            record.append(FileHash(current))
+            metadata.append(list(record))
+            if contents:
+                record.append(FileHash(current))
             # Catch replacement or writes while reading this member.
             after = current.lstat()
             if (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns) != (
@@ -161,8 +165,21 @@ def Snapshot(path):
 
     Walk(path)
     return {'state': 'present', 'real_path': str(path.resolve()), 'files': files, 'directories': directories,
-            'bytes': total, 'links': links, 'tree_sha256': Digest(entries), 'content_hash': 'sha256',
+            'bytes': total, 'links': links, 'tree_sha256': Digest(entries),
+            'metadata_sha256': Digest(metadata), 'content_hash': 'sha256' if contents else 'metadata',
             'root_inode': path.stat().st_ino}
+
+
+def Unchanged(path, previous):
+    # Linux ctime changes on writes even when a program restores size and mtime.
+    # The audit already read every byte; deletion rechecks the complete file list,
+    # inode, type, size, mtime and ctime without reading those bytes again.
+    if previous and previous.get('metadata_sha256'):
+        current = Snapshot(path, contents=False)
+        return current.get('metadata_sha256') == previous['metadata_sha256']
+    current = Snapshot(path)
+    current.pop('metadata_sha256', None)
+    return current == previous
 
 
 def References(paths, proc=Path('/proc')):
@@ -236,10 +253,11 @@ def Disk(roots):
 
 def Audit(plan):
     roots, paths, backup = CheckPlan(plan)
-    references = References(paths)
+    present = [path for path in paths if path.exists()]
+    references = References(present) if present else {}
     rows = []
     for declared, path in zip(plan['paths'], paths):
-        row = dict(declared, process_references=references[str(path)])
+        row = dict(declared, process_references=references.get(str(path), []))
         try:
             row['snapshot'] = Snapshot(path)
             row['eligible'] = not row['process_references']
@@ -266,6 +284,8 @@ def Apply(audit):
         raise ValueError('Audit path list differs from plan')
     report = {'schema': 1, 'action': 'apply', 'audit_sha256': expected, 'started_unix': time.time(),
               'disk_before': Disk(roots), 'paths': []}
+    present = [path for path in paths if path.exists()]
+    references = References(present) if present else {}
     for declared, previous, path in zip(plan['paths'], audit['paths'], paths):
         row = dict(declared)
         try:
@@ -277,16 +297,16 @@ def Apply(audit):
             elif not previous.get('eligible'):
                 row.update(status='skipped', reason='Audit rejected this path',
                            process_references=previous.get('process_references', []))
-            elif Snapshot(path) != previous.get('snapshot'):
+            elif not Unchanged(path, previous.get('snapshot')):
                 row.update(status='skipped', reason='Directory changed after audit')
             else:
-                references = References([path])[str(path)]
-                if references:
-                    row.update(status='skipped', reason='Running process references this directory', process_references=references)
+                active = references.get(str(path), [])
+                if active:
+                    row.update(status='skipped', reason='Running process references this directory', process_references=active)
                 else:
                     # Recheck ancestors immediately before fd-based recursive removal.
                     Ordinary(path)
-                    if Snapshot(path) != previous['snapshot']:
+                    if not Unchanged(path, previous['snapshot']):
                         row.update(status='skipped', reason='Directory changed during process inspection')
                         report['paths'].append(row)
                         continue
@@ -323,7 +343,8 @@ def Main():
         result = Apply(Read(Ordinary(args.audit)))
     Save(args.output, result)
     ok = result['ok'] if args.action == 'apply' else all(row['eligible'] for row in result['paths'])
-    print(json.dumps({'action': args.action, 'output': str(args.output), 'ok': ok}))
+    print(json.dumps({'action': args.action, 'output': str(args.output), 'ok': ok,
+                      'changed': args.action == 'apply' and any(row['status'] == 'removed' for row in result['paths'])}))
     return 0 if ok else 1
 
 
