@@ -97,7 +97,11 @@ class Load:
                     release = max(scheduled, previous_release+interval)
                     if self.stop.wait(max(0, release-time.monotonic())):
                         break
-                    previous_planned, previous_release = planned, time.monotonic()
+                    now = time.monotonic()
+                    # Keep the planned cadence through ordinary timer jitter.
+                    # After a whole missed interval, resume from now without debt.
+                    previous_planned = planned
+                    previous_release = now if now-release >= interval else release
                     active = sender.Targets()
                     package = data[(self.dataset_offset+begin)*176:(self.dataset_offset+end)*176]
                     if self.ingress == 'broadcast':

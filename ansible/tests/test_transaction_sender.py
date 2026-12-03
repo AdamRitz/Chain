@@ -13,7 +13,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'Test'))
 from Experiments import Load
 from NetworkTest import Frame, ReadAll
-from TransactionSender import TransactionSender
+from TransactionSender import PendingBatch, TransactionConnection, TransactionSender
 
 
 def Transaction(nonce):
@@ -102,6 +102,30 @@ class AdmissionPeer:
 
 
 class SenderTests(unittest.TestCase):
+    def test_connection_timer_jitter_does_not_accumulate(self):
+        clock, sent = [100.0], []
+        class Socket:
+            def send(self, data):
+                sent.append(clock[0])
+                return len(data)
+            def close(self): pass
+        sender = TransactionSender(SimpleNamespace(nodes=[], offline=set()))
+        stream = TransactionConnection(sender, 0)
+        stream.connection = Socket()
+        stream.next_write = clock[0]
+        try:
+            with mock.patch('TransactionSender.time.monotonic', side_effect=lambda: clock[0]):
+                for nonce in range(20):
+                    clock[0] = max(clock[0], stream.next_write)+.002
+                    stream.Enqueue(PendingBatch(Transaction(nonce), 200, .0128))
+                    stream.Write()
+                    stream.pending.clear()
+            self.assertAlmostEqual(sent[-1]-sent[0], 19*.0128, places=6)
+        finally:
+            stream.CloseSocket()
+            stream.wake_read.close()
+            stream.wake_write.close()
+
     def test_slow_partial_receipt_does_not_stop_other_connection(self):
         received, release, fast_done = threading.Event(), threading.Event(), threading.Event()
         def Slow(peer, connection, number):
@@ -458,6 +482,33 @@ class SenderTests(unittest.TestCase):
             self.assertAlmostEqual(submitted[1]-submitted[0], .6)
             for a, b in zip(submitted[1:], submitted[2:]):
                 self.assertAlmostEqual(b-a, .1)
+
+    def test_load_timer_jitter_does_not_reduce_offered_rate(self):
+        clock, submitted = [100.0], []
+        class ImmediateSender:
+            def __init__(self, cluster, **kwargs): self.count = 0
+            def Targets(self): return (0,)
+            def Submit(self, packages, **kwargs):
+                submitted.append(clock[0])
+                self.count += sum(len(payload)//176 for payload in packages.values())
+                kwargs['on_sent'](0, clock[0])
+            def Flush(self): pass
+            def Close(self): pass
+            def Stats(self): return {'sent_transactions': self.count, 'ingress_transactions': {}}
+        def Wait(seconds):
+            clock[0] += seconds+.002
+            return False
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary)/'tx.bin'
+            path.write_bytes(b''.join(Transaction(n) for n in range(1280)))
+            load = Load(SimpleNamespace(), path, 10000, .128, 'steady', 'shard', 20, batch=128)
+            with mock.patch('Experiments.TransactionSender', ImmediateSender), \
+                 mock.patch('Experiments.time.monotonic', side_effect=lambda: clock[0]), \
+                 mock.patch.object(load.stop, 'wait', side_effect=Wait):
+                load.Run()
+            self.assertIsNone(load.error)
+            self.assertEqual(load.sent, 1280)
+            self.assertAlmostEqual(submitted[-1]-submitted[0], 9*.0128, places=6)
 
 
 if __name__ == '__main__':

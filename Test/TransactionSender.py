@@ -131,7 +131,11 @@ class TransactionConnection:
             self.last_write = time.monotonic()
             if self.writing:
                 batch, self.writing = self.writing, None
-                self.next_write = max(self.last_write, batch.sent_at+batch.interval)
+                # Small scheduling delays must not lower the configured rate.
+                # A missed interval resets the schedule instead of accumulating
+                # requests to send immediately after a long pause.
+                reference = self.last_write if self.last_write-self.next_write >= batch.interval else self.next_write
+                self.next_write = reference+batch.interval
                 if not batch.notified:
                     batch.notified = True
                     if batch.on_sent:
