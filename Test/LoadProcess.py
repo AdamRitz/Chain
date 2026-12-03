@@ -79,6 +79,7 @@ def RunLoad(pipe, options):
                 except queue.Empty: break
             progress.update(samples=updates, late_ms=late, failed_ingress=failures, done=done, refresh=revision,
                 finished=getattr(load, 'finished', None),
+                file_read=load.FileStats(), feed_finished=load.feed_finished,
                 sender_process={'pid': os.getpid(), 'cpu_seconds': sum(process.cpu_times()[:2])-cpu_start,
                                 'peak_resident_bytes': peak_memory})
             pipe.send(progress)
@@ -122,7 +123,7 @@ class ProcessLoad(Load):
         context = multiprocessing.get_context('spawn')
         parent, child = context.Pipe()
         options = {name: getattr(self, name) for name in ('rate', 'pattern', 'ingress', 'batch',
-                   'parallel_ingress', 'dataset_offset')}
+                   'parallel_ingress', 'dataset_offset', 'read_buffer_mib', 'read_prefill_mib', 'read_hook')}
         options.update(nodes=self.cluster.nodes, dataset=str(Path(self.dataset).resolve()),
                        total_seconds=self.count/self.rate, sample_hz=self.rate/self.every,
                        count=self.count, sample_every=self.every)
@@ -156,7 +157,7 @@ class ProcessLoad(Load):
                     row = parent.recv()
                     with self.lock:
                         for key in ('started', 'started_wall_us', 'sent', 'wire_transactions', 'retry_batches',
-                                    'retry_transactions', 'ingress_transactions', 'admission', 'sender_process'):
+                                    'retry_transactions', 'ingress_transactions', 'admission', 'sender_process', 'file_read', 'feed_finished'):
                             setattr(self, key, row[key])
                         self.error = self.error or row['error']
                         for index, sample in row['samples']:

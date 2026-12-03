@@ -241,6 +241,10 @@ def Parser():
     parser.add_argument('--epoch-blocks', type=int, help='New test chain: must equal 5 * consecutive-blocks (default 160)')
     parser.add_argument('--wallets', type=int, default=1024)
     parser.add_argument('--batch', type=int, default=128)
+    parser.add_argument('--read-buffer-mib', type=int, default=64)
+    parser.add_argument('--read-prefill-mib', type=int, default=32)
+    parser.add_argument('--database-bytes-per-tx', type=int, default=1024,
+                        help='Disk allowance per transaction, in addition to 1 GiB reserve')
     parser.add_argument('--node-settings', type=Path, help='JSON object of additional benchmark node options')
     parser.add_argument('--staged', action='store_true', help='Test the already distributed verified release')
     parser.add_argument('--no-early-stop', dest='early_stop_enabled', action='store_false', default=True)
@@ -275,6 +279,10 @@ def Execute(args, invoke=subprocess.run):
         raise ValueError('Work election and rate series require prepare or test')
     if args.consensus_timeout is not None and (not math.isfinite(args.consensus_timeout) or not 1 <= args.consensus_timeout <= 2400):
         raise ValueError('consensus-timeout must be in 1..2400 seconds')
+    if not 1 <= args.read_prefill_mib <= args.read_buffer_mib <= 4096:
+        raise ValueError('Use 1 <= read-prefill-mib <= read-buffer-mib <= 4096')
+    if not 176 <= args.database_bytes_per_tx <= 4096:
+        raise ValueError('database-bytes-per-tx must be in 176..4096')
     for value, lower, upper in ((args.early_stop_ratio, .01, .99),
             (args.early_stop_start_seconds, 0, 600), (args.early_stop_window_seconds, .1, 600),
             (args.early_stop_slow_seconds, 120, 3600),
@@ -386,6 +394,9 @@ def Execute(args, invoke=subprocess.run):
                          chain_cluster_bootstrap_producers=args.bootstrap_producers,
                          chain_cluster_query_workers=args.query_workers, chain_cluster_forks=args.forks,
                          chain_cluster_batch=args.batch, chain_cluster_node_settings=settings,
+                         chain_cluster_read_buffer_mib=args.read_buffer_mib,
+                         chain_cluster_read_prefill_mib=args.read_prefill_mib,
+                         chain_cluster_database_bytes_per_tx=args.database_bytes_per_tx,
                          chain_cluster_ingress_exclude_committee=args.ingress_exclude_committee,
                          chain_cluster_staged=args.staged,
                          chain_cluster_early_stop_enabled=args.early_stop_enabled,
@@ -399,6 +410,7 @@ def Execute(args, invoke=subprocess.run):
         Save(output / 'test-plan.json', {
             'nodes': len(plan['nodes']), 'rates': rates, 'measurement_seconds_per_rate': args.duration,
             'timeline_compression': args.timeline_compression,
+            'read_buffer_mib': args.read_buffer_mib, 'read_prefill_mib': args.read_prefill_mib,
             'ingress_exclude_committee': args.ingress_exclude_committee,
             'committee_tx_relay': settings.get('committee-tx-relay', 1),
             'warmup_seconds_per_rate': args.warmup, 'drain_seconds_per_rate': args.drain_seconds,
@@ -409,8 +421,9 @@ def Execute(args, invoke=subprocess.run):
             'work_proof_version': genesis['vdf'].get('work_proof_version', 1) if args.work_election else None,
             'work_election_version': genesis['vdf'].get('work_election_version', 1) if args.work_election else None,
             'minimum_work_startup_seconds': startup, 'restored_height': snapshot.get('height'),
-            'minimum_free_bytes_per_node': 1024**3+count*1024 if args.work_election else None,
-            'estimated_database_bytes_per_node': count*1024,
+            'database_bytes_per_transaction': args.database_bytes_per_tx,
+            'minimum_free_bytes_per_node': 1024**3+count*args.database_bytes_per_tx if args.work_election else None,
+            'estimated_database_bytes_per_node': count*args.database_bytes_per_tx,
             'estimated_test_seconds': startup+len(rates)*(args.warmup+args.duration+args.drain_seconds),
             'work_iterations': genesis['vdf']['work_iterations'] if args.work_election else None,
             'stop_after_failed_rate': bool(args.rates), 'restart_between_rates': False if args.rates else None})

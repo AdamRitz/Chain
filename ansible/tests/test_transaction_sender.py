@@ -13,7 +13,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'Test'))
 from Experiments import Load
 from NetworkTest import Frame, ReadAll
-from TransactionSender import PendingBatch, TransactionConnection, TransactionSender
+from TransactionSender import PendingBatch, TransactionConnection, TransactionSender, SendRate
 
 
 def Transaction(nonce):
@@ -462,7 +462,7 @@ class SenderTests(unittest.TestCase):
             path = Path(temporary)/'tx.bin'
             path.write_bytes(b''.join(Transaction(nonce) for nonce in range(1, 5)))
             load = Load(peer.Cluster(), path, 100000, .00004, 'steady', 'shard', 100000, batch=2)
-            with mock.patch.object(load, 'Wait', side_effect=[False, True]):
+            with mock.patch.object(TransactionSender, 'WaitCapacity', side_effect=[True, False]):
                 load.Run()
             self.assertIsNone(load.error)
             self.assertEqual((load.sent, load.wire_transactions), (2, 2))
@@ -485,65 +485,53 @@ class SenderTests(unittest.TestCase):
             self.assertEqual(first.requests, second.requests)
             self.assertTrue(all(row['sent_at'] is not None for row in load.samples))
 
-    def test_load_does_not_catch_up_after_a_scheduling_pause(self):
-        clock, submitted, paused = [100.0], [], [False]
-        class ImmediateSender:
-            def __init__(self, cluster, **kwargs):
-                self.count = 0
-            def Targets(self): return (0,)
-            def Submit(self, packages, **kwargs):
-                submitted.append(clock[0])
-                self.count += sum(len(payload)//176 for payload in packages.values())
-                kwargs['on_sent'](0, clock[0])
-            def Flush(self): pass
-            def Close(self): pass
-            def Stats(self): return {'sent_transactions': self.count, 'ingress_transactions': {}}
-        def Wait(seconds):
-            clock[0] += seconds
-            if len(submitted) == 1 and not paused[0]:
-                clock[0] += .5
-                paused[0] = True
-            return False
-        with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary)/'tx.bin'
-            path.write_bytes(b''.join(Transaction(n) for n in range(1, 7)))
-            load = Load(SimpleNamespace(), path, 10, .6, 'steady', 'shard', 10, batch=1)
-            with mock.patch('Experiments.TransactionSender', ImmediateSender), \
-                 mock.patch('Experiments.time.perf_counter', side_effect=lambda: clock[0]), \
-                 mock.patch.object(load, 'Wait', side_effect=Wait):
-                load.Run()
-            self.assertIsNone(load.error)
-            self.assertEqual(load.sent, 6)
-            self.assertAlmostEqual(submitted[1]-submitted[0], .6)
-            for a, b in zip(submitted[1:], submitted[2:]):
-                self.assertAlmostEqual(b-a, .1)
+    def test_global_rate_drops_time_debt_after_a_pause(self):
+        clock = [100.0]
+        with mock.patch('TransactionSender.time.perf_counter', side_effect=lambda: clock[0]):
+            pacer = SendRate(10000, 1000)
+            clock[0] += 30
+            self.assertTrue(pacer.Take(1000))
+            self.assertFalse(pacer.Take(1))
+            self.assertAlmostEqual(pacer.Delay(1000), .1)
+            clock[0] += .1
+            self.assertTrue(pacer.Take(1000))
 
-    def test_load_timer_jitter_does_not_reduce_offered_rate(self):
-        clock, submitted = [100.0], []
-        class ImmediateSender:
-            def __init__(self, cluster, **kwargs): self.count = 0
-            def Targets(self): return (0,)
-            def Submit(self, packages, **kwargs):
-                submitted.append(clock[0])
-                self.count += sum(len(payload)//176 for payload in packages.values())
-                kwargs['on_sent'](0, clock[0])
-            def Flush(self): pass
-            def Close(self): pass
-            def Stats(self): return {'sent_transactions': self.count, 'ingress_transactions': {}}
-        def Wait(seconds):
-            clock[0] += seconds+.002
-            return False
-        with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary)/'tx.bin'
-            path.write_bytes(b''.join(Transaction(n) for n in range(1280)))
-            load = Load(SimpleNamespace(), path, 10000, .128, 'steady', 'shard', 20, batch=128)
-            with mock.patch('Experiments.TransactionSender', ImmediateSender), \
-                 mock.patch('Experiments.time.perf_counter', side_effect=lambda: clock[0]), \
-                 mock.patch.object(load, 'Wait', side_effect=Wait):
-                load.Run()
-            self.assertIsNone(load.error)
-            self.assertEqual(load.sent, 1280)
-            self.assertAlmostEqual(submitted[-1]-submitted[0], 9*.0128, places=6)
+    def test_global_rate_accounts_for_timer_jitter_without_cumulative_slowdown(self):
+        clock, sent = [100.0], []
+        with mock.patch('TransactionSender.time.perf_counter', side_effect=lambda: clock[0]):
+            pacer = SendRate(10000, 1000)
+            for _ in range(100):
+                clock[0] += pacer.Delay(250)+.002
+                self.assertTrue(pacer.Take(250))
+                sent.append(clock[0])
+            self.assertAlmostEqual(sent[-1]-sent[0], 99*.025, places=6)
+
+    def test_connections_and_retries_share_one_send_rate(self):
+        def BusyOnce(peer, connection, number):
+            payload = peer.Read(connection)
+            if number == 1:
+                connection.sendall(Frame(45, bytes([2])*(len(payload)//176)))
+            else:
+                peer.Reply(connection, payload)
+            peer.Accept(peer, connection, number)
+        with AdmissionPeer(BusyOnce) as first, AdmissionPeer() as second:
+            view = SimpleNamespace(nodes=[first.Cluster().nodes[0], second.Cluster().nodes[0]], offline=set())
+            sender = TransactionSender(view, rate=200, burst=20)
+            started = time.perf_counter()
+            try:
+                for begin in range(0, 100, 10):
+                    payload = b''.join(Transaction(i) for i in range(begin+1, begin+11))
+                    sender.Submit({0: payload, 1: payload})
+                sender.Flush()
+                elapsed = time.perf_counter()-started
+                stats = sender.Stats()
+                self.assertEqual(stats['sent_transactions'], 200)
+                self.assertEqual(stats['attempted_transactions'], 210)
+                self.assertGreaterEqual(elapsed, 1.04)
+                self.assertLess(elapsed, 1.4)
+                self.assertEqual(stats['pending_transactions'], 0)
+            finally:
+                sender.Close()
 
 
 if __name__ == '__main__':

@@ -422,6 +422,7 @@ class BenchmarkTests(unittest.TestCase):
                 self.ingress_transactions, self.retry_batches, self.retry_transactions = {}, 0, 0
                 self.admission = {}
                 self.sender_process = {}
+                self.file_read, self.feed_finished = {}, None
                 self.samples, self.late_ms = [], []
                 self.parallel_ingress, self.error = False, None
                 self.stop = threading.Event()
@@ -582,7 +583,8 @@ class BenchmarkTests(unittest.TestCase):
             context = {'output': str(root), 'extra_vars': {'chain_test_port': 18089},
                        'release_id': 'build1', 'run': 'run1', 'owner': 'a' * 32,
                        'ansible_playbook': '/ansible-playbook', 'inventory': '/inventory.json',
-                       'ansible_dir': '/ansible', 'forks': 2}
+                       'ansible_dir': '/ansible', 'forks': 2, 'rate': 10000,
+                       'warmup': 2, 'duration': 300, 'drain_seconds': 5}
             def Invoke(command, **kwargs):
                 variables = json.loads(Path(command[-1][1:]).read_text())
                 self.assertEqual(variables['chain_test_port'], 29189)
@@ -700,7 +702,7 @@ class EntryPointTests(unittest.TestCase):
                          'build_validation.py'):
                 shutil.copyfile(scripts / name, destination / name)
             (root / 'Test').mkdir()
-            for name in ('Cluster.py', 'ClusterWorker.py', 'Netem.py', 'NetworkTest.py', 'Experiments.py', 'TransactionIngress.py', 'TransactionSender.py', 'LoadProcess.py'):
+            for name in ('Cluster.py', 'ClusterWorker.py', 'Netem.py', 'NetworkTest.py', 'Experiments.py', 'TransactionIngress.py', 'TransactionSender.py', 'LoadProcess.py', 'TransactionFile.py'):
                 shutil.copyfile(test_source / name, root / 'Test' / name)
             before = {path.relative_to(root).as_posix(): build.Hash(path)
                       for path in root.rglob('*') if path.is_file()}

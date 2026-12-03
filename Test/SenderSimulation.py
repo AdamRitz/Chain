@@ -25,6 +25,16 @@ from Experiments import CheckSamples, Load, OpenTimeline, Percentile
 from LoadProcess import ProcessLoad
 
 
+class ReadDelay:
+    def __init__(self, after_bytes, seconds):
+        self.after, self.seconds, self.next = after_bytes, seconds, after_bytes
+
+    def __call__(self, offset, size):
+        if offset >= self.next:
+            time.sleep(self.seconds)
+            self.next = offset+8*1024*1024
+
+
 def PrepareDataset(path, count, wallets):
     with path.open('wb') as output:
         for begin in range(0, count, 8192):
@@ -189,7 +199,9 @@ def Run(args):
     cluster.select_ingress = lambda: tuple(active)
     cluster.failed_ingress = lambda index: None
     load_type = ProcessLoad if args.isolated else Load
-    load = load_type(cluster, dataset, args.rate, args.duration, 'steady', 'shard', 20, batch=args.batch)
+    load = load_type(cluster, dataset, args.rate, args.duration, 'steady', 'shard', 20, batch=args.batch,
+        read_buffer_mib=args.read_buffer_mib, read_prefill_mib=args.read_prefill_mib,
+        read_hook=ReadDelay(args.read_prefill_mib*1024*1024, args.read_stall_seconds) if args.read_stall_seconds else None)
     thread = threading.Thread(target=load.Run, daemon=True)
     samples, encode_ms = [], []
     process = psutil.Process()
@@ -210,7 +222,8 @@ def Run(args):
                     if args.isolated:
                         load.Refresh()
                     point = {'seconds': time.perf_counter()-load.started, 'sent': load.sent,
-                             'transaction_admission': load.admission, 'common': common, 'nodes': rows}
+                             'transaction_admission': load.admission, 'transaction_file': load.FileStats(),
+                             'common': common, 'nodes': rows}
                     start = time.perf_counter()
                     encoded = json.dumps(point)+'\n'
                     timeline.write(encoded); timeline.flush()
@@ -244,6 +257,7 @@ def Run(args):
                   'configured_seconds': args.duration, 'batch': args.batch, 'nodes': args.nodes,
                   'monitor': args.monitor, 'faults': args.faults, 'isolated': args.isolated, 'error': load.error,
                   'sender_process': getattr(load, 'sender_process', None),
+                  'transaction_file': load.FileStats(), 'read_stall_seconds': args.read_stall_seconds,
                   'queued_growth_per_second': slope, 'admission': load.admission, 'server': totals,
                   'json_write_ms_p50': Percentile(encode_ms, .5), 'json_write_ms_max': max(encode_ms, default=0),
                   'controller_cpu_seconds': sum(process.cpu_times()[:2])-sum(cpu[:2])}
@@ -278,6 +292,10 @@ def Main():
     parser.add_argument('--isolated', type=int, choices=(0, 1), default=1)
     parser.add_argument('--faults', action='store_true')
     parser.add_argument('--cores', type=int, default=4)
+    parser.add_argument('--read-buffer-mib', type=int, default=64)
+    parser.add_argument('--read-prefill-mib', type=int, default=32)
+    parser.add_argument('--read-stall-seconds', type=float, default=0,
+                        help='Delay each 8 MiB read after prefill, exercising concurrent sending')
     args = parser.parse_args()
     if args.nodes < 4 or min(args.duration, args.rate, args.batch) <= 0:
         parser.error('Use at least four nodes and positive duration/rate/batch')

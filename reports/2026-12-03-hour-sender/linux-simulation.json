@@ -1,0 +1,92 @@
+{
+  "ok": true,
+  "scope": "sender simulation; no consensus or signature verification",
+  "target_tps": 10000,
+  "actual_send_tps": 9967.688553534712,
+  "seconds": 70.226913315,
+  "configured_seconds": 70.0,
+  "batch": 1000,
+  "nodes": 100,
+  "monitor": 1,
+  "faults": true,
+  "isolated": 1,
+  "error": null,
+  "sender_process": {
+    "pid": 564,
+    "cpu_seconds": 3.3,
+    "peak_resident_bytes": 54018048
+  },
+  "transaction_file": {
+    "capacity_bytes": 16777200,
+    "prefill_bytes": 16777200,
+    "buffered_bytes": 0,
+    "allocated_bytes": 0,
+    "peak_buffer_bytes": 16777200,
+    "read_bytes": 123200000,
+    "consumed_bytes": 123200000,
+    "read_ms": 31925.084342000035,
+    "max_read_ms": 3112.848550999999,
+    "empty_waits": 0,
+    "empty_wait_ms": 0.0,
+    "prefill_ms": 216.4437480000032
+  },
+  "read_stall_seconds": 3.0,
+  "queued_growth_per_second": -24.106363292185517,
+  "admission": {
+    "queue_wait_ms": 67652.89771000024,
+    "submitted_transactions": 700000,
+    "connections": 32,
+    "attempted_transactions": 702202,
+    "sent_transactions": 700000,
+    "accepted": 698500,
+    "known": 1500,
+    "busy_responses": 702,
+    "acknowledged_transactions": 700000,
+    "retry_batches": 708,
+    "retry_transactions": 2202,
+    "retired_connections": 23,
+    "transport_failures": 5,
+    "pending_transactions": 0,
+    "queued_transactions": 0,
+    "receipt_latency": {
+      "node002": {
+        "batches": 876,
+        "total_ms": 5095.714162000424,
+        "max_ms": 16.88898899999458
+      },
+      "node004": {
+        "batches": 875,
+        "total_ms": 5056.114732999803,
+        "max_ms": 17.04958800000611
+      },
+      "node003": {
+        "batches": 875,
+        "total_ms": 5106.226725000102,
+        "max_ms": 17.05307599999628
+      },
+      "node001": {
+        "batches": 457,
+        "total_ms": 3040.891509999994,
+        "max_ms": 41.67329599999903
+      },
+      "node005": {
+        "batches": 419,
+        "total_ms": 2417.805773000082,
+        "max_ms": 16.47643699999435
+      }
+    }
+  },
+  "server": {
+    "accepted": 700000,
+    "duplicates": 1500,
+    "committed": 700000,
+    "busy": 702,
+    "disconnections": 5,
+    "queries": 97700,
+    "requests": 3508,
+    "seconds": 73.218782374
+  },
+  "json_write_ms_p50": 51.131001000001675,
+  "json_write_ms_max": 136.61647299998947,
+  "controller_cpu_seconds": 30.659999999999997
+}

@@ -234,3 +234,33 @@ printf '%s' '{"action":"clear-fault","root":"/var/tmp/chain-experiments","run":"
 每轮结束依次停止节点、保存进程与退出统计、收集日志、删除该轮 `db` 目录。`ClusterWorker.py` 的 `delete-db` 校验实际目录、记录的 `--data` 参数和进程身份；`Cluster.Close` 并行处理全部已启动节点。通过和失败轮次均清理，结果目录保留。问题用同一程序、签名数据、创世配置和参数，在新数据库上复跑。
 
 默认入口运行 `throughput`。需要完整五组时显式使用 `--suite all`；需要两种区块模式时，在 `throughput_modes` 中填写 `["latency", "throughput"]`。增加测量时长、档位或重复数时先遵循 `AGENTS.md` 中的用户偏好。
+# 一小时固定时间片测试（2026-12-03）
+
+沿用百节点配置、节点程序、Work 历史和测试钱包。准备 36,020,000 笔交易后，在控制机运行：
+
+```sh
+python3 -B ansible/scripts/fixed_slots_test.py prepare --config /path/test.json --output /path/prepared-hour --duration 3600 --rate 10000
+python3 -B ansible/scripts/fixed_slots_test.py test --config /path/test.json --output /path/test-hour --duration 3600 --rate 10000 --staged
+```
+
+每个输出目录必须是新目录。`test.json` 的 `dataset`、`dataset_genesis`、`dataset_manifest` 指向一小时数据；既有拓扑、发行包和 Work 快照继续复用。启动前通过既有时钟检查脚本核对集群时钟。
+
+此入口默认缓存上限和预读量均为 4096 MiB，100 ms 一批，链处理完成的等待时间为 120 秒。可用 `--read-buffer-mib`、`--read-prefill-mib`、`--batch-ms` 调整。缓存按 176 字节交易边界分块；读盘由独立线程完成。预读完成才开始计时，发送线程只读取内存；全部连接及补发共用发送速率。
+
+计时持续 3600 秒，预热 2 秒另计。结束时先发完已提交批次并收到回执，再等待链处理完成和核对余额。报告分别保存目标 TPS、实际发送 TPS、链处理 TPS、发送后确认时间及读取缓存统计。
+
+数据可在本机续签，保留原钱包和 nonce：
+
+```sh
+python3 -B scripts/extend_benchmark_dataset.py --source /path/old-dataset --output /path/hour-dataset --count 36020000 --workers 16
+```
+
+旧目录需要 `transactions.bin`、`transactions.bin.genesis.json`、`dataset.json` 和 `private/wallets.json`。钱包文件保留在本地，不放入代码仓库或公开部署包。
+
+本地慢读盘和重连模拟：
+
+```sh
+python3 -B Test/SenderSimulation.py --output /path/simulation --duration 70 --rate 10000 --batch 1000 --nodes 100 --read-buffer-mib 16 --read-prefill-mib 16 --read-stall-seconds 3 --faults
+```
+
+该模拟在预读后每读取约 8 MiB 注入一次 3 秒停顿，检查持续发送、回执补发及 nonce 连续处理。100 台云服务器的 TPS 由上面的正式入口测量。

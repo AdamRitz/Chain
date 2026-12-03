@@ -1,0 +1,20 @@
+{
+  "ok": true,
+  "dataset_sha256": "ad6b6c278bb147ddb11f7dff73472757852b45e2014e324fb08e00020c84fba4",
+  "seconds": 15.23738550010603,
+  "peak_resident_bytes": 4324864000,
+  "file_read": {
+    "capacity_bytes": 4294967248,
+    "prefill_bytes": 4294967248,
+    "buffered_bytes": 0,
+    "allocated_bytes": 0,
+    "peak_buffer_bytes": 4294967248,
+    "read_bytes": 6339520000,
+    "consumed_bytes": 6339520000,
+    "read_ms": 4133.334001759067,
+    "max_read_ms": 10.065599926747382,
+    "empty_waits": 0,
+    "empty_wait_ms": 0.0,
+    "prefill_ms": 1968.4453000081703
+  }
+}

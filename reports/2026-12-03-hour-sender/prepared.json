@@ -1,0 +1,22 @@
+{
+  "local_preparation_complete": true,
+  "cloud_prepared": false,
+  "cloud_nodes_started": false,
+  "native_recompile_required": false,
+  "nodes": 100,
+  "target_tps": 10000,
+  "duration_seconds": 3600,
+  "warmup_seconds": 2,
+  "drain_seconds": 120,
+  "read_buffer_mib": 4096,
+  "read_prefill_mib": 4096,
+  "required_transactions": 36020000,
+  "dataset_bytes": 6339520000,
+  "dataset_sha256": "ad6b6c278bb147ddb11f7dff73472757852b45e2014e324fb08e00020c84fba4",
+  "minimum_free_bytes_per_node": 19515981824,
+  "wallets_retained": true,
+  "reuse_vdf_history": true,
+  "controller_package_sha256": "4037534bda5c09c409401aba3bc28b98d6f3ae9eb184d71bab142ab780e3a6a7",
+  "cloud_prepare_command": "/opt/chain-deferred-election-20261201/sender-hour-20261203/prepare-hour.py",
+  "cloud_test_command": "/opt/chain-deferred-election-20261201/sender-hour-20261203/run-tps-3600.sh"
+}

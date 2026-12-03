@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'Test'))
-from Experiments import VerifyNativeState
+from Experiments import VerifyNativeState, WaitForTransactions
 
 
 class Client:
@@ -51,6 +51,25 @@ class Cluster:
 
 
 class StateVerificationTests(unittest.TestCase):
+    def test_drain_waits_for_last_commit_after_socket_delivery(self):
+        class DelayedChain:
+            calls = 0
+            def Common(self):
+                self.calls += 1
+                return {'transactions': 9 if self.calls < 3 else 10}
+        chain = DelayedChain()
+        common, elapsed = WaitForTransactions(chain, 10, .5, .01)
+        self.assertEqual(common['transactions'], 10)
+        self.assertEqual(chain.calls, 3)
+        self.assertGreaterEqual(elapsed, .02)
+
+    def test_drain_timeout_preserves_incomplete_result(self):
+        class StalledChain:
+            def Common(self): return {'transactions': 9}
+        common, elapsed = WaitForTransactions(StalledChain(), 10, .03, .01)
+        self.assertEqual(common['transactions'], 9)
+        self.assertGreaterEqual(elapsed, .03)
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)

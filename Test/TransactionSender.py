@@ -4,10 +4,39 @@ from dataclasses import dataclass, replace
 import select
 import socket
 import struct
+import sys
 import threading
 import time
 
 from NetworkTest import Frame
+
+
+class SendRate:
+    """One token bucket for every connection, including retransmissions."""
+    def __init__(self, rate, burst):
+        if rate <= 0 or burst < 1:
+            raise ValueError('Invalid sender rate or burst')
+        self.rate, self.burst = rate, burst
+        self.tokens, self.updated = 0.0, time.perf_counter()
+        self.lock = threading.Lock()
+
+    def Available(self):
+        now = time.perf_counter()
+        self.tokens = min(self.burst, self.tokens+(now-self.updated)*self.rate)
+        self.updated = now
+
+    def Delay(self, count):
+        with self.lock:
+            self.Available()
+            return max(0.0, (count-self.tokens)/self.rate)
+
+    def Take(self, count):
+        with self.lock:
+            self.Available()
+            if self.tokens+1e-7 < count:
+                return False
+            self.tokens = max(0.0, self.tokens-count)
+            return True
 
 
 @dataclass
@@ -21,6 +50,7 @@ class PendingBatch:
     notified: bool = False
     sent_at: float = 0
     released: bool = False
+    not_before: float = 0
 
 
 class TransactionConnection:
@@ -116,6 +146,10 @@ class TransactionConnection:
             with self.lock:
                 if not self.waiting or len(self.pending) >= self.sender.window:
                     return
+                if time.perf_counter() < self.waiting[0].not_before:
+                    return
+                if self.sender.pacer and not self.sender.pacer.Take(len(self.waiting[0].payload)//176):
+                    return
                 batch = self.waiting.popleft()
             self.CheckDeadline(batch)
             if batch.attempts:
@@ -141,7 +175,7 @@ class TransactionConnection:
                 # requests to send immediately after a long pause.
                 if self.last_write-batch.sent_at >= max(.1, batch.interval*4):
                     self.recovering = True
-                if not batch.released or self.recovering:
+                if not self.sender.pacer and (not batch.released or self.recovering):
                     reference = self.last_write if self.last_write-self.next_write >= batch.interval else self.next_write
                     self.next_write = reference+batch.interval
                 if not batch.notified:
@@ -195,14 +229,24 @@ class TransactionConnection:
                     now = time.perf_counter()
                     # Load already releases normal batches at their scheduled
                     # time. Pace here only for direct callers or recovery.
-                    paced = first and (not first.released or self.recovering)
+                    paced = first and not self.sender.pacer and (not first.released or self.recovering)
+                    rate_delay = self.sender.pacer.Delay(len(first.payload)//176) if first and self.sender.pacer else 0
+                    if first:
+                        rate_delay = max(rate_delay, first.not_before-now)
                     can_write = self.connection is not None and (self.outgoing or
-                        (first and len(self.pending) < self.sender.window and (not paced or now >= self.next_write)))
+                        (first and len(self.pending) < self.sender.window and rate_delay <= 0 and (not paced or now >= self.next_write)))
                     timeout = .02
+                    if rate_delay > 0 and len(self.pending) < self.sender.window:
+                        timeout = min(timeout, rate_delay)
                     if paced and len(self.pending) < self.sender.window and self.next_write > now:
                         timeout = min(timeout, self.next_write-now)
                     readers = [self.wake_read]+([self.connection] if self.connection is not None else [])
-                    readable, writable, _ = select.select(readers, [self.connection] if can_write else [], [], timeout)
+                    # Windows select rounds sub-tick timeouts. Its high-resolution
+                    # sleep keeps pacing precise while replies are polled each ms.
+                    precise = sys.platform == 'win32' and rate_delay > 0 and not self.outgoing
+                    readable, writable, _ = select.select(readers, [self.connection] if can_write else [], [], 0 if precise else timeout)
+                    if precise and not readable and not writable:
+                        time.sleep(min(.001, timeout))
                     if self.wake_read in readable:
                         self.wake_read.recv(65536)
                     targets = self.sender.Targets()
@@ -232,7 +276,7 @@ class TransactionConnection:
 class TransactionSender:
     """Submit queues work; only Flush waits for all admission replies."""
     def __init__(self, cluster, parallel=False, window=32, timeout=5, delivery_seconds=30,
-                 idle_seconds=20, max_buffered_bytes=64*1024*1024, on_progress=None):
+                 idle_seconds=20, max_buffered_bytes=64*1024*1024, on_progress=None, rate=None, burst=1000):
         if window < 1 or window > 64 or min(timeout, delivery_seconds, idle_seconds, max_buffered_bytes) <= 0:
             raise ValueError('Invalid transaction sender limits')
         self.cluster, self.window, self.timeout = cluster, window, timeout
@@ -243,6 +287,7 @@ class TransactionSender:
         self.condition = threading.Condition()
         self.counters, self.ingress, self.receipts = Counter(), Counter(), {}
         self.stop, self.error, self.closed = threading.Event(), None, False
+        self.pacer = SendRate(rate, burst) if rate is not None else None
         # parallel remains accepted for old callers. Streams always use
         # independent asynchronous IO, including when that old switch is false.
 
@@ -297,7 +342,7 @@ class TransactionSender:
         if self.closed:
             raise RuntimeError('Transaction sender is closed')
 
-    def Submit(self, packages, *, targets=None, interval=0, on_sent=None, released=False):
+    def Submit(self, packages, *, targets=None, interval=0, on_sent=None, released=False, not_before=0):
         if interval < 0:
             raise ValueError('Negative transaction batch interval')
         active = tuple(targets) if targets is not None else self.Targets()
@@ -307,9 +352,12 @@ class TransactionSender:
         for index, payload in packages.items():
             if not payload or len(payload) % 176:
                 raise ValueError('Transaction payload must contain complete 176-byte records')
+            if self.pacer and len(payload)//176 > self.pacer.burst:
+                raise ValueError('Transaction request exceeds the global rate burst limit')
             slot = active.index(index) if index in active else int.from_bytes(payload[:8], 'little') % len(active)
             callback = (lambda sent_at, index=index: on_sent(index, sent_at)) if on_sent else None
-            batches.append((slot, PendingBatch(bytes(payload), now+self.delivery_seconds, interval, callback, released=released)))
+            batches.append((slot, PendingBatch(bytes(payload), now+self.delivery_seconds, interval, callback,
+                                              released=released, not_before=not_before)))
         size = sum(len(batch.payload) for _, batch in batches)
         with self.condition:
             self.Check()
@@ -326,6 +374,20 @@ class TransactionSender:
                 else:
                     stream.Enqueue(batch)
         self.Progress()
+
+    def WaitCapacity(self, size, stop, deadline, limit):
+        """Keep only a few batches queued; disk read-ahead has its own buffer."""
+        started = time.perf_counter()
+        with self.condition:
+            while True:
+                self.Check()
+                if stop.is_set() or time.perf_counter() >= deadline:
+                    return False
+                outstanding = self.counters['submitted_transactions']-self.counters['acknowledged_transactions']
+                if outstanding*176+size <= limit:
+                    self.counters['queue_wait_ms'] += (time.perf_counter()-started)*1000
+                    return True
+                self.condition.wait(min(.05, max(0, deadline-time.perf_counter())))
 
     def Flush(self):
         with self.condition:

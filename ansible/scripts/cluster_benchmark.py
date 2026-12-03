@@ -193,6 +193,15 @@ class LowTpsStop:
                 'required_slow_seconds': self.slow_seconds, 'windows': list(self.slow)}
 
 
+def ProcessGuardSeconds(context):
+    rates = context.get('rates') or [context['rate']]
+    # 300 s file prefill plus 300 s for state checks and cleanup. Each load
+    # may spend 35 s finishing socket delivery after its measurement window.
+    budget = len(rates)*(context['warmup']+context['duration']+context['drain_seconds']+35+300)
+    budget += context.get('readiness_timeout', 300)+context.get('consensus_timeout', 300)+300
+    return max(3600, math.ceil(budget))
+
+
 def Validate(context):
     for key in ('inventory', 'plan', 'dataset', 'genesis', 'output', 'ansible_dir', 'ansible_playbook'):
         if not isinstance(context.get(key), str) or not Path(context[key]).is_absolute():
@@ -221,6 +230,10 @@ def Validate(context):
             raise ValueError('Invalid ' + key)
     if context.get('timeline_compression', 'none') not in ('none', 'gzip'):
         raise ValueError('Invalid timeline_compression')
+    Experiments.ValidateReadOptions(context.get('read_buffer_mib', 64), context.get('read_prefill_mib', 32))
+    allowance = context.get('database_bytes_per_tx', 1024)
+    if type(allowance) is not int or not 176 <= allowance <= 4096:
+        raise ValueError('Invalid database_bytes_per_tx')
     readiness = context.get('readiness_timeout', 300)
     if isinstance(readiness, bool) or not isinstance(readiness, (int, float)) or not math.isfinite(readiness) or not 1 <= readiness <= 600:
         raise ValueError('Invalid readiness_timeout')
@@ -247,8 +260,8 @@ def Validate(context):
             raise ValueError('Invalid ' + key)
     if type(context.get('early_stop_windows', 3)) is not int or not 1 <= context.get('early_stop_windows', 3) <= 20:
         raise ValueError('Invalid early_stop_windows')
-    if len(rates)*(context['warmup'] + context['duration'] + context['drain_seconds']) + readiness + consensus_timeout > 3000:
-        raise ValueError('Leave time for deployment and cleanup before the one-hour process guard')
+    if ProcessGuardSeconds(context) > 7200:
+        raise ValueError('Load, file prefill and cleanup exceed the two-hour process guard')
     count = sum(math.ceil(rate*(context['warmup'] + context['duration'])) for rate in rates)
     if count < 1 or Path(context['dataset']).stat().st_size % 176 or Path(context['dataset']).stat().st_size < count * 176:
         raise ValueError('Prepared dataset is too small')
@@ -413,12 +426,12 @@ class Workers:
                          chain_run_id=self.context['run'], chain_run_group=self.context['run'],
                          chain_run_owner=self.context['owner'], chain_worker_results_dir=str(output),
                          chain_worker_genesis=genesis or {}, chain_worker_arguments_by_node=arguments or {},
-                         chain_guard_seconds=3600, chain_test_port=self.plan['nodes'][0]['port'])
+                         chain_guard_seconds=ProcessGuardSeconds(self.context), chain_test_port=self.plan['nodes'][0]['port'])
         if action == 'start' and self.context.get('identity_files'):
             count = sum(math.ceil(rate*(self.context['warmup']+self.context['duration']))
                         for rate in (self.context.get('rates') or [self.context['rate']]))
             variables.update(chain_worker_identity_files=self.context['identity_files'],
-                             chain_worker_minimum_free_bytes=1024**3+count*1024)
+                             chain_worker_minimum_free_bytes=1024**3+count*self.context.get('database_bytes_per_tx', 1024))
             if self.context.get('snapshot'):
                 variables['chain_worker_snapshot'] = self.context['snapshot']
                 variables['chain_worker_test_funding'] = self.context['snapshot'].get('test_funding', {})
@@ -783,6 +796,7 @@ def Run(context):
         phase = 'benchmark'
         parameters = {key: context[key] for key in ('warmup', 'duration', 'drain_seconds', 'poll_seconds', 'sample_hz', 'batch', 'wallets')}
         parameters.update(ingress='shard', deadline_ms=1000, max_backlog_growth=context.get('max_backlog_growth', 10),
+                          read_buffer_mib=context.get('read_buffer_mib', 64), read_prefill_mib=context.get('read_prefill_mib', 32),
                           parallel_ingress=True, timeline_compression=context.get('timeline_compression', 'none'))
         offset, cases = 0, []
         rates = context.get('rates') or [context['rate']]

@@ -31,7 +31,7 @@
       register: chain_worker_resources
       changed_when: false
       when: chain_worker_action == 'start' and chain_worker_minimum_free_bytes | default(0) | int > 0
-    - name: Install snapshot restore helpers for this start
+    - name: Install lifecycle and snapshot helpers for this start
       ansible.builtin.copy:
         src: "{{ item.source }}"
         dest: "{{ chain_tools_root }}/{{ item.name }}"
@@ -40,7 +40,7 @@
         - {source: scripts/managed_worker.py, name: managed_worker.py}
         - {source: scripts/work_snapshot.py, name: work_snapshot.py}
         - {source: ../Test/ClusterWorker.py, name: ClusterWorker.py}
-      when: chain_worker_action == 'start' and chain_worker_snapshot | default({}) | length > 0
+      when: chain_worker_action == 'start'
     - name: Create the retained snapshot directory
       ansible.builtin.file:
         path: "{{ chain_test_root }}/.work-snapshots/{{ chain_run_id }}"
