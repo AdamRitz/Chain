@@ -1,0 +1,14 @@
+{
+  "archive_verified": true,
+  "archive_bytes": 38513959,
+  "cpu_mean_cores": 2.235683620516876,
+  "cpu_min_cores": 1.9575457999517625,
+  "cpu_max_cores": 2.499981306745396,
+  "node_peak_resident_mib": 432.75,
+  "wal_disabled_nodes": 100,
+  "final_execution_failed_nodes": 0,
+  "db_max_write_ms": 84.152728,
+  "db_write_stalls_ms": 0.0,
+  "db_background_errors": 0,
+  "final_db_sst_bytes_max": 7886667246
+}

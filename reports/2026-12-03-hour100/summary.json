@@ -1,0 +1,136 @@
+{
+  "run_id": "test10000-3600s-20261203-123610",
+  "completed": true,
+  "status": "complete",
+  "nodes": 100,
+  "target_tps": 10000,
+  "duration_seconds": 3600.0,
+  "warmup_seconds": 2.0,
+  "node_processes_stopped": 100,
+  "database_cleanup_nodes": 100,
+  "source_commit": "8a89d6ffb4bdc4f4e8b204056cde9834b92a764d",
+  "native_commit": "43dd40440f3ad44bf1b06bf83bb3a025f0d5e6ab",
+  "native_sha256": "7b0c874e4d016cac207d8b3d83d2d83d0a832b90975fd3902d8a40f92b131a58",
+  "metrics": {
+    "offered_tps": 10000,
+    "achieved_send_tps": 7954.609698835891,
+    "common_commit_tps": 7950.673277435691,
+    "sent_unique": 28670000,
+    "sent_wire_copies": 28670000,
+    "measurement_seconds": 3598.192002329,
+    "measurement_samples": 11472,
+    "samples": 57300,
+    "unresolved_samples": 0,
+    "drained": true,
+    "sustainable": false,
+    "tx_sustainable": false,
+    "early_stop": null,
+    "requested_duration_seconds": 3600.0,
+    "p50_ms": 403296.03624999983,
+    "p99_after_send_ms": 1037.8003610003361,
+    "send_lateness_p99_ms": 731238.2122050003,
+    "backlog_growth_per_second": 7.9950785592840194,
+    "tx_backlog_growth_per_second": 6.750578442047704,
+    "logical_backlog_growth_per_second": 0.12036960299257891,
+    "logical_backlog_end": 16752,
+    "measurement_reorganizations_sum": 198,
+    "reorganizations_sum": 200,
+    "max_reorg_depth": 10,
+    "invalid_or_rejected_sum": 0,
+    "transaction_file": {
+      "capacity_bytes": 4294967248,
+      "prefill_bytes": 4294967248,
+      "buffered_bytes": 1293600000,
+      "allocated_bytes": 1293780928,
+      "peak_buffer_bytes": 4294967248,
+      "read_bytes": 6339520000,
+      "consumed_bytes": 5045920000,
+      "read_ms": 54506.21615999176,
+      "max_read_ms": 1202.8583730002538,
+      "empty_waits": 0,
+      "empty_wait_ms": 0.0,
+      "prefill_ms": 40746.115433999876
+    },
+    "transaction_admission": {
+      "queue_wait_ms": 2660040.8288900317,
+      "submitted_transactions": 28670000,
+      "connections": 39,
+      "attempted_transactions": 28671272,
+      "sent_transactions": 28670000,
+      "accepted": 28668970,
+      "known": 1030,
+      "busy_responses": 0,
+      "acknowledged_transactions": 28670000,
+      "retired_connections": 35,
+      "retry_batches": 5,
+      "retry_transactions": 1272,
+      "pending_transactions": 0,
+      "queued_transactions": 0,
+      "receipt_latency": {
+        "node006": {
+          "batches": 13437,
+          "total_ms": 363494.8461020308,
+          "max_ms": 974.0713420001157
+        },
+        "node002": {
+          "batches": 21906,
+          "total_ms": 436263.72192902217,
+          "max_ms": 1066.7510299999776
+        },
+        "node004": {
+          "batches": 14400,
+          "total_ms": 268321.12432599615,
+          "max_ms": 1494.1425920001166
+        },
+        "node001": {
+          "batches": 21243,
+          "total_ms": 788154.7833859428,
+          "max_ms": 1776.500945999942
+        },
+        "node003": {
+          "batches": 16688,
+          "total_ms": 300668.57953295764,
+          "max_ms": 923.3924000000115
+        },
+        "node005": {
+          "batches": 15034,
+          "total_ms": 491049.7901789991,
+          "max_ms": 1599.0942369999175
+        },
+        "node007": {
+          "batches": 11972,
+          "total_ms": 317360.6150770149,
+          "max_ms": 1524.518874000023
+        }
+      }
+    },
+    "sender_process": {
+      "pid": 100551,
+      "cpu_seconds": 115.21000000000001,
+      "peak_resident_bytes": 3981303808
+    },
+    "controller_cpu_core_equivalents": 0.29826917364342315,
+    "confirmation_time_sources": {
+      "node_commit": 57278,
+      "rpc_observed": 19,
+      "rpc_observed_invalid_commit_time": 3
+    }
+  },
+  "confirmation_after_send_p50_ms": 312.96972099971754,
+  "send_queue_p50_ms": 402965.6237240001,
+  "confirmation_after_send_samples": 57300,
+  "reorganizations_per_node": {
+    "2": 98,
+    "1": 2
+  },
+  "checks_passed": true,
+  "committee_monitor": {
+    "updates": 3469,
+    "errors": 0,
+    "last_error": "",
+    "max_refresh_seconds": 1.2618836100000408,
+    "interval_seconds": 1.0,
+    "separate_connections": true
+  },
+  "finalized_unix": 1796305456.526268
+}

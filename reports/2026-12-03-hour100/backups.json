@@ -1,0 +1,22 @@
+{
+  "evidence": {
+    "run_id": "test10000-3600s-20261203-123610",
+    "archive": "/opt/chain-deferred-election-20261201/sender-hour-20261203/test10000-3600s-20261203-123610-evidence.tar.gz",
+    "archive_bytes": 38513959,
+    "archive_sha256": "3081c14588a526dc47e57ec81eec45d987e4769f3c3e4182eb1892de1da4bc7c",
+    "raw_timeline": "/opt/chain-deferred-election-20261201/sender-hour-20261203/results/test10000-3600s-20261203-123610/benchmark/timeline.jsonl.gz",
+    "raw_timeline_bytes": 3979976803,
+    "raw_timeline_retained": true,
+    "summary": "/opt/chain-deferred-election-20261201/sender-hour-20261203/hour-summary.json",
+    "database_cleanup_nodes": 100,
+    "node_processes_stopped": 100,
+    "raw_timeline_sha256": "909439dd2494ca2347daa580816aa43430d4f178230e0be6a6c6433241e39556",
+    "raw_timeline_local_backup_verified": true
+  },
+  "timeline": {
+    "path": "D:\\Codex\\ni-h\\work\\sender-hour-20261203\\test10000-3600s-20261203-123610-timeline.jsonl.gz",
+    "bytes": 3979976803,
+    "sha256": "909439dd2494ca2347daa580816aa43430d4f178230e0be6a6c6433241e39556",
+    "remote_verified": true
+  }
+}
