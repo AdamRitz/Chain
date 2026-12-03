@@ -11,10 +11,38 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]/'Test'))
 from LoadProcess import ProcessLoad, RunLoad
+from TransactionIngress import IngressStatisticsExpired
 from test_transaction_sender import AdmissionPeer, Transaction
 
 
 class LoadProcessTests(unittest.TestCase):
+    def test_expired_committee_statistics_wait_before_measurement_and_resume(self):
+        with AdmissionPeer() as peer, tempfile.TemporaryDirectory() as temporary:
+            load = self.MakeLoad(peer, Path(temporary), 100, 100)
+            expired = threading.Event()
+            expired.set()
+            def Targets():
+                if expired.is_set():
+                    raise IngressStatisticsExpired('Committee statistics are too old')
+                return (0,)
+            load.cluster.select_ingress = Targets
+            thread = threading.Thread(target=load.Run)
+            thread.start()
+            try:
+                time.sleep(.5)
+                self.assertEqual(load.sent, 0)
+                self.assertEqual(load.started, 0)
+                self.assertTrue(thread.is_alive())
+                self.assertIsNone(load.error)
+                expired.clear()
+                thread.join(6)
+                self.assertFalse(thread.is_alive())
+                self.assertIsNone(load.error)
+                self.assertEqual(load.sent, 100)
+                self.assertEqual(load.admission['acknowledged_transactions'], 100)
+            finally:
+                self.Finish(load, thread)
+
     def test_child_exit_during_control_update_keeps_final_statistics(self):
         class FakeProcess:
             exitcode = 0

@@ -110,6 +110,9 @@ class Load:
                 copies = len(self.cluster.nodes) if self.ingress == 'broadcast' else 1
                 sender = TransactionSender(self.cluster, parallel=self.parallel_ingress, on_progress=UpdateSenderStats,
                     rate=self.rate*copies if self.pattern == 'steady' else None, burst=self.batch)
+                # File prefill can cross a committee change. Resolve fresh ingress
+                # before starting the measurement clock.
+                sender.Targets()
                 self.started_wall_us = time.time_ns()/1000
                 self.started = time.perf_counter()
                 deadline = self.started+self.count/self.rate

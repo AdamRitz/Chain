@@ -4,6 +4,10 @@ import threading
 import time
 
 
+class IngressStatisticsExpired(RuntimeError):
+    pass
+
+
 class OrdinaryIngress:
     def __init__(self, nodes, preferred, *, max_age=5, clock=time.monotonic):
         self.nodes, self.clock, self.max_age = nodes, clock, max_age
@@ -94,7 +98,7 @@ class OrdinaryIngress:
         now = self.clock()
         with self.lock:
             if self.updated is None or now - self.updated > self.max_age:
-                raise RuntimeError('Committee statistics are too old to choose an ordinary ingress')
+                raise IngressStatisticsExpired('Committee statistics are too old to choose an ordinary ingress')
             self._Choose(now)
             if not self.targets:
                 raise RuntimeError('No reachable ordinary transaction ingress')

@@ -10,6 +10,7 @@ import time
 import psutil
 
 from Experiments import Load
+from TransactionIngress import IngressStatisticsExpired
 
 
 def RunLoad(pipe, options):
@@ -17,9 +18,13 @@ def RunLoad(pipe, options):
     failed = queue.SimpleQueue()
 
     def Targets():
-        if time.perf_counter()-refreshed > 5:
-            raise RuntimeError('Transaction ingress update expired')
-        return targets
+        while True:
+            if time.perf_counter()-refreshed > 5:
+                raise RuntimeError('Transaction ingress update expired')
+            if targets:
+                return targets
+            if load.stop.wait(.02):
+                raise RuntimeError('Transaction load stopped while waiting for committee statistics')
 
     view = SimpleNamespace(nodes=options.pop('nodes'), offline=offline,
                            select_ingress=Targets, failed_ingress=failed.put)
@@ -157,11 +162,22 @@ class ProcessLoad(Load):
             last_targets, next_refresh, stopped_at = None, 0, None
             done, control_open = False, True
             last_progress = time.perf_counter()
+            ingress_wait_started = None
             while not done:
                 now = time.perf_counter()
                 selector = getattr(self.cluster, 'select_ingress', None)
                 try:
                     targets = tuple(selector() if selector else range(len(self.cluster.nodes)))
+                    ingress_wait_started = None
+                except IngressStatisticsExpired as error:
+                    # Keep IPC alive while the independent monitor refreshes.
+                    # An empty target list pauses the child without using old committees.
+                    targets = ()
+                    if ingress_wait_started is None:
+                        ingress_wait_started = now
+                    if now-ingress_wait_started >= 120:
+                        self.error = self.error or str(error)
+                        self.stop.set()
                 except Exception as error:
                     self.error = self.error or str(error)
                     self.stop.set()
