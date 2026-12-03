@@ -9,8 +9,8 @@ import cluster_quick
 
 
 def Arguments(config, action, output, *, duration=600, rate=10000, staged=False):
-    if not 1 <= duration <= 3600 or not 1 <= rate <= 100000:
-        raise ValueError('Duration must be 1..3600 seconds and rate 1..100000')
+    if not 1 <= duration <= 7200 or not 1 <= rate <= 100000:
+        raise ValueError('Duration must be 1..7200 seconds and rate 1..100000')
     if 'batch' in config and (type(config['batch']) is not int or not 1 <= config['batch'] <= 10000):
         raise ValueError('Batch must be an integer between 1 and 10000')
     if 'batch' in config and 'batch_ms' in config:

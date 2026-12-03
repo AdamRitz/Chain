@@ -1,0 +1,64 @@
+{
+  "linux_python_tests": {
+    "passed": 301,
+    "filesystem": "linux-native",
+    "seconds": 19.621
+  },
+  "metrics_tests": {
+    "passed": 18
+  },
+  "windows_process_tests": {
+    "passed": 6,
+    "seconds": 8.594
+  },
+  "sender_simulation": {
+    "ok": true,
+    "nodes": 100,
+    "configured_seconds": 70.0,
+    "target_tps": 10000,
+    "actual_send_tps": 9971.204031107585,
+    "error": null,
+    "server": {
+      "accepted": 700000,
+      "duplicates": 1251,
+      "committed": 700000,
+      "busy": 702,
+      "disconnections": 5,
+      "queries": 86600,
+      "requests": 3508,
+      "seconds": 73.07739495
+    },
+    "transaction_file": {
+      "capacity_bytes": 16777200,
+      "prefill_bytes": 16777200,
+      "buffered_bytes": 0,
+      "allocated_bytes": 0,
+      "peak_buffer_bytes": 16777200,
+      "read_bytes": 123200000,
+      "consumed_bytes": 123200000,
+      "read_ms": 32556.101060000008,
+      "max_read_ms": 3266.1421310000096,
+      "empty_waits": 0,
+      "empty_wait_ms": 0.0,
+      "prefill_ms": 682.6949100000093
+    },
+    "sender_process": {
+      "pid": 449,
+      "cpu_seconds": 3.55,
+      "peak_resident_bytes": 53198848
+    }
+  },
+  "two_hour_requirements": {
+    "rate": 10000,
+    "duration": 7200,
+    "warmup": 2,
+    "transactions": 72020000,
+    "dataset_bytes": 12675520000,
+    "minimum_free_bytes_per_node": 37947981824,
+    "process_guard_seconds": 8377
+  },
+  "cloud_updated": false,
+  "two_hour_dataset_generated": false,
+  "native_node_changes": false,
+  "saved_at": "2026-12-03T09:54:36.502675+00:00"
+}

@@ -26,7 +26,7 @@ def Save(path, value):
 def RequiredTransactions(rate, warmup, duration):
     if (type(rate) is not int or not 1 <= rate <= 10000000 or
             any(isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
-                for value in (warmup, duration)) or not 0 <= warmup <= 600 or not .1 <= duration <= 3600):
+                for value in (warmup, duration)) or not 0 <= warmup <= 600 or not .1 <= duration <= 7200):
         raise ValueError('Invalid rate, warmup or measurement duration')
     count = math.ceil(rate * (warmup + duration))
     if not 1 <= count <= 100000000:

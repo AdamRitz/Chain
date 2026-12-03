@@ -27,6 +27,10 @@ class ReadyTests(unittest.TestCase):
         self.assertEqual(command[command.index('--forks')+1], '32')
         self.assertNotIn('--limit', command)
 
+    def test_two_hour_space_check_includes_all_transactions(self):
+        _, variables = ready.Command(self.config, 'check', self.output, duration=7200)
+        self.assertEqual(variables['chain_ready_minimum_free_bytes'], 37947981824)
+
     def test_clean_requires_explicit_plan_and_supports_host_backup_files(self):
         with self.assertRaisesRegex(ValueError, 'explicit cleanup plan'):
             ready.Command(self.config, 'clean', self.output)

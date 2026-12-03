@@ -52,7 +52,7 @@ class ExperimentMetricsTest(unittest.TestCase):
         load = Samples(1)
         load.started, load.started_wall_us = 10, 1_000_000_000
         load.samples[0]['sent_at'] = 10
-        with patch('Experiments.time.monotonic', return_value=20):
+        with patch('Experiments.time.perf_counter', return_value=20):
             self.assertEqual(CheckSamples(cluster, load), 1)
         sample = load.samples[0]
         self.assertEqual(sample['included_at'], 10.5)
@@ -66,7 +66,7 @@ class ExperimentMetricsTest(unittest.TestCase):
         load = Samples(1)
         load.started, load.started_wall_us = 10, 1_000_000_000
         load.samples[0]['sent_at'] = 10
-        with patch('Experiments.time.monotonic', return_value=20):
+        with patch('Experiments.time.perf_counter', return_value=20):
             self.assertEqual(CheckSamples(cluster, load), 1)
         self.assertEqual(load.samples[0]['included_at'], 20)
         self.assertEqual(load.samples[0]['confirmation_time_source'], 'rpc_observed')
@@ -76,7 +76,7 @@ class ExperimentMetricsTest(unittest.TestCase):
         load = Samples(1)
         load.started, load.started_wall_us = 10, 1_000_000_000
         load.samples[0]['sent_at'] = 10
-        with patch('Experiments.time.monotonic', return_value=20):
+        with patch('Experiments.time.perf_counter', return_value=20):
             self.assertEqual(CheckSamples(cluster, load), 1)
         self.assertEqual(load.samples[0]['included_at'], 20)
         self.assertEqual(load.samples[0]['node_committed_at_us'], [999_000_000])
@@ -201,6 +201,36 @@ class ExperimentMetricsTest(unittest.TestCase):
         self.assertEqual(CheckSamples(cluster, load), 1)
         load.samples.extend(Samples(3).samples[1:])
         self.assertEqual(CheckSamples(cluster, load), 2)
+
+    def test_confirmed_history_is_not_scanned_on_every_poll(self):
+        class CountingSamples(list):
+            reads = 0
+            def __getitem__(self, index):
+                self.reads += 1
+                return super().__getitem__(index)
+        load = Samples(100000)
+        for sample in load.samples:
+            sample['included_at'] = 1
+        load.samples = CountingSamples(load.samples)
+        cluster = FakeCluster(lambda index: 'same')
+        self.assertEqual(CheckSamples(cluster, load), 0)
+        load.samples.reads = 0
+        load.samples.extend(Samples(100001).samples[-1:])
+        self.assertEqual(CheckSamples(cluster, load), 1)
+        self.assertLessEqual(load.samples.reads, 2)
+        CheckSamples(cluster, load)
+        self.assertFalse(load.sample_pending)
+
+    def test_unsent_samples_and_query_errors_remain_pending(self):
+        load = Samples(2)
+        load.samples[0]['sent_at'] = None
+        cluster = FakeCluster(lambda index: 'same')
+        with patch.object(cluster, 'All', side_effect=OSError('temporary query failure')):
+            with self.assertRaises(OSError):
+                CheckSamples(cluster, load)
+        self.assertEqual(CheckSamples(cluster, load), 1)
+        load.samples[0]['sent_at'] = 1
+        self.assertEqual(CheckSamples(cluster, load), 1)
 
 
 if __name__ == '__main__':

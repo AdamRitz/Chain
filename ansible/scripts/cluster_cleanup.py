@@ -170,15 +170,15 @@ def Snapshot(path, *, contents=True):
             'root_inode': path.stat().st_ino}
 
 
-def Unchanged(path, previous):
-    # Linux ctime changes on writes even when a program restores size and mtime.
-    # The audit already read every byte; deletion rechecks the complete file list,
-    # inode, type, size, mtime and ctime without reading those bytes again.
-    if previous and previous.get('metadata_sha256'):
+def Unchanged(path, previous, *, contents=True):
+    # Some filesystems give two rapid same-sized writes the same timestamps.
+    # Check contents once during apply, then metadata immediately before removal.
+    if not contents and previous and previous.get('metadata_sha256'):
         current = Snapshot(path, contents=False)
         return current.get('metadata_sha256') == previous['metadata_sha256']
     current = Snapshot(path)
-    current.pop('metadata_sha256', None)
+    if previous and 'metadata_sha256' not in previous:
+        current.pop('metadata_sha256', None)
     return current == previous
 
 
@@ -306,7 +306,7 @@ def Apply(audit):
                 else:
                     # Recheck ancestors immediately before fd-based recursive removal.
                     Ordinary(path)
-                    if not Unchanged(path, previous['snapshot']):
+                    if not Unchanged(path, previous['snapshot'], contents=False):
                         row.update(status='skipped', reason='Directory changed during process inspection')
                         report['paths'].append(row)
                         continue

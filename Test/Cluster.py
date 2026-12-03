@@ -17,6 +17,8 @@ from NetworkTest import ExeName, Frame, ReadAll, FLAGS
 MAX_STATS_RESPONSE_BYTES = 256 * 1024
 # State replies include at most 100,000 test-funding public keys (about 6.7 MB).
 MAX_STATE_RESPONSE_BYTES = 8 * 1024 * 1024
+# Up to 128 positions with 64-bit heights and commit timestamps.
+MAX_POSITION_RESPONSE_BYTES = 32 * 1024
 
 
 def ReadInventory(path):
@@ -92,7 +94,8 @@ class NodeClient:
                     self.socket.sendall(b'\x02')
                 self.socket.sendall(Frame(kind, payload))
                 response, size = struct.unpack('<BI', ReadAll(self.socket, 5))
-                limit = {13: MAX_STATS_RESPONSE_BYTES, 35: MAX_STATE_RESPONSE_BYTES}.get(kind, 16384)
+                limit = {13: MAX_STATS_RESPONSE_BYTES, 31: MAX_POSITION_RESPONSE_BYTES,
+                         35: MAX_STATE_RESPONSE_BYTES}.get(kind, 16384)
                 if response != kind+1 or size > limit:
                     raise ValueError('Invalid measurement response')
                 data = ReadAll(self.socket, size)

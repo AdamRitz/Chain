@@ -32,6 +32,29 @@ def RunLoad(pipe, options):
     if initial.get('stop'):
         load.stop.set()
     revision = initial.get('refresh', 0)
+    control_stop = threading.Event()
+    control_lock = threading.Lock()
+
+    def ReceiveControl():
+        nonlocal targets, refreshed, revision
+        # Keep consuming controls even while a full statistics pipe waits for
+        # the parent. There is only one reader and one writer per pipe end.
+        try:
+            while not control_stop.is_set():
+                if not pipe.poll(.05):
+                    continue
+                message = pipe.recv()
+                with control_lock:
+                    revision = message.get('refresh', revision)
+                    targets, refreshed = tuple(message['targets']), time.perf_counter()
+                    view.offline = frozenset(message['offline'])
+                if message.get('stop'):
+                    load.stop.set()
+        except (EOFError, OSError):
+            load.stop.set()
+
+    receiver = threading.Thread(target=ReceiveControl, name='transaction-control', daemon=True)
+    receiver.start()
     thread = threading.Thread(target=load.Run, name='transaction-load', daemon=True)
     published = late_cursor = 0
     unsent = set()
@@ -40,20 +63,16 @@ def RunLoad(pipe, options):
     peak_memory = 0
     thread.start()
     try:
-        next_update = 0
+        next_update, last_revision = 0, revision
         while True:
-            if pipe.poll(.02):
-                message = pipe.recv()
-                if message.get('refresh', 0) != revision:
-                    revision = message['refresh']
-                    next_update = 0
-                if message.get('stop'):
-                    load.stop.set()
-                targets, refreshed = tuple(message['targets']), time.perf_counter()
-                view.offline = frozenset(message['offline'])
+            with control_lock:
+                current_revision = revision
+            if current_revision != last_revision:
+                last_revision, next_update = current_revision, 0
             done = not thread.is_alive()
             now = time.perf_counter()
             if not done and now < next_update:
+                control_stop.wait(min(.02, next_update-now))
                 continue
             next_update = now+.1
             with load.lock:
@@ -77,7 +96,7 @@ def RunLoad(pipe, options):
             while True:
                 try: failures.append(failed.get_nowait())
                 except queue.Empty: break
-            progress.update(samples=updates, late_ms=late, failed_ingress=failures, done=done, refresh=revision,
+            progress.update(samples=updates, late_ms=late, failed_ingress=failures, done=done, refresh=current_revision,
                 finished=getattr(load, 'finished', None),
                 file_read=load.FileStats(), feed_finished=load.feed_finished,
                 sender_process={'pid': os.getpid(), 'cpu_seconds': sum(process.cpu_times()[:2])-cpu_start,
@@ -89,6 +108,8 @@ def RunLoad(pipe, options):
         load.stop.set()
     finally:
         load.stop.set()
+        control_stop.set()
+        receiver.join(1)
         thread.join(35)
         pipe.close()
 
@@ -134,7 +155,8 @@ class ProcessLoad(Load):
             process.start(); started = True
             child.close()
             last_targets, next_refresh, stopped_at = None, 0, None
-            done = False
+            done, control_open = False, True
+            last_progress = time.perf_counter()
             while not done:
                 now = time.perf_counter()
                 selector = getattr(self.cluster, 'select_ingress', None)
@@ -146,8 +168,13 @@ class ProcessLoad(Load):
                     targets = last_targets[0] if last_targets else ()
                 offline = tuple(sorted(self.cluster.offline))
                 current = (targets, offline, self.stop.is_set(), self.requested_refresh)
-                if current != last_targets or now >= next_refresh:
-                    parent.send({'targets': targets, 'offline': offline, 'stop': current[2], 'refresh': current[3]})
+                if control_open and (current != last_targets or now >= next_refresh):
+                    try:
+                        parent.send({'targets': targets, 'offline': offline, 'stop': current[2], 'refresh': current[3]})
+                    except (BrokenPipeError, OSError):
+                        # The child can finish between a poll and this update.
+                        # Its final statistics may still be waiting to be read.
+                        control_open = False
                     last_targets, next_refresh = current, now+.1
                 if current[2] and stopped_at is None:
                     stopped_at = now
@@ -155,6 +182,7 @@ class ProcessLoad(Load):
                     raise TimeoutError('Transaction process did not finish delivery')
                 if parent.poll(.02):
                     row = parent.recv()
+                    last_progress = time.perf_counter()
                     with self.lock:
                         for key in ('started', 'started_wall_us', 'sent', 'wire_transactions', 'retry_batches',
                                     'retry_transactions', 'ingress_transactions', 'admission', 'sender_process', 'file_read', 'feed_finished'):
@@ -177,9 +205,15 @@ class ProcessLoad(Load):
                     if done:
                         self.finished = row['finished']
                 elif not process.is_alive():
+                    if parent.poll():
+                        continue
                     raise RuntimeError(f'Transaction process exited without final statistics ({process.exitcode})')
+                if not done and time.perf_counter()-last_progress > 30:
+                    raise TimeoutError('Transaction process produced no statistics for 30 seconds')
+        except EOFError:
+            self.error = self.error or 'Transaction process closed without final statistics'
         except Exception as error:
-            self.error = str(error)
+            self.error = self.error or str(error)
         finally:
             if started:
                 if process.is_alive():

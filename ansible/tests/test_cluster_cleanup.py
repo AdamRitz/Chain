@@ -167,12 +167,23 @@ class CleanupTests(unittest.TestCase):
             output.write(b'changed')
         self.assertEqual(cleanup.Apply(audit)['paths'][0]['status'], 'skipped')
 
-    def test_apply_does_not_read_audited_file_contents_again(self):
+    def test_apply_reads_contents_once_and_does_not_repeat_before_removal(self):
         audit = cleanup.Audit(self.plan)
         original = cleanup.FileHash
         with mock.patch.object(cleanup, 'FileHash', wraps=original) as hashed:
             self.assertTrue(cleanup.Apply(audit)['ok'])
-        self.assertEqual([call.args[0] for call in hashed.call_args_list], [self.backup])
+        self.assertEqual([call.args[0] for call in hashed.call_args_list], [self.backup, self.target/'object.o'])
+
+    def test_same_size_content_change_is_detected_when_timestamps_match(self):
+        audit = cleanup.Audit(self.plan)
+        (self.target/'object.o').write_bytes(b'change')
+        # Model coarse filesystem timestamps: the metadata digest can match,
+        # but the content digest must still prevent removal.
+        current = cleanup.Snapshot(self.target)
+        audit['paths'][0]['snapshot']['metadata_sha256'] = current['metadata_sha256']
+        audit['audit_sha256'] = cleanup.Digest({k:v for k,v in audit.items() if k != 'audit_sha256'})
+        self.assertEqual(cleanup.Apply(audit)['paths'][0]['status'], 'skipped')
+        self.assertTrue(self.target.exists())
 
     def test_write_with_restored_size_and_mtime_is_detected(self):
         member = self.target / 'object.o'

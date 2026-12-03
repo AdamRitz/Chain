@@ -223,7 +223,7 @@ def Validate(context):
                               ('query_workers', 1, 128), ('batch', 1, 10000)):
         if type(context.get(key)) is not int or not lower <= context[key] <= upper:
             raise ValueError('Invalid ' + key)
-    for key, lower, upper in (('duration', .1, 3600), ('warmup', 0, 600), ('drain_seconds', .1, 600),
+    for key, lower, upper in (('duration', .1, 7200), ('warmup', 0, 600), ('drain_seconds', .1, 600),
                               ('poll_seconds', .01, 60), ('sample_hz', .1, 128), ('metrics_period', .1, 60)):
         value = context.get(key)
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not lower <= value <= upper:
@@ -260,8 +260,8 @@ def Validate(context):
             raise ValueError('Invalid ' + key)
     if type(context.get('early_stop_windows', 3)) is not int or not 1 <= context.get('early_stop_windows', 3) <= 20:
         raise ValueError('Invalid early_stop_windows')
-    if ProcessGuardSeconds(context) > 7200:
-        raise ValueError('Load, file prefill and cleanup exceed the two-hour process guard')
+    if ProcessGuardSeconds(context) > 14400:
+        raise ValueError('Load, file prefill and cleanup exceed the four-hour process guard')
     count = sum(math.ceil(rate*(context['warmup'] + context['duration'])) for rate in rates)
     if count < 1 or Path(context['dataset']).stat().st_size % 176 or Path(context['dataset']).stat().st_size < count * 176:
         raise ValueError('Prepared dataset is too small')

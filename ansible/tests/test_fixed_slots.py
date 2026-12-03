@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'scripts'))
 from cluster_benchmark import ResolveFixedSchedule, ValidateRuntimeSettings, RuntimeSettingsError, ProcessGuardSeconds
 from test_funding import FixedNetworkId
 from fixed_slots_test import Arguments
+from cluster_quick import RequiredTransactions
 
 
 class FixedSlotsTest(unittest.TestCase):
@@ -53,6 +54,9 @@ class FixedSlotsTest(unittest.TestCase):
             self.assertEqual(hour[hour.index('--read-prefill-mib')+1], '4096')
             self.assertEqual(hour[hour.index('--drain-seconds')+1], '120')
             with patch('fixed_slots_test.cluster_matrix.QuickArguments', return_value=list(original)):
+                two_hours = Arguments(config, 'test', root/'two-hours', duration=7200)
+            self.assertEqual(two_hours[two_hours.index('--duration')+1], '7200')
+            with patch('fixed_slots_test.cluster_matrix.QuickArguments', return_value=list(original)):
                 timed = Arguments({**config, 'batch_ms': 100}, 'test', root/'timed', rate=12000)
             self.assertEqual(timed[timed.index('--batch')+1], '1200')
             for invalid in (True, 0, 10001, 1.5):
@@ -82,6 +86,9 @@ class FixedSlotsTest(unittest.TestCase):
                    'readiness_timeout': 300, 'consensus_timeout': 240}
         self.assertEqual(ProcessGuardSeconds(context), 4897)
         self.assertEqual(ProcessGuardSeconds({**context, 'duration': 600}), 3600)
+        self.assertEqual(ProcessGuardSeconds({**context, 'duration': 7200}), 8497)
+        self.assertEqual(ProcessGuardSeconds({**context, 'duration':7200, 'readiness_timeout':180}), 8377)
+        self.assertEqual(RequiredTransactions(10000, 2, 7200), 72020000)
 
     def test_network_identity_binds_round_and_slot(self):
         base = '12'*32

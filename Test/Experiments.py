@@ -60,6 +60,7 @@ class Load:
         self.every = max(1, int(rate/sample_hz))
         self.samples, self.sent, self.wire_transactions = [], 0, 0
         self.sample_cursor = 0
+        self.sample_pending, self.sample_registered = collections.deque(), 0
         self.ingress_transactions, self.retry_batches, self.retry_transactions = collections.Counter(), 0, 0
         self.admission = {}
         self.lock, self.stop = threading.Lock(), threading.Event()
@@ -200,15 +201,21 @@ def CheckSamples(cluster, load, flush=False):
     if cluster.offline:
         return 0
     with load.lock:
-        size = len(load.samples)
-        cursor = load.sample_cursor % size if size else 0
+        if not hasattr(load, 'sample_pending'):
+            load.sample_pending, load.sample_registered = collections.deque(), 0
+        load.sample_pending.extend(range(load.sample_registered, len(load.samples)))
+        load.sample_registered = len(load.samples)
         pending = []
-        for offset in range(size):
-            index = (cursor + offset) % size
+        for _ in range(len(load.sample_pending)):
+            index = load.sample_pending.popleft()
             sample = load.samples[index]
-            if sample['included_at'] is None and sample.get('sent_at', 0) is not None:
+            if sample['included_at'] is not None:
+                continue
+            # Retain unresolved indices, including on an RPC exception. Once a
+            # sample confirms it is removed on the next pass, never rescanned.
+            load.sample_pending.append(index)
+            if sample.get('sent_at', 0) is not None:
                 pending.append(sample)
-                load.sample_cursor = (index + 1) % size
                 if not flush and len(pending) == 128:
                     break
     if not pending:

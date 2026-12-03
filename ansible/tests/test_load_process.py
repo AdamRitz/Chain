@@ -7,13 +7,97 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]/'Test'))
-from LoadProcess import ProcessLoad
+from LoadProcess import ProcessLoad, RunLoad
 from test_transaction_sender import AdmissionPeer, Transaction
 
 
 class LoadProcessTests(unittest.TestCase):
+    def test_child_exit_during_control_update_keeps_final_statistics(self):
+        class FakeProcess:
+            exitcode = 0
+            active = True
+            def start(self): pass
+            def is_alive(self): return self.active
+            def join(self, *args): self.active = False
+            def close(self): pass
+        class Pipe:
+            def send(self, value): raise BrokenPipeError('child already finished')
+            def poll(self, *args): return True
+            def recv(self):
+                return {'started':0, 'started_wall_us':None, 'sent':0, 'wire_transactions':0,
+                    'retry_batches':0, 'retry_transactions':0, 'ingress_transactions':{}, 'admission':{},
+                    'sender_process':{}, 'file_read':{}, 'feed_finished':None,
+                    'error':'missing.bin', 'samples':[], 'late_ms':[], 'refresh':0,
+                    'failed_ingress':[], 'done':True, 'finished':1}
+            def close(self): pass
+        context = mock.Mock()
+        context.Pipe.return_value = (Pipe(), Pipe())
+        context.Process.return_value = FakeProcess()
+        with AdmissionPeer() as peer, tempfile.TemporaryDirectory() as temporary:
+            load = self.MakeLoad(peer, Path(temporary))
+            with mock.patch('LoadProcess.multiprocessing.get_context', return_value=context):
+                load.Run()
+            self.assertEqual(load.error, 'missing.bin')
+            self.assertTrue(load.process_done)
+            context.Process.return_value.active = True
+            context.Pipe.return_value[0].poll = lambda *args: False
+            context.Pipe.return_value[0].send = lambda value: None
+            clock = iter([100, 100, 131])
+            with mock.patch('LoadProcess.multiprocessing.get_context', return_value=context), \
+                 mock.patch('LoadProcess.time.perf_counter', side_effect=lambda: next(clock, 131)):
+                unresponsive = self.MakeLoad(peer, Path(temporary))
+                unresponsive.Run()
+            self.assertIn('no statistics for 30 seconds', unresponsive.error)
+            self.assertTrue(unresponsive.process_done)
+
+    def test_full_statistics_pipe_keeps_receiving_stop_controls(self):
+        # A large progress message blocks until the parent reads it. The stop
+        # instruction must still reach Load while that write is blocked.
+        sent, stopped = threading.Event(), threading.Event()
+        class FakeLoad:
+            def __init__(self, view, **options):
+                self.lock, self.stop = threading.Lock(), threading.Event()
+                self.samples, self.late_ms = [], []
+                self.started = self.sent = self.wire_transactions = self.retry_batches = self.retry_transactions = 0
+                self.ingress_transactions, self.admission = {}, {'large':bytes(2*1024*1024)}
+                self.error = self.feed_finished = None
+            def Run(self):
+                self.started = time.perf_counter()
+                if self.stop.wait(5):
+                    stopped.set()
+                self.finished = time.perf_counter()
+            def FileStats(self): return {}
+        class ObservedPipe:
+            def __init__(self, pipe): self.pipe = pipe
+            def poll(self, *args): return self.pipe.poll(*args)
+            def recv(self): return self.pipe.recv()
+            def close(self): self.pipe.close()
+            def send(self, value):
+                sent.set()
+                self.pipe.send(value)
+        parent, child = multiprocessing.Pipe()
+        parent.send({'targets': [0], 'offline': [], 'refresh': 0})
+        with mock.patch('LoadProcess.Load', FakeLoad):
+            thread = threading.Thread(target=RunLoad, args=(ObservedPipe(child),
+                {'nodes':[{'id':'node'}], 'count':1, 'sample_every':1}), daemon=True)
+            thread.start()
+            try:
+                self.assertTrue(sent.wait(2))
+                parent.send({'targets':[0], 'offline':[], 'stop':True, 'refresh':1})
+                self.assertTrue(stopped.wait(1), 'Stop control was blocked by a full statistics pipe')
+                while thread.is_alive():
+                    if parent.poll(.1):
+                        row = parent.recv()
+                        if row['done']: break
+                thread.join(2)
+                self.assertFalse(thread.is_alive())
+            finally:
+                parent.close()
+                thread.join(2)
+
     def MakeLoad(self, peer, root, count=200, rate=100):
         dataset = root/'transactions.bin'
         dataset.write_bytes(b''.join(Transaction(n) for n in range(1, count+1)))
@@ -100,9 +184,11 @@ class LoadProcessTests(unittest.TestCase):
         with AdmissionPeer() as peer, tempfile.TemporaryDirectory() as temporary:
             load = self.MakeLoad(peer, Path(temporary))
             load.dataset = Path(temporary)/'missing.bin'
-            thread = self.Start(load)
+            thread = threading.Thread(target=load.Run)
+            thread.start()
             try:
-                thread.join(5)
+                thread.join(15)
+                self.assertFalse(thread.is_alive())
                 self.assertTrue(load.error)
                 self.assertIn('missing.bin', load.error)
                 self.assertEqual(load.sent, 0)

@@ -249,6 +249,28 @@ class DistributionTests(unittest.TestCase):
 
 
 class ControlTests(unittest.TestCase):
+    def test_two_hour_measurement_starts_with_a_later_process_expiry(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            release_dir = root/'releases/current'
+            release_dir.mkdir(parents=True)
+            (release_dir/'.chain-release.json').write_text('{}')
+            helper = mock.Mock()
+            helper.Handle.return_value = {'pid':12345, 'created':100, 'binary':'/node', 'command':['/node']}
+            request = {'action':'start', 'root':str(root/'cases'), 'run':'two-hours', 'node':'node001',
+                'run_group':'two-hours', 'owner':'a'*32, 'release_root':str(release_dir.parent),
+                'release_dir':str(release_dir), 'arguments':['--port','18089','--bind','127.0.0.1'],
+                'genesis':{}, 'guard_seconds':8377}
+            with mock.patch.object(worker, 'Worker', return_value=helper), \
+                 mock.patch.object(worker, 'WaitBindablePort', return_value=0), \
+                 mock.patch.object(worker.subprocess, 'Popen', return_value=SimpleNamespace(pid=23456)) as launch, \
+                 mock.patch('psutil.Process') as process:
+                process.return_value.create_time.return_value = 200
+                self.assertEqual(worker.One(request)['pid'], 12345)
+            command = launch.call_args.args[0]
+            self.assertEqual(command[command.index('--seconds')+1], '8377')
+            self.assertGreater(int(command[command.index('--seconds')+1]), 7200+120)
+
     def test_stopping_an_already_stopped_service_is_idempotent(self):
         with mock.patch.object(control, 'Validate', return_value=['/node']), \
              mock.patch.object(control, 'Status', return_value={'active': False}), \

@@ -152,7 +152,7 @@ class IngressTests(unittest.TestCase):
                                    failed_ingress=router.Failed, ingress_workers=2)
             view.nodes[5].update(host=old.host, port=old.port)
             view.nodes[7].update(host=new.host, port=new.port)
-            load = Load(view, path, 100000, .00002, 'steady', 'shard', 100000, batch=2, parallel_ingress=True)
+            load = Load(view, path, 20, .1, 'steady', 'shard', 20, batch=2, parallel_ingress=True)
             load.Run()
             self.assertIsNone(load.error)
             self.assertEqual((load.sent, load.wire_transactions, load.retry_batches), (2, 2, 1))

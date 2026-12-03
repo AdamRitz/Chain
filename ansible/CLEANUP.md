@@ -86,7 +86,7 @@ python3 -B cluster_cleanup.py apply --audit /var/tmp/cleanup-audit-001.json --ou
 
 输入文件也使用绝对路径，例如 `--plan /var/tmp/plan.json`。审计记录实际路径、文件数、字节数、inode、时间、目录 SHA256，以及 `/proc` 的 `cmdline`、`exe`、`cwd`、`fd`、`maps` 引用。报告只记录 PID 和引用类型，不保存命令行内容。每个普通文件计算完整 SHA256，大目录需要相应磁盘读取时间。
 
-审计时读取文件内容一次。删除前检查完整文件列表、inode、类型、大小、mtime 和 ctime；不再重复读取已审计的文件内容。进程引用每阶段统一扫描一次。旧审计文件没有元数据摘要时仍使用完整 SHA256 复核。结果包含 `removed`、`already_absent`、`skipped`、`failed` 和磁盘清理前后容量。`skipped` 或 `failed` 会返回非零退出码；其余已删除目录的结果仍会保存。删除后可用同一审计文件重复执行，输出改用新名称。
+审计和删除阶段各读取文件内容一次，以发现相同大小、相同时间戳的内容变化。执行删除前再次检查完整文件列表、inode、类型、大小、mtime 和 ctime，省去原来的第三次完整读取。进程引用每阶段统一扫描一次。旧审计文件没有元数据摘要时仍使用完整 SHA256 复核。结果包含 `removed`、`already_absent`、`skipped`、`failed` 和磁盘清理前后容量。`skipped` 或 `failed` 会返回非零退出码；其余已删除目录的结果仍会保存。删除后可用同一审计文件重复执行，输出改用新名称。
 
 ## Ansible 批量执行
 

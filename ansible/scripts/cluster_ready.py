@@ -9,7 +9,7 @@ import uuid
 
 
 def Command(config, action, output, *, duration=3600, rate=10000, forks=32, limit=None):
-    if action not in ('check', 'clean') or not 1 <= duration <= 3600 or not 1 <= rate <= 100000:
+    if action not in ('check', 'clean') or not 1 <= duration <= 7200 or not 1 <= rate <= 100000:
         raise ValueError('Invalid readiness action, duration or rate')
     if not 1 <= forks <= 256:
         raise ValueError('Forks must be between 1 and 256')

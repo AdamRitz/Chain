@@ -81,6 +81,23 @@ class StatsResponseTests(unittest.TestCase):
         self.assertEqual(reply.received, 5)
         self.assertTrue(reply.closed)
 
+    def test_sample_positions_accept_large_heights_and_reject_oversize_frames(self):
+        positions = [{'height': 2**64-1, 'block': 'a'*64, 'committed_at_us': 2**63-1}]*128
+        payload = json.dumps(positions, separators=(',', ':')).encode()
+        self.assertGreater(len(payload), 16384)
+        reply = ReplySocket(32, payload)
+        client = Cluster.NodeClient(NODE)
+        self.addCleanup(client.Close)
+        with mock.patch.object(Cluster.socket, 'create_connection', return_value=reply):
+            self.assertEqual(client.Query(31, bytes(128*32)), positions)
+        client.Close()
+        reply = ReplySocket(32, announced_size=Cluster.MAX_POSITION_RESPONSE_BYTES+1)
+        with mock.patch.object(Cluster.socket, 'create_connection', return_value=reply):
+            with self.assertRaisesRegex(ValueError, 'Invalid measurement response'):
+                client.Query(31, bytes(128*32))
+        self.assertEqual(reply.received, 5)
+        self.assertTrue(reply.closed)
+
     def test_state_query_accepts_funding_wallets_above_16k(self):
         state = {'state_hash': 'a'*64, 'transactions': 2916608,
                  'test_funding': {'enabled': True, 'chain_id': 'b'*64,

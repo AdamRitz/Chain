@@ -215,8 +215,8 @@ def One(request):
             raise ValueError('Missing node bind address')
         bind_address = str(ipaddress.ip_address(arguments[bind_index] if bind_index is not None else '0.0.0.0'))
         lifetime = int(request.get('guard_seconds', 300))
-        if not 30 <= lifetime <= 7200:
-            raise ValueError('Guard lifetime must be between 30 and 7200 seconds')
+        if not 30 <= lifetime <= 14400:
+            raise ValueError('Guard lifetime must be between 30 and 14400 seconds')
         work.update(binary=str(release / 'bin' / 'boost'), genesis=request['genesis'], arguments=arguments,
                     restart=restart)
         if request.get('test_funding'):
