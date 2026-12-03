@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'Test'))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from TransactionIngress import OrdinaryIngress
 from Experiments import Load
+from test_transaction_sender import AdmissionPeer
 
 
 def Nodes(count=12):
@@ -115,45 +116,48 @@ class IngressTests(unittest.TestCase):
         router = OrdinaryIngress(Nodes(), ['n5', 'n6'], clock=lambda: clock[0])
         router.Update(Rows())
         router.Failed(5)
-        self.assertEqual(router.Targets(), (6, 7))
+        self.assertEqual(router.Targets(), (7, 6))
         clock[0] += 5
         router.Update(Rows())
-        self.assertEqual(router.Targets(), (6, 7))
+        self.assertEqual(router.Targets(), (7, 6))
+
+    def test_repeated_rotations_keep_wallets_in_their_original_position(self):
+        count = 100
+        router = OrdinaryIngress(Nodes(count), ['n5', 'n6', 'n7', 'n8'])
+        router.Update(Rows(count=count))
+        previous = router.Targets()
+        wallets = [index.to_bytes(32, 'little') for index in range(1024)]
+        for replaced in (5, 6, 7, 8, 4, 5, 6, 7):
+            committee = (0, 1, 2, 3, replaced)
+            router.Update(Rows(committee, count=count))
+            active = router.Targets()
+            for position, old in enumerate(previous):
+                if old not in committee:
+                    self.assertEqual(active[position], old)
+            owners = [active[int.from_bytes(wallet[:8], 'little') % len(active)] for wallet in wallets]
+            self.assertEqual([owners.count(index) for index in active], [256]*4)
+            previous = active
 
     def test_retry_uses_same_signed_bytes_and_counts_unique_transactions_once(self):
         router = OrdinaryIngress(Nodes(), ['n5', 'n6'])
         router.Update(Rows())
-        failures, accepted = [], []
-        class Connection:
-            def __init__(self, endpoint): self.endpoint, self.replies = endpoint, bytearray()
-            def setsockopt(self, *args): pass
-            def settimeout(self, *args): pass
-            def close(self): pass
-            def recv(self, size):
-                data = bytes(self.replies[:size]); del self.replies[:size]
-                return data
-            def sendall(self, data):
-                if len(data) == 1: return
-                if self.endpoint[1] == 10005:
-                    failures.append(data[5:]);raise ConnectionResetError('fixture')
-                accepted.append(data[5:])
-                count = len(data[5:])//176
-                self.replies.extend(struct.pack('<BI', 45, count)+bytes(count))
-        with tempfile.TemporaryDirectory() as temporary:
+        def Fail(peer, connection, number):
+            peer.Read(connection)
+        with AdmissionPeer(Fail) as old, AdmissionPeer() as new, tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary)/'tx.bin'
-            # Account 0 chooses target 5, then retries at ordinary target 6.
+            # Account 0 keeps position 0 when failed node 5 is replaced by node 7.
             record = bytes(32)+bytes(144)
             path.write_bytes(record*2)
             view = SimpleNamespace(nodes=Nodes(), offline=set(), select_ingress=router.Targets,
                                    failed_ingress=router.Failed, ingress_workers=2)
+            view.nodes[5].update(host=old.host, port=old.port)
+            view.nodes[7].update(host=new.host, port=new.port)
             load = Load(view, path, 100000, .00002, 'steady', 'shard', 100000, batch=2, parallel_ingress=True)
-            with mock.patch('TransactionSender.socket.create_connection', side_effect=lambda endpoint, **kwargs: Connection(endpoint)), \
-                 mock.patch('TransactionSender.select.select', side_effect=lambda readers, *args: ([c for c in readers if c.replies], [], [])):
-                load.Run()
+            load.Run()
             self.assertIsNone(load.error)
             self.assertEqual((load.sent, load.wire_transactions, load.retry_batches), (2, 2, 1))
-            self.assertEqual(failures, accepted)
-            self.assertEqual(load.ingress_transactions, {'n6': 2})
+            self.assertEqual(old.requests, new.requests)
+            self.assertEqual(load.ingress_transactions, {'n7': 2})
 
 
 if __name__ == '__main__':

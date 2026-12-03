@@ -166,21 +166,17 @@ class WorkBenchmarkTests(unittest.TestCase):
         self.assertTrue(benchmark.ElectionAdopted(rows, elected))
 
     def test_sender_uses_next_dataset_segment_and_sample_hashes(self):
-        with tempfile.TemporaryDirectory() as temporary:
+        from test_transaction_sender import AdmissionPeer
+        with AdmissionPeer() as peer, tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary)/'tx.bin'
             records = [bytes([n])*176 for n in range(1, 5)]
             path.write_bytes(b''.join(records))
-            connection = mock.MagicMock()
-            connection.recv.side_effect = [struct.pack('<BI', 45, 2), bytes(2)]
-            view = SimpleNamespace(nodes=[{'host': 'unused', 'port': 1}], offline=set())
-            load = Load(view, path, 100000, .00002, 'steady', 'shard', 100000,
+            load = Load(peer.Cluster(), path, 100000, .00002, 'steady', 'shard', 100000,
                         batch=2, dataset_offset=2)
-            with mock.patch('TransactionSender.socket.create_connection', return_value=connection), \
-                 mock.patch('TransactionSender.select.select', return_value=([connection], [], [])):
-                load.Run()
+            load.Run()
             self.assertIsNone(load.error)
             self.assertEqual(load.sent, 2)
-            self.assertEqual(connection.sendall.call_args_list[-1].args[0][5:], b''.join(records[2:]))
+            self.assertEqual(peer.requests, [b''.join(records[2:])])
             self.assertEqual([row['dataset_index'] for row in load.samples], [2, 3])
             self.assertEqual([row['hash'] for row in load.samples], [record[80:112].hex() for record in records[2:]])
 

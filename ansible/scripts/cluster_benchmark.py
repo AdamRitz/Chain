@@ -128,10 +128,13 @@ def ValidateRuntimeSettings(settings, rows):
 
 
 class LowTpsStop:
-    """Stop after three slow 15-second windows with increasing transaction backlog."""
-    def __init__(self, rate, warmup, *, ratio=.7, start=30, window=15, windows=3):
+    """Stop when low TPS and increasing backlog persist for at least two minutes."""
+    def __init__(self, rate, warmup, *, ratio=.7, start=30, window=15, windows=3, slow_seconds=120):
+        if not math.isfinite(slow_seconds) or slow_seconds < 120:
+            raise ValueError('early_stop_slow_seconds must be at least 120 seconds')
         self.rate, self.warmup, self.ratio = rate, warmup, ratio
         self.start, self.window, self.windows = start, window, windows
+        self.slow_seconds = slow_seconds
         self.previous, self.slow = None, []
 
     def __call__(self, point):
@@ -150,6 +153,7 @@ class LowTpsStop:
         elapsed = current['seconds'] - self.previous['seconds']
         if elapsed < self.window:
             return None
+        duration = elapsed
         common_throughput = (current['transactions'] - self.previous['transactions']) / elapsed
         throughput = common_throughput
         rates = None
@@ -168,9 +172,11 @@ class LowTpsStop:
                 return None
             rates = [count/seconds for seconds, count in differences]
             throughput = min(rates)
+            duration = min(duration, min(seconds for seconds, count in differences))
         growth = current['backlog'] - self.previous['backlog']
         record = {'begin_seconds': self.previous['seconds'], 'end_seconds': current['seconds'],
-                  'tps': throughput, 'common_tps': common_throughput, 'backlog_growth': growth}
+                  'tps': throughput, 'common_tps': common_throughput, 'backlog_growth': growth,
+                  'duration_seconds': duration}
         if rates is not None:
             record.update(node_median_tps=statistics.median(rates), slowest_node_index=rates.index(throughput),
                           time_source='node_head_sample')
@@ -179,10 +185,12 @@ class LowTpsStop:
             self.slow.append(record)
         else:
             self.slow.clear()
-        if len(self.slow) < self.windows:
+        slow_duration = sum(row['duration_seconds'] for row in self.slow)
+        if len(self.slow) < self.windows or slow_duration < self.slow_seconds:
             return None
         return {'reason': 'TPS below threshold and transaction backlog increased in consecutive windows',
-                'threshold_tps': self.rate * self.ratio, 'windows': self.slow[-self.windows:]}
+                'threshold_tps': self.rate * self.ratio, 'slow_seconds': slow_duration,
+                'required_slow_seconds': self.slow_seconds, 'windows': list(self.slow)}
 
 
 def Validate(context):
@@ -232,6 +240,7 @@ def Validate(context):
         raise ValueError('Invalid ingress_exclude_committee')
     for key, default, lower, upper in (('early_stop_ratio', .7, .01, .99),
             ('early_stop_start_seconds', 30, 0, 600), ('early_stop_window_seconds', 15, .1, 600),
+            ('early_stop_slow_seconds', 120, 120, 3600),
             ('max_backlog_growth', 10, 0, 10000000)):
         value = context.get(key, default)
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not lower <= value <= upper:
@@ -784,7 +793,8 @@ def Run(context):
             if context.get('early_stop_enabled', True):
                 parameters['stop_when'] = LowTpsStop(rate, context['warmup'],
                     ratio=context.get('early_stop_ratio', .7), start=context.get('early_stop_start_seconds', 30),
-                    window=context.get('early_stop_window_seconds', 15), windows=context.get('early_stop_windows', 3))
+                    window=context.get('early_stop_window_seconds', 15), windows=context.get('early_stop_windows', 3),
+                    slow_seconds=context.get('early_stop_slow_seconds', 120))
             cluster.cached_stats = None
             metrics = Experiments.LoadCase(cluster, {'rate': rate, 'suite': 'throughput'},
                                            parameters, context['dataset'], genesis, case_output)

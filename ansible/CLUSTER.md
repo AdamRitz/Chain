@@ -55,7 +55,7 @@ python -B ansible/scripts/cluster_quick.py prepare `
 
 数据正文只上传到 Linux 控制机，再通过四个注入节点发送。10,000 TPS、预热 2 秒、测量 300 秒需要 3,020,000 笔交易，即 531,520,000 字节。提前准备更多交易后可复用同一文件的前缀。
 
-默认早停规则：正式测量满 30 秒后，连续三个至少 15 秒的窗口内 TPS 低于输入目标的 70%，且每个窗口积压增加，则停止发送并执行收集和清理。可通过 `--early-stop-ratio`、`--early-stop-start-seconds`、`--early-stop-window-seconds`、`--early-stop-windows` 调整；`--no-early-stop` 关闭早停。
+默认早停规则：正式测量满 30 秒后开始检查，每 15 秒计算一次 TPS 和积压变化。TPS 低于输入目标的 70% 且积压持续增加，连续满 120 秒后停止发送并执行收集和清理。TPS 恢复或积压不再增长时，重新计时。`--early-stop-slow-seconds` 设置持续时间，默认及最小值均为 120 秒；旧计划中较少的 `--early-stop-windows` 也须满足这项时间要求。`--early-stop-ratio`、`--early-stop-start-seconds`、`--early-stop-window-seconds`、`--early-stop-windows` 分别控制阈值、开始检查时间、采样窗口和最少窗口数量；`--no-early-stop` 关闭早停。结果保存实际持续时间和参与判断的各窗口。节点采样时间存在时，用它计算经过时间，缓存统计和查询等待不增加持续时间。
 
 100 台、degree 8 的普通连接共 400 条；出块者另外保持五人直连。已有同一计划时使用 `--plan`，连接图和测试端口保持一致。SSH 凭据使用独立 inventory、Ansible Vault 或 `--extra-vars-file`。
 

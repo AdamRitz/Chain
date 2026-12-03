@@ -129,11 +129,11 @@ bash scripts/Build-Linux.sh --install
 
 中央处理器（Central Processing Unit，CPU）的平均忙碌核心数计算为进程 CPU 秒数增量除以墙钟测量秒数。例如 6.4 表示平均占用约 6.4 个逻辑处理器。资源结果同时包含驻留内存、应用层收发字节、进程写入量和数据库写入耗时。Linux 写入量来自 `/proc/self/io`；Windows 进程输入输出计数也包括其他设备操作，解释磁盘瓶颈时结合主机磁盘观测。应用层网络字节不包含协议头和重传。
 
-先观察 `achieved_send_tps` 和 `send_lateness_p99_ms` 判断负载是否到达节点，再结合忙碌核心数、排队、网络流量和数据库耗时定位瓶颈。控制机默认使用单发送线程，`broadcast` 的总发包量随节点数增长；可选 `parallel_ingress=true` 并行发送同一批交易。`shard` 与 `broadcast` 的输入方式分别报告。控制机 CPU 使用另存为 `controller_cpu_core_equivalents`。
+先观察 `achieved_send_tps` 和 `send_lateness_p99_ms` 判断负载是否到达节点，再结合忙碌核心数、排队、网络流量和数据库耗时定位瓶颈。控制机为每个接收位置运行独立的异步网络线程；单条连接等待回执或写入时，其他连接继续发送。`broadcast` 的总发包量随节点数增长，`shard` 按钱包公钥分配给固定接收位置。换届只替换对应位置的节点。控制机 CPU 使用另存为 `controller_cpu_core_equivalents`。
 
-发送器使用请求 44 / 回复 45，每条连接连续发送最多四批。节点回复已接收或已存在后才释放交易原文，断线补发全部未确认交易，繁忙回复只重试对应交易。离开发送名单时关闭连接；闲置 20 秒的连接在再次发送前重建。每批最多等待 30 秒，最多三次连接失败，无法交付则结束测试并保存错误。
+发送器使用请求 44 / 回复 45，每条连接默认最多有 32 批等待回执，回执按报文顺序异步解析。节点回复已接收或已存在后释放交易原文；断线补发未确认交易，繁忙回复只重试对应交易。离开发送名单时关闭连接，把未确认交易交给该位置的替换节点；无回执 5 秒后重连，闲置 20 秒的连接在再次发送前重建。每批从提交开始最多等待 30 秒，最多三次连接失败，全部未确认正文最多 64 MiB；超过限制则结束测试并保存错误。产生新批次和连接发送都按批次间隔调度，暂停后继续按原速率发送，补发也占用发送时间。
 
-结果和时间线中的 `transaction_admission` 包含 `submitted_transactions`、`acknowledged_transactions`、`pending_transactions`、`accepted`、`known`、`busy_responses`、`attempted_transactions`、`retry_batches`、`retry_transactions`、`transport_failures` 等计数。`submitted_transactions` 包含广播副本，重试仅增加 `attempted_transactions` 和重试计数。`transaction_ingress_counts` 按返回有效回执的节点统计。接收回执不作为确认时间；确认时间仍取区块入链记录。发送停止后继续处理剩余回执，失败写入 `transaction-admission.json`。
+结果和时间线中的 `transaction_admission` 包含 `submitted_transactions`、`sent_transactions`、`queued_transactions`、`acknowledged_transactions`、`pending_transactions`、`accepted`、`known`、`busy_responses`、`attempted_transactions`、`retry_batches`、`retry_transactions`、`transport_failures` 等计数。`submitted_transactions` 表示提交到发送器队列的数量，`sent_transactions` 表示完整请求首次写入 socket 的数量，两者均包含广播副本。`queued_transactions` 是尚未完成首次写入的数量，`pending_transactions` 包含所有尚未收到有效回执的交易。重试仅增加尝试及重试计数。`receipt_latency` 按接收节点记录回执批数、耗时总和及最大值，`transaction_ingress_counts` 按返回有效回执的节点计数。`sent_unique`、实际发送速率和样本 `sent_at` 使用首次完整写入时间，确认时间使用区块入链记录。发送停止后继续处理剩余回执，失败写入 `transaction-admission.json`。
 
 ## 时间同步与轮次
 
@@ -196,7 +196,7 @@ printf '%s' '{"action":"clear-fault","root":"/var/tmp/chain-experiments","run":"
 
 ## 分类队列与可选诊断（2026-10-14）
 
-计划支持 `"parallel_ingress": true`，默认值为 `false`。并行入口按节点投递发送任务，每个节点最多一批在途，全部节点完成当前批次后推进下一批；各节点交易字节与顺序一致，使用同一计划时刻。跨版本对照统一选择同一种入口方式，并保存控制机占用、实际发送和发送迟到量。
+`parallel_ingress` 保留用于读取历史计划。2026-12-03 起，无论其取值如何，各连接都使用独立异步收发；结果中的 `async_ingress: true` 标明此实现。对比历史实验时保留发送器版本、控制机占用、实际发送速率和发送迟到量。
 
 `node_settings` 可设置 `"db-profile": 1`，默认关闭。开启后每 64 次实际写调用抽样一次，`db_profiled_writes` 给出样本数，`db_wal_sample_ms`、`db_memtable_sample_ms`、`db_delay_sample_ms`、`db_other_sample_ms` 给出累计样本时间。用各项增量除以抽样次数增量比较每次写入的阶段耗时。`db_write_ms / db_writes` 仍使用全部实际写调用；`db_write_stalls_ms` 为数据库累计写停顿。
 

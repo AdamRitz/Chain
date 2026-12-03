@@ -102,6 +102,111 @@ class AdmissionPeer:
 
 
 class SenderTests(unittest.TestCase):
+    def test_slow_partial_receipt_does_not_stop_other_connection(self):
+        received, release, fast_done = threading.Event(), threading.Event(), threading.Event()
+        def Slow(peer, connection, number):
+            payload = peer.Read(connection)
+            reply = Frame(45, bytes(len(payload)//176))
+            connection.sendall(reply[:2])
+            received.set()
+            release.wait(2)
+            connection.sendall(reply[2:])
+            peer.Accept(peer, connection, number)
+        def Fast(peer, connection, number):
+            for _ in range(4):
+                peer.Reply(connection, peer.Read(connection))
+            fast_done.set()
+            peer.Accept(peer, connection, number)
+        with AdmissionPeer(Slow) as slow, AdmissionPeer(Fast) as fast:
+            view = SimpleNamespace(nodes=[slow.Cluster().nodes[0], fast.Cluster().nodes[0]], offline=set())
+            sender = TransactionSender(view, window=1)
+            try:
+                sender.Submit({0: Transaction(1)})
+                self.assertTrue(received.wait(1))
+                for nonce in range(2, 6):
+                    sender.Submit({0: Transaction(nonce), 1: Transaction(nonce)})
+                self.assertTrue(fast_done.wait(1), 'Healthy connection waited for the slow receipt')
+                self.assertEqual(len(slow.requests), 1)
+                self.assertFalse(release.is_set())
+                release.set()
+                sender.Flush()
+                self.assertEqual(sender.Stats()['acknowledged_transactions'], 9)
+            finally:
+                release.set()
+                sender.Close()
+
+    def test_partial_receipt_does_not_block_next_request_on_same_connection(self):
+        def Handler(peer, connection, number):
+            first = peer.Read(connection)
+            reply = Frame(45, bytes(len(first)//176))
+            connection.sendall(reply[:2])
+            second = peer.Read(connection)
+            connection.sendall(reply[2:])
+            peer.Reply(connection, second)
+            peer.Accept(peer, connection, number)
+        with AdmissionPeer(Handler) as peer:
+            sender = TransactionSender(peer.Cluster(), window=2, timeout=.5)
+            try:
+                sender.Submit({0: Transaction(1)})
+                sender.Submit({0: Transaction(2)}, interval=.01)
+                sender.Flush()
+                self.assertEqual(peer.requests, [Transaction(1), Transaction(2)])
+                self.assertEqual(sender.Stats().get('transport_failures', 0), 0)
+            finally:
+                sender.Close()
+
+    def test_recovery_keeps_rate_instead_of_flushing_a_burst(self):
+        received, release = threading.Event(), threading.Event()
+        arrivals = []
+        def Handler(peer, connection, number):
+            payload = peer.Read(connection)
+            received.set()
+            release.wait(2)
+            peer.Reply(connection, payload)
+            for _ in range(4):
+                payload = peer.Read(connection)
+                arrivals.append(time.monotonic())
+                peer.Reply(connection, payload)
+            peer.Accept(peer, connection, number)
+        with AdmissionPeer(Handler) as peer:
+            sender = TransactionSender(peer.Cluster(), window=1)
+            try:
+                for nonce in range(1, 6):
+                    sender.Submit({0: Transaction(nonce)}, interval=.04)
+                self.assertTrue(received.wait(1))
+                time.sleep(.16)
+                release.set()
+                sender.Flush()
+                self.assertEqual(len(arrivals), 4)
+                self.assertTrue(all(b-a >= .025 for a, b in zip(arrivals, arrivals[1:])), arrivals)
+                self.assertEqual(sender.Stats()['sent_transactions'], 5)
+            finally:
+                release.set()
+                sender.Close()
+
+    def test_unacknowledged_buffer_is_bounded_without_dropping_old_transactions(self):
+        received, release = threading.Event(), threading.Event()
+        def Handler(peer, connection, number):
+            payload = peer.Read(connection)
+            received.set()
+            release.wait(2)
+            peer.Reply(connection, payload)
+            peer.Accept(peer, connection, number)
+        with AdmissionPeer(Handler) as peer:
+            sender = TransactionSender(peer.Cluster(), max_buffered_bytes=176)
+            try:
+                sender.Submit({0: Transaction(1)})
+                self.assertTrue(received.wait(1))
+                with self.assertRaises(BufferError):
+                    sender.Submit({0: Transaction(2)})
+                self.assertEqual(sender.Stats()['submitted_transactions'], 1)
+                release.set()
+                sender.Flush()
+                self.assertEqual(peer.requests, [Transaction(1)])
+            finally:
+                release.set()
+                sender.Close()
+
     def test_four_pending_batches_replayed_after_silent_loss_and_lost_receipts(self):
         records = [Transaction(nonce) for nonce in range(1, 7)]
         first = []
@@ -114,7 +219,7 @@ class SenderTests(unittest.TestCase):
                 return
             peer.Accept(peer, connection, number)
         with AdmissionPeer(Handler) as peer:
-            sender = TransactionSender(peer.Cluster(), parallel=True, timeout=.5)
+            sender = TransactionSender(peer.Cluster(), parallel=True, window=4, timeout=.5)
             try:
                 for record in records:
                     sender.Submit({0: record})
@@ -143,6 +248,41 @@ class SenderTests(unittest.TestCase):
                 sender.Flush()
                 self.assertEqual(peer.requests, [record, record])
                 self.assertEqual(sender.Stats()['known'], 1)
+            finally:
+                sender.Close()
+
+    def test_partial_write_and_retry_preserve_bytes_and_send_count(self):
+        connect, notified = socket.create_connection, []
+        class PartialSocket:
+            def __init__(self, connection):
+                self.connection, self.bytes, self.calls = connection, 0, 0
+            def __getattr__(self, name): return getattr(self.connection, name)
+            def send(self, data):
+                self.calls += 1
+                if self.bytes > 40:
+                    raise ConnectionResetError('Interrupted request body')
+                if self.calls % 2 == 0:
+                    raise BlockingIOError()
+                count = self.connection.send(data[:17])
+                self.bytes += count
+                return count
+        def Connect(*args, **kwargs):
+            connection = connect(*args, **kwargs)
+            if not sockets:
+                connection = PartialSocket(connection)
+            sockets.append(connection)
+            return connection
+        sockets = []
+        with AdmissionPeer() as peer:
+            sender = TransactionSender(peer.Cluster())
+            try:
+                with mock.patch('TransactionSender.socket.create_connection', side_effect=Connect):
+                    sender.Submit({0: Transaction(1)}, on_sent=lambda *args: notified.append(args))
+                    sender.Flush()
+                self.assertEqual(peer.requests, [Transaction(1)])
+                self.assertEqual(len(notified), 1)
+                stats = sender.Stats()
+                self.assertEqual((stats['sent_transactions'], stats['acknowledged_transactions'], stats['retry_transactions']), (1, 1, 1))
             finally:
                 sender.Close()
 
@@ -227,7 +367,7 @@ class SenderTests(unittest.TestCase):
             try:
                 sender.Submit({0: Transaction(1)})
                 sender.Flush()
-                sender.connections[0].last_write = time.monotonic()-21
+                sender.streams[0].last_write = time.monotonic()-21
                 sender.Submit({0: Transaction(2)})
                 sender.Flush()
                 self.assertEqual(sender.Stats()['idle_reconnects'], 1)
@@ -253,7 +393,7 @@ class SenderTests(unittest.TestCase):
                 sender.Flush()
                 self.assertEqual(old.requests, [Transaction(1)])
                 self.assertEqual(new.requests, [Transaction(1), Transaction(2)])
-                self.assertNotIn(0, sender.connections)
+                self.assertEqual(sender.streams[0].index, 1)
                 view.failed_ingress.assert_not_called()
             finally:
                 sender.Close()
@@ -272,6 +412,52 @@ class SenderTests(unittest.TestCase):
             self.assertEqual(len(load.samples), 2)
             self.assertLessEqual(load.samples[0]['sent_at'], load.finished)
             self.assertEqual([row['scheduled'] for row in load.samples], [load.started, load.started+.00001])
+
+    def test_broadcast_counts_wallet_transactions_once_and_each_wire_copy(self):
+        with AdmissionPeer() as first, AdmissionPeer() as second, tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary)/'tx.bin'
+            path.write_bytes(Transaction(1)+Transaction(2))
+            view = SimpleNamespace(nodes=[first.Cluster().nodes[0], second.Cluster().nodes[0]], offline=set())
+            load = Load(view, path, 100000, .00002, 'steady', 'broadcast', 100000, batch=2)
+            load.Run()
+            self.assertIsNone(load.error)
+            self.assertEqual((load.sent, load.wire_transactions), (2, 4))
+            self.assertEqual(load.admission['acknowledged_transactions'], 4)
+            self.assertEqual(first.requests, second.requests)
+            self.assertTrue(all(row['sent_at'] is not None for row in load.samples))
+
+    def test_load_does_not_catch_up_after_a_scheduling_pause(self):
+        clock, submitted, paused = [100.0], [], [False]
+        class ImmediateSender:
+            def __init__(self, cluster, **kwargs):
+                self.count = 0
+            def Targets(self): return (0,)
+            def Submit(self, packages, **kwargs):
+                submitted.append(clock[0])
+                self.count += sum(len(payload)//176 for payload in packages.values())
+                kwargs['on_sent'](0, clock[0])
+            def Flush(self): pass
+            def Close(self): pass
+            def Stats(self): return {'sent_transactions': self.count, 'ingress_transactions': {}}
+        def Wait(seconds):
+            clock[0] += seconds
+            if len(submitted) == 1 and not paused[0]:
+                clock[0] += .5
+                paused[0] = True
+            return False
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary)/'tx.bin'
+            path.write_bytes(b''.join(Transaction(n) for n in range(1, 7)))
+            load = Load(SimpleNamespace(), path, 10, .6, 'steady', 'shard', 10, batch=1)
+            with mock.patch('Experiments.TransactionSender', ImmediateSender), \
+                 mock.patch('Experiments.time.monotonic', side_effect=lambda: clock[0]), \
+                 mock.patch.object(load.stop, 'wait', side_effect=Wait):
+                load.Run()
+            self.assertIsNone(load.error)
+            self.assertEqual(load.sent, 6)
+            self.assertAlmostEqual(submitted[1]-submitted[0], .6)
+            for a, b in zip(submitted[1:], submitted[2:]):
+                self.assertAlmostEqual(b-a, .1)
 
 
 if __name__ == '__main__':

@@ -70,31 +70,34 @@ class Load:
         self.dataset_offset = dataset_offset
 
     def Run(self):
-        sender = TransactionSender(self.cluster, parallel=self.parallel_ingress)
-        selector = getattr(self.cluster, 'select_ingress', None)
-        account_targets = {}
         def UpdateSenderStats():
-            stats = sender.Stats()
             with self.lock:
-                self.wire_transactions = stats.get('submitted_transactions', 0)
+                stats = sender.Stats()
+                self.wire_transactions = stats.get('sent_transactions', 0)
                 self.retry_batches = stats.get('retry_batches', 0)
                 self.retry_transactions = stats.get('retry_transactions', 0)
                 self.ingress_transactions = stats.pop('ingress_transactions')
                 self.admission = stats
+        sender = TransactionSender(self.cluster, parallel=self.parallel_ingress, on_progress=UpdateSenderStats)
         try:
             with self.dataset.open('rb') as source, mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as data:
                 if len(data) < (self.dataset_offset+self.count)*176:
                     raise ValueError('Dataset is smaller than offered load')
                 self.started_wall_us = time.time_ns()/1000
                 self.started = time.monotonic()
+                previous_planned, previous_release = 0, self.started
                 for begin in range(0, self.count, self.batch):
                     if self.stop.is_set():
                         break
                     end = min(begin+self.batch, self.count)
                     # The last transaction in the batch determines send time; each sample keeps its own arrival time.
-                    scheduled = self.started+ArrivalTime(end-1, self.rate, self.pattern)
-                    if self.stop.wait(max(0, scheduled-time.monotonic())):
+                    planned = ArrivalTime(end-1, self.rate, self.pattern)
+                    interval = planned-previous_planned
+                    scheduled = self.started+planned
+                    release = max(scheduled, previous_release+interval)
+                    if self.stop.wait(max(0, release-time.monotonic())):
                         break
+                    previous_planned, previous_release = planned, time.monotonic()
                     active = sender.Targets()
                     package = data[(self.dataset_offset+begin)*176:(self.dataset_offset+end)*176]
                     if self.ingress == 'broadcast':
@@ -103,25 +106,39 @@ class Load:
                         packages = collections.defaultdict(bytearray)
                         for offset in range(0, len(package), 176):
                             account = package[offset:offset+32]
-                            owner = account_targets.get(account) if selector else int.from_bytes(account[:8], 'little') % len(self.cluster.nodes)
-                            if owner not in active:
-                                owner = active[int.from_bytes(account[:8], 'little') % len(active)]
-                                if selector:
-                                    account_targets[account] = owner
+                            owner = active[int.from_bytes(account[:8], 'little') % len(active)]
                             packages[owner].extend(package[offset:offset+176])
-                    sent_at = time.monotonic()
-                    sender.Submit(packages)
-                    UpdateSenderStats()
+                    groups, batch_samples = {}, []
+                    for index in range(begin, end):
+                        if index % self.every == 0:
+                            position = (self.dataset_offset+index)*176
+                            sample = {'index': index, 'dataset_index': self.dataset_offset+index,
+                                      'hash': data[position+80:position+112].hex(),
+                                      'scheduled': self.started+ArrivalTime(index, self.rate, self.pattern),
+                                      'sent_at': None, 'included_at': None}
+                            batch_samples.append(sample)
+                            owner = active[int.from_bytes(data[position:position+8], 'little') % len(active)]
+                            groups.setdefault(owner, []).append(sample)
+                    counts = {index: len(payload)//176 for index, payload in packages.items()}
+                    broadcast_done = [False]
+                    def OnSent(index, sent_at, groups=groups, samples=batch_samples, counts=counts,
+                               done=broadcast_done, count=end-begin, scheduled=scheduled):
+                        with self.lock:
+                            if self.ingress == 'broadcast':
+                                if done[0]:
+                                    return
+                                done[0] = True
+                                self.sent += count
+                                selected = samples
+                            else:
+                                self.sent += counts[index]
+                                selected = groups.get(index, [])
+                            for sample in selected:
+                                sample['sent_at'] = sent_at
+                            self.late_ms.append(max(0, sent_at-scheduled)*1000)
                     with self.lock:
-                        self.sent = end
-                        self.late_ms.append(max(0, sent_at-scheduled)*1000)
-                        for index in range(begin, end):
-                            if index % self.every == 0:
-                                position = (self.dataset_offset+index)*176
-                                self.samples.append({'index': index, 'dataset_index': self.dataset_offset+index,
-                                                     'hash': data[position+80:position+112].hex(),
-                                                     'scheduled': self.started+ArrivalTime(index, self.rate, self.pattern),
-                                                     'sent_at': sent_at, 'included_at': None})
+                        self.samples.extend(batch_samples)
+                    sender.Submit(packages, targets=active, interval=interval, on_sent=OnSent)
                 # Stopping the offered load still delivers every outstanding batch.
                 sender.Flush()
         except Exception as error:
@@ -142,7 +159,7 @@ def CheckSamples(cluster, load, flush=False):
         for offset in range(size):
             index = (cursor + offset) % size
             sample = load.samples[index]
-            if sample['included_at'] is None:
+            if sample['included_at'] is None and sample.get('sent_at', 0) is not None:
                 pending.append(sample)
                 load.sample_cursor = (index + 1) % size
                 if not flush and len(pending) == 128:
@@ -591,6 +608,7 @@ def LoadCase(cluster, case, plan, dataset, genesis, output):
                    'recovery_seconds': recovery_seconds, 'checks': checks, 'events': events,
                    'sample_poll_seconds': plan['poll_seconds'], 'measurement_seconds': last['seconds']-first['seconds'] if first else 0,
                    'measurement_samples': len(measured), 'parallel_ingress': load.parallel_ingress,
+                   'async_ingress': True,
                    'timeline_compression': compression}
         summary['confirmation_time_sources'] = dict(collections.Counter(
             row.get('confirmation_time_source', 'rpc_observed') for row in completed))

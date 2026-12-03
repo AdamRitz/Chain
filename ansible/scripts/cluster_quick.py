@@ -248,6 +248,8 @@ def Parser():
     parser.add_argument('--early-stop-start-seconds', type=float, default=30)
     parser.add_argument('--early-stop-window-seconds', type=float, default=15)
     parser.add_argument('--early-stop-windows', type=int, default=3)
+    parser.add_argument('--early-stop-slow-seconds', type=float, default=120,
+                        help='Require low TPS and growing backlog for at least this many seconds (minimum 120)')
     parser.add_argument('--max-backlog-growth', type=float, default=10)
     return parser
 
@@ -275,6 +277,7 @@ def Execute(args, invoke=subprocess.run):
         raise ValueError('consensus-timeout must be in 1..2400 seconds')
     for value, lower, upper in ((args.early_stop_ratio, .01, .99),
             (args.early_stop_start_seconds, 0, 600), (args.early_stop_window_seconds, .1, 600),
+            (args.early_stop_slow_seconds, 120, 3600),
             (args.max_backlog_growth, 0, 10000000)):
         if not math.isfinite(value) or not lower <= value <= upper:
             raise ValueError('Invalid early-stop or backlog-growth setting')
@@ -390,6 +393,7 @@ def Execute(args, invoke=subprocess.run):
                          chain_cluster_early_stop_start_seconds=args.early_stop_start_seconds,
                          chain_cluster_early_stop_window_seconds=args.early_stop_window_seconds,
                          chain_cluster_early_stop_windows=args.early_stop_windows,
+                         chain_cluster_early_stop_slow_seconds=args.early_stop_slow_seconds,
                          chain_cluster_max_backlog_growth=args.max_backlog_growth)
         Save(output / 'dataset.json', dataset)
         Save(output / 'test-plan.json', {

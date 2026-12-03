@@ -322,7 +322,7 @@ class BenchmarkTests(unittest.TestCase):
         import cluster_benchmark as benchmark
         guard = benchmark.LowTpsStop(10000, 0, start=0)
         result = None
-        for index in range(4):
+        for index in range(9):
             count = index*75000
             result = guard({'seconds': index*30, 'sent': index*300000,
                             'common': {'transactions': count},
@@ -330,7 +330,10 @@ class BenchmarkTests(unittest.TestCase):
                                        'chain_transactions': index*150000},
                                       {'head_sampled_at_us': (20+index*15)*1_000_000,
                                        'chain_transactions': count}]})
-        self.assertEqual(len(result['windows']), 3)
+            if index < 8:
+                self.assertIsNone(result)
+        self.assertEqual(len(result['windows']), 8)
+        self.assertEqual(result['slow_seconds'], 120)
         self.assertEqual(result['windows'][0]['tps'], 5000)
         self.assertEqual(result['windows'][0]['node_median_tps'], 7500)
         self.assertEqual(result['windows'][0]['common_tps'], 2500)
@@ -346,7 +349,7 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(guard.previous['seconds'], 0)
         self.assertEqual(guard.slow, [])
 
-    def test_low_tps_requires_three_complete_windows_and_growing_backlog(self):
+    def test_low_tps_requires_two_minutes_and_growing_backlog(self):
         import cluster_benchmark as benchmark
         guard = benchmark.LowTpsStop(10000, 2)
         def Point(seconds, transactions, backlog):
@@ -355,14 +358,15 @@ class BenchmarkTests(unittest.TestCase):
         self.assertIsNone(guard(Point(31, 0, 0)))
         self.assertIsNone(guard(Point(32, 0, 0)))
         self.assertIsNone(guard(Point(46.9, 75000, 75000)))
-        self.assertIsNone(guard(Point(47, 75000, 75000)))
-        self.assertIsNone(guard(Point(62, 150000, 150000)))
-        stop = guard(Point(77, 225000, 225000))
-        self.assertEqual(len(stop['windows']), 3)
+        for index in range(1, 8):
+            self.assertIsNone(guard(Point(32+index*15, index*75000, index*75000)))
+        stop = guard(Point(152, 600000, 600000))
+        self.assertEqual(len(stop['windows']), 8)
+        self.assertEqual(stop['slow_seconds'], 120)
         self.assertEqual(stop['threshold_tps'], 7000)
         self.assertTrue(all(row['tps'] == 5000 and row['backlog_growth'] > 0 for row in stop['windows']))
         guard = benchmark.LowTpsStop(10000, 0, start=0)
-        for seconds in range(0, 100, 15):
+        for seconds in range(0, 180, 15):
             self.assertIsNone(guard(Point(seconds, seconds * 1000, 100000 - seconds * 100)))
 
     def test_fast_window_resets_the_consecutive_slow_count(self):
@@ -370,9 +374,42 @@ class BenchmarkTests(unittest.TestCase):
         guard = benchmark.LowTpsStop(10000, 0, start=0)
         def Point(seconds, transactions):
             return {'seconds': seconds, 'sent': seconds * 10000, 'common': {'transactions': transactions}}
-        for seconds, transactions in ((0, 0), (15, 15000), (30, 165000), (45, 180000), (60, 195000)):
+        for seconds, transactions in ((0, 0), (15, 15000), (30, 165000)):
             self.assertIsNone(guard(Point(seconds, transactions)))
-        self.assertEqual(len(guard(Point(75, 210000))['windows']), 3)
+        for index in range(1, 8):
+            self.assertIsNone(guard(Point(30+index*15, 165000+index*15000)))
+        result = guard(Point(150, 285000))
+        self.assertEqual(result['slow_seconds'], 120)
+        self.assertEqual(result['windows'][0]['begin_seconds'], 30)
+
+    def test_short_old_window_configuration_cannot_stop_before_two_minutes(self):
+        import cluster_benchmark as benchmark
+        guard = benchmark.LowTpsStop(10000, 0, start=0, window=5, windows=2)
+        for seconds in range(0, 120, 5):
+            self.assertIsNone(guard({'seconds': seconds, 'sent': seconds*10000,
+                                    'common': {'transactions': seconds*1000}}))
+        result = guard({'seconds': 120, 'sent': 1200000, 'common': {'transactions': 120000}})
+        self.assertEqual(result['slow_seconds'], 120)
+        self.assertEqual(len(result['windows']), 24)
+
+    def test_custom_slow_duration_and_backlog_recovery_reset(self):
+        import cluster_benchmark as benchmark
+        guard = benchmark.LowTpsStop(10000, 0, start=0, slow_seconds=180)
+        for seconds in range(0, 180, 15):
+            self.assertIsNone(guard({'seconds': seconds, 'sent': seconds*10000,
+                                    'common': {'transactions': seconds*1000}}))
+        # TPS remains low, but the backlog is now shrinking; restart the timer.
+        self.assertIsNone(guard({'seconds': 180, 'sent': 1650000,
+                                'common': {'transactions': 180000}}))
+        self.assertEqual(guard.slow, [])
+        for seconds in range(195, 360, 15):
+            self.assertIsNone(guard({'seconds': seconds, 'sent': 1650000+(seconds-180)*10000,
+                                    'common': {'transactions': seconds*1000}}))
+        result = guard({'seconds': 360, 'sent': 3450000, 'common': {'transactions': 360000}})
+        self.assertEqual(result['slow_seconds'], 180)
+        for seconds in (119, float('nan'), float('inf')):
+            with self.assertRaises(ValueError):
+                benchmark.LowTpsStop(10000, 0, slow_seconds=seconds)
 
     def test_load_case_stops_sender_keeps_partial_metrics_and_default_has_no_callback(self):
         import Experiments as experiments
@@ -923,6 +960,7 @@ class QuickTests(unittest.TestCase):
             self.assertTrue(variables['chain_cluster_early_stop_enabled'])
             self.assertEqual(variables['chain_cluster_early_stop_ratio'], .7)
             self.assertEqual(variables['chain_cluster_early_stop_windows'], 3)
+            self.assertEqual(variables['chain_cluster_early_stop_slow_seconds'], 120)
             self.assertTrue(any(item.endswith('cluster_benchmark.yml') for item in calls[0]))
             self.assertEqual({node['port'] for node in json.loads((root / 'test01/plan.json').read_text())['nodes']}, {28089})
             with self.assertRaises(FileExistsError):

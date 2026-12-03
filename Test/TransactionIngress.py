@@ -18,13 +18,16 @@ class OrdinaryIngress:
     def _Choose(self, now):
         self.failed = {index: until for index, until in self.failed.items() if until > now}
         excluded = self.excluded | self.failed.keys()
-        selected = [index for index in self.targets if index not in excluded]
+        # Preserve positions: each wallet hashes to a position, and a departing
+        # node is replaced there without moving wallets owned by other nodes.
+        selected = [index if index not in excluded else None for index in self.targets]
+        selected.extend([None] * (self.count-len(selected)))
         for index in dict.fromkeys([*self.preferred, *range(len(self.nodes))]):
-            if len(selected) >= self.count:
+            if None not in selected:
                 break
             if index not in excluded and index not in selected:
-                selected.append(index)
-        self.targets = selected
+                selected[selected.index(None)] = index
+        self.targets = [index for index in selected if index is not None]
 
     def _CheckGraph(self, committee):
         if committee == self.graph_committee:

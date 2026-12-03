@@ -1,6 +1,5 @@
-"""Pipelined native transactions with ordered admission replies (44/45)."""
+"""Independent asynchronous transaction streams with ordered admission replies."""
 from collections import Counter, deque
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 import select
 import socket
@@ -15,32 +14,46 @@ from NetworkTest import Frame
 class PendingBatch:
     payload: bytes
     deadline: float
+    interval: float = 0
+    on_sent: object = None
     attempts: int = 0
     failures: int = 0
-
-
-class IngressChanged(Exception):
-    pass
+    notified: bool = False
+    sent_at: float = 0
 
 
 class TransactionConnection:
-    def __init__(self, sender, index):
-        self.sender, self.index = sender, index
+    """One stable ingress position with independent, nonblocking socket IO."""
+    def __init__(self, sender, slot):
+        self.sender, self.slot, self.index = sender, slot, None
         self.connection = None
         self.pending, self.waiting = deque(), deque()
-        self.last_write = 0
+        self.lock = threading.Lock()
+        self.incoming = bytearray()
+        self.outgoing, self.writing = memoryview(b''), None
+        self.last_write = self.next_write = 0
+        self.wake_read, self.wake_write = socket.socketpair()
+        self.wake_read.setblocking(False)
+        self.wake_write.setblocking(False)
+        self.thread = threading.Thread(target=self.Run, name=f'transaction-ingress-{slot}', daemon=True)
 
-    def Close(self):
+    def Wake(self):
+        try:
+            self.wake_write.send(b'\x00')
+        except (BlockingIOError, OSError):
+            pass
+
+    def Enqueue(self, batch):
+        with self.lock:
+            self.waiting.append(batch)
+        self.Wake()
+
+    def CloseSocket(self):
         if self.connection is not None:
             self.connection.close()
             self.connection = None
-
-    def TakePending(self):
-        batches = list(self.pending) + list(self.waiting)
-        self.pending.clear()
-        self.waiting.clear()
-        self.Close()
-        return batches
+        self.incoming.clear()
+        self.outgoing, self.writing = memoryview(b''), None
 
     def CheckDeadline(self, batch):
         remaining = batch.deadline - time.monotonic()
@@ -48,93 +61,170 @@ class TransactionConnection:
             raise RuntimeError('Transaction admission deadline exceeded; hash=' + batch.payload[80:112].hex())
         return min(self.sender.timeout, remaining)
 
-    def Read(self, batch, size):
-        data = bytearray()
-        while len(data) < size:
-            self.connection.settimeout(self.CheckDeadline(batch))
-            part = self.connection.recv(size-len(data))
-            if not part:
-                raise ConnectionError('Unexpected end of admission reply')
-            data.extend(part)
-        return bytes(data)
+    def Reconnect(self, failed=False):
+        self.CloseSocket()
+        # Retain whole requests after partial writes/replies. Retries precede
+        # unsent requests, including when the committee changes.
+        with self.lock:
+            batches = list(self.pending)
+            self.pending.clear()
+            if failed:
+                for batch in batches or list(self.waiting)[:1]:
+                    batch.failures += 1
+                    if batch.failures >= 3:
+                        raise RuntimeError('Transaction delivery failed; hash=' + batch.payload[80:112].hex())
+            self.waiting.extendleft(reversed(batches))
 
-    def ReadReply(self):
-        batch = self.pending[0]
-        kind, size = struct.unpack('<BI', self.Read(batch, 5))
-        if kind != 45 or size != len(batch.payload)//176:
-            raise ValueError(f'Invalid transaction admission reply: type={kind}, size={size}')
-        statuses = self.Read(batch, size)
-        for position, status in enumerate(statuses):
-            if status not in (0, 1, 2):
-                digest = batch.payload[position*176+80:position*176+112].hex()
-                raise ValueError(f'Transaction rejected: status={status}, hash={digest}')
-        # Keep the complete request until the entire reply has been read and checked.
-        self.pending.popleft()
-        self.sender.RecordReply(self.index, statuses)
-        busy = b''.join(batch.payload[i*176:(i+1)*176] for i, status in enumerate(statuses) if status == 2)
-        if busy:
-            self.waiting.appendleft(replace(batch, payload=busy))
-            time.sleep(.002)
+    def ReadReplies(self):
+        try:
+            data = self.connection.recv(65536)
+        except BlockingIOError:
+            return
+        if not data:
+            raise ConnectionError('Unexpected end of admission reply')
+        self.incoming.extend(data)
+        while len(self.incoming) >= 5:
+            if not self.pending:
+                raise ValueError('Unexpected transaction admission reply')
+            batch = self.pending[0]
+            kind, size = struct.unpack_from('<BI', self.incoming)
+            if kind != 45 or size != len(batch.payload)//176:
+                raise ValueError(f'Invalid transaction admission reply: type={kind}, size={size}')
+            if len(self.incoming) < 5+size:
+                return
+            statuses = bytes(self.incoming[5:5+size])
+            for position, status in enumerate(statuses):
+                if status not in (0, 1, 2):
+                    digest = batch.payload[position*176+80:position*176+112].hex()
+                    raise ValueError(f'Transaction rejected: status={status}, hash={digest}')
+            del self.incoming[:5+size]
+            self.pending.popleft()
+            self.sender.RecordReply(self.index, statuses, time.monotonic()-batch.sent_at)
+            busy = b''.join(batch.payload[i*176:(i+1)*176] for i, status in enumerate(statuses) if status == 2)
+            if busy:
+                with self.lock:
+                    self.waiting.appendleft(replace(batch, payload=busy))
+                self.next_write = max(self.next_write, time.monotonic()+max(.002, batch.interval))
 
-    def Pump(self):
-        while self.waiting:
-            if len(self.pending) >= self.sender.window:
-                self.ReadReply()
-                continue
-            batch = self.waiting[0]
-            timeout = self.CheckDeadline(batch)
-            if self.index not in self.sender.Targets():
-                raise IngressChanged()
-            if self.connection is not None and not self.pending and time.monotonic()-self.last_write >= self.sender.idle_seconds:
-                self.Close()
-                self.sender.Record(idle_reconnects=1)
-            if self.connection is None:
-                node = self.sender.cluster.nodes[self.index]
-                self.connection = socket.create_connection((node['host'], node['port']), timeout=timeout)
-                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                self.connection.settimeout(self.CheckDeadline(batch))
-                self.connection.sendall(b'\x02')
-                self.sender.Record(connections=1)
-            self.connection.settimeout(self.CheckDeadline(batch))
-            if self.index not in self.sender.Targets():
-                raise IngressChanged()
-            self.waiting.popleft()
-            # Even a failed sendall may have delivered the request. Retain it for replay.
-            self.pending.append(batch)
-            count = len(batch.payload)//176
+    def Write(self):
+        if not self.outgoing:
+            with self.lock:
+                if not self.waiting or len(self.pending) >= self.sender.window:
+                    return
+                batch = self.waiting.popleft()
+            self.CheckDeadline(batch)
             if batch.attempts:
-                self.sender.Record(retry_batches=1, retry_transactions=count)
+                self.sender.Record(retry_batches=1, retry_transactions=len(batch.payload)//176)
             batch.attempts += 1
-            self.sender.Record(attempted_transactions=count)
-            self.connection.sendall(Frame(44, batch.payload))
+            batch.sent_at = time.monotonic()
+            self.pending.append(batch)
+            self.writing, self.outgoing = batch, memoryview(Frame(44, batch.payload))
+            self.sender.Record(attempted_transactions=len(batch.payload)//176)
+        try:
+            count = self.connection.send(self.outgoing)
+        except BlockingIOError:
+            return
+        if not count:
+            raise ConnectionError('Transaction socket stopped accepting data')
+        self.outgoing = self.outgoing[count:]
+        if not self.outgoing:
             self.last_write = time.monotonic()
+            if self.writing:
+                batch, self.writing = self.writing, None
+                self.next_write = max(self.last_write, batch.sent_at+batch.interval)
+                if not batch.notified:
+                    batch.notified = True
+                    if batch.on_sent:
+                        batch.on_sent(self.last_write)
+                    self.sender.Record(sent_transactions=len(batch.payload)//176)
+                    self.sender.Progress()
 
-    def Poll(self):
-        while self.pending:
-            self.CheckDeadline(self.pending[0])
-            if not select.select([self.connection], [], [], 0)[0]:
-                break
-            self.ReadReply()
-        self.Pump()
+    def Run(self):
+        try:
+            while not self.sender.stop.is_set():
+                targets = self.sender.Targets()
+                index = targets[self.slot % len(targets)]
+                if index != self.index:
+                    if self.index is not None:
+                        self.Reconnect()
+                        self.sender.Record(retired_connections=1)
+                    self.index = index
+                with self.lock:
+                    first = self.waiting[0] if self.waiting else None
+                if first:
+                    self.CheckDeadline(first)
+                if self.pending:
+                    self.CheckDeadline(self.pending[0])
+                try:
+                    now = time.monotonic()
+                    if self.pending and now-self.pending[0].sent_at >= self.sender.timeout:
+                        raise TimeoutError('Transaction admission reply timed out')
+                    if first and self.connection is not None and not self.pending and now-self.last_write >= self.sender.idle_seconds:
+                        self.CloseSocket()
+                        self.sender.Record(idle_reconnects=1)
+                    if first and self.connection is None:
+                        node = self.sender.cluster.nodes[self.index]
+                        self.connection = socket.create_connection((node['host'], node['port']), timeout=self.CheckDeadline(first))
+                        self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                        self.connection.setblocking(False)
+                        self.outgoing = memoryview(b'\x02')
+                        self.sender.Record(connections=1)
+                    # Connect may take time. Recheck membership before writing.
+                    targets = self.sender.Targets()
+                    if self.sender.stop.is_set():
+                        break
+                    if targets[self.slot % len(targets)] != self.index:
+                        continue
+                    now = time.monotonic()
+                    can_write = self.connection is not None and (self.outgoing or
+                        (first and len(self.pending) < self.sender.window and now >= self.next_write))
+                    timeout = .02
+                    if first and len(self.pending) < self.sender.window and self.next_write > now:
+                        timeout = min(timeout, self.next_write-now)
+                    readers = [self.wake_read]+([self.connection] if self.connection is not None else [])
+                    readable, writable, _ = select.select(readers, [self.connection] if can_write else [], [], timeout)
+                    if self.wake_read in readable:
+                        self.wake_read.recv(65536)
+                    targets = self.sender.Targets()
+                    if targets[self.slot % len(targets)] != self.index:
+                        continue
+                    if self.connection in writable:
+                        self.Write()
+                    if self.connection in readable:
+                        self.ReadReplies()
+                except OSError:
+                    self.sender.Record(transport_failures=1)
+                    self.Reconnect(failed=True)
+                    if self.sender.selector:
+                        self.sender.cluster.failed_ingress(self.index)
+        except Exception as error:
+            self.sender.Fail(error)
+        finally:
+            self.CloseSocket()
 
-    def Flush(self):
-        while self.waiting or self.pending:
-            self.Pump()
-            if self.pending:
-                self.ReadReply()
+    def Close(self):
+        self.Wake()
+        self.thread.join()
+        self.wake_read.close()
+        self.wake_write.close()
 
 
 class TransactionSender:
-    """One ordered stream per ingress; callers submit one batch of work at a time."""
-    def __init__(self, cluster, parallel=False, window=4, timeout=5, delivery_seconds=30, idle_seconds=20):
-        if window < 1 or timeout <= 0 or delivery_seconds <= 0 or idle_seconds <= 0:
+    """Submit queues work; only Flush waits for all admission replies."""
+    def __init__(self, cluster, parallel=False, window=32, timeout=5, delivery_seconds=30,
+                 idle_seconds=20, max_buffered_bytes=64*1024*1024, on_progress=None):
+        if window < 1 or window > 64 or min(timeout, delivery_seconds, idle_seconds, max_buffered_bytes) <= 0:
             raise ValueError('Invalid transaction sender limits')
         self.cluster, self.window, self.timeout = cluster, window, timeout
         self.delivery_seconds, self.idle_seconds = delivery_seconds, idle_seconds
+        self.max_buffered_bytes, self.on_progress = max_buffered_bytes, on_progress
         self.selector = getattr(cluster, 'select_ingress', None)
-        self.connections = {}
-        self.lock, self.counters, self.ingress = threading.Lock(), Counter(), Counter()
-        self.workers = ThreadPoolExecutor(getattr(cluster, 'ingress_workers', len(cluster.nodes))) if parallel else None
+        self.streams = {}
+        self.condition = threading.Condition()
+        self.counters, self.ingress, self.receipts = Counter(), Counter(), {}
+        self.stop, self.error, self.closed = threading.Event(), None, False
+        # parallel remains accepted for old callers. Streams always use
+        # independent asynchronous IO, including when that old switch is false.
 
     def Targets(self):
         targets = self.selector() if self.selector else range(len(self.cluster.nodes))
@@ -144,102 +234,94 @@ class TransactionSender:
         return active
 
     def Record(self, **values):
-        with self.lock:
+        with self.condition:
             self.counters.update(values)
 
-    def RecordReply(self, index, statuses):
+    def Progress(self):
+        if self.on_progress:
+            self.on_progress()
+
+    def RecordReply(self, index, statuses, elapsed):
         accepted, known, busy = statuses.count(0), statuses.count(1), statuses.count(2)
-        with self.lock:
+        with self.condition:
             self.counters.update(accepted=accepted, known=known, busy_responses=busy,
                                  acknowledged_transactions=accepted+known)
             name = self.cluster.nodes[index].get('id', str(index))
             self.ingress[name] += accepted+known
+            item = self.receipts.setdefault(name, {'batches': 0, 'total_ms': 0.0, 'max_ms': 0.0})
+            item['batches'] += 1
+            item['total_ms'] += elapsed*1000
+            item['max_ms'] = max(item['max_ms'], elapsed*1000)
+            self.condition.notify_all()
+        self.Progress()
 
     def Stats(self):
-        with self.lock:
+        with self.condition:
             result = dict(self.counters)
-            result['pending_transactions'] = result.get('submitted_transactions', 0)-result.get('acknowledged_transactions', 0)
+            submitted = result.get('submitted_transactions', 0)
+            result['pending_transactions'] = submitted-result.get('acknowledged_transactions', 0)
+            result['queued_transactions'] = submitted-result.get('sent_transactions', 0)
             result['ingress_transactions'] = dict(self.ingress)
+            result['receipt_latency'] = {key: dict(value) for key, value in self.receipts.items()}
             return result
 
-    def Operate(self, index, batches=(), flush=False):
-        connection = self.connections[index]
-        connection.waiting.extend(batches)
-        try:
-            if index not in self.Targets():
-                raise IngressChanged()
-            if flush:
-                connection.Flush()
-            else:
-                connection.Poll()
-            return []
-        except (OSError, IngressChanged) as error:
-            pending = connection.TakePending()
-            if isinstance(error, OSError):
-                self.Record(transport_failures=1)
-                if self.selector:
-                    self.cluster.failed_ingress(index)
-                for batch in pending:
-                    batch.failures += 1
-            else:
-                self.Record(retired_connections=1)
-            return [(index, batch) for batch in pending]
+    def Fail(self, error):
+        with self.condition:
+            self.error = self.error or error
+            self.stop.set()
+            self.condition.notify_all()
 
-    def Dispatch(self, groups, flush=False):
-        for index in groups:
-            self.connections.setdefault(index, TransactionConnection(self, index))
-        if self.workers:
-            futures = [self.workers.submit(self.Operate, index, batches, flush) for index, batches in groups.items()]
-            # All operations must finish before any failed connection is used again.
-            results, error = [], None
-            for future in futures:
-                try:
-                    results.extend(future.result())
-                except Exception as caught:
-                    error = error or caught
-            if error:
-                raise error
-            return results
-        return [pending for index, batches in groups.items() for pending in self.Operate(index, batches, flush)]
+    def Check(self):
+        if self.error:
+            raise self.error
+        if self.closed:
+            raise RuntimeError('Transaction sender is closed')
 
-    def Retry(self, pending):
-        while pending:
-            active, groups = self.Targets(), {}
-            for index, batch in pending:
-                if batch.failures >= 3 or time.monotonic() >= batch.deadline:
-                    raise RuntimeError('Transaction delivery failed; hash=' + batch.payload[80:112].hex())
-                target = index if index in active else active[0]
-                groups.setdefault(target, []).append(batch)
-            pending = self.Dispatch(groups)
-
-    def Maintain(self):
-        active, pending = self.Targets(), []
-        for index, connection in list(self.connections.items()):
-            if index not in active:
-                pending.extend((index, batch) for batch in connection.TakePending())
-                del self.connections[index]
-                self.Record(retired_connections=1)
-        pending.extend(self.Dispatch({index: () for index in self.connections}))
-        self.Retry(pending)
-
-    def Submit(self, packages):
-        self.Maintain()
-        active, groups = self.Targets(), {}
+    def Submit(self, packages, *, targets=None, interval=0, on_sent=None):
+        if interval < 0:
+            raise ValueError('Negative transaction batch interval')
+        active = tuple(targets) if targets is not None else self.Targets()
+        if not active:
+            raise RuntimeError('No live ordinary ingress nodes')
+        batches, now = [], time.monotonic()
         for index, payload in packages.items():
             if not payload or len(payload) % 176:
                 raise ValueError('Transaction payload must contain complete 176-byte records')
-            target = index if index in active else active[0]
-            groups.setdefault(target, []).append(PendingBatch(bytes(payload), time.monotonic()+self.delivery_seconds))
-            self.Record(submitted_transactions=len(payload)//176)
-        self.Retry(self.Dispatch(groups))
+            slot = active.index(index) if index in active else int.from_bytes(payload[:8], 'little') % len(active)
+            callback = (lambda sent_at, index=index: on_sent(index, sent_at)) if on_sent else None
+            batches.append((slot, PendingBatch(bytes(payload), now+self.delivery_seconds, interval, callback)))
+        size = sum(len(batch.payload) for _, batch in batches)
+        with self.condition:
+            self.Check()
+            outstanding = self.counters['submitted_transactions']-self.counters['acknowledged_transactions']
+            if outstanding*176+size > self.max_buffered_bytes:
+                raise BufferError('Unacknowledged transaction buffer is full')
+            self.counters['submitted_transactions'] += size//176
+            for slot, batch in batches:
+                stream = self.streams.get(slot)
+                if stream is None:
+                    stream = self.streams[slot] = TransactionConnection(self, slot)
+                    stream.Enqueue(batch)
+                    stream.thread.start()
+                else:
+                    stream.Enqueue(batch)
+        self.Progress()
 
     def Flush(self):
-        while any(connection.pending or connection.waiting for connection in self.connections.values()):
-            self.Maintain()
-            self.Retry(self.Dispatch({index: () for index in self.connections}, flush=True))
+        with self.condition:
+            while True:
+                self.Check()
+                if self.counters['submitted_transactions'] == self.counters['acknowledged_transactions']:
+                    break
+                self.condition.wait(.1)
+        self.Progress()
 
     def Close(self):
-        if self.workers:
-            self.workers.shutdown(wait=True)
-        for connection in self.connections.values():
-            connection.Close()
+        if self.closed:
+            return
+        self.closed = True
+        self.stop.set()
+        for stream in self.streams.values():
+            stream.Wake()
+        for stream in self.streams.values():
+            stream.Close()
