@@ -13,7 +13,7 @@ import { number, short, type Row } from "./api";
 const stateText: Row = {
   submitted: "等待入块",
   included: "已上链",
-  reorganized: "退出主链，待重新入块",
+  reorganized: "重新确认中",
 };
 export function PanelTitle({
   icon: Icon,
@@ -105,7 +105,7 @@ export function Outbox({
                 : tx.kind === "deploy"
                   ? "部署聊天室"
                   : tx.body
-                    ? "发送聊天消息"
+                    ? "聊天消息"
                     : "调用合约"}
             </b>
             <span className="mono">{short(tx.hash, 15)}</span>
@@ -123,8 +123,8 @@ export function Outbox({
             {tx.execution_status ? "执行失败" : stateText[tx.state] || tx.state}
           </span>
           {tx.state !== "included" && (
-            <button className="text-button" disabled={!canRetry(tx)} title={!canRetry(tx) ? "请登录发送此交易的钱包，并启动节点" : "重发同一笔已签名交易"} onClick={() => onRetry(tx.hash)}>
-              重试原交易
+            <button className="text-button" disabled={!canRetry(tx)} title="重试" onClick={() => onRetry(tx.hash)}>
+              重试
             </button>
           )}
         </div>

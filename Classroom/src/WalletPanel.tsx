@@ -33,13 +33,13 @@ export function WalletPanel({ status: s, busy, action, onNickname }: Props) {
       if (mode === "backup") {
         const encrypted = await action("backup", { password }, "正在导出加密备份");
         download(`NornV2-wallet-${s.selected_wallet_id || "legacy"}.json`, encrypted);
-        setPassword(""); setConfirm(""); setNotice("加密钱包备份已导出。");
+        setPassword(""); setConfirm(""); setNotice("已导出");
       }
     } catch (failure) { setError((failure as Error).message); }
   };
   return <div className="wallet-manager">
     <span className="modal-icon"><Wallet size={26} /></span>
-    <h2>钱包与登录</h2>
+    <h2>我的钱包</h2>
     <label className="field">已保存钱包
       <select aria-label="已保存钱包" value={s.has_wallet ? s.selected_wallet_id : ""} disabled={busy || wallets.length === 0}
         onChange={event => void action("wallet_select", { id: event.target.value }, "正在切换钱包").catch(() => {})}>
@@ -48,8 +48,8 @@ export function WalletPanel({ status: s, busy, action, onNickname }: Props) {
       </select>
     </label>
     <div className="wallet-session" role="status" aria-label="钱包登录状态">
-      <strong>{selected?.title || "尚未添加钱包"}</strong>
-      <span>{s.unlocked ? "已登录" : "已退出登录"}</span>
+      <strong>{selected?.title || "暂无钱包"}</strong>
+      <span>{s.unlocked ? "已登录" : "未登录"}</span>
       {account && <code title={account.public_key}>{short(account.public_key, 12)}</code>}
     </div>
     <div className="wallet-manager-actions">
@@ -58,15 +58,15 @@ export function WalletPanel({ status: s, busy, action, onNickname }: Props) {
       {s.unlocked && <button className="button secondary compact" aria-label="导出钱包备份" disabled={busy} onClick={() => changeMode("backup")}><Download size={15} />导出备份</button>}
     </div>
     {s.unlocked && mode === "login" && <>
-      <button className="button secondary full" disabled={busy} onClick={onNickname}>修改显示昵称</button>
+      <button className="button secondary full" disabled={busy} onClick={onNickname}>修改昵称</button>
       <button className="button full wallet-logout" aria-label="退出登录" disabled={busy} onClick={() => void action("logout", {}, "正在退出钱包").catch(() => {})}><LogOut size={16} />退出登录</button>
     </>}
     {(!s.unlocked || mode !== "login") && (mode !== "login" || s.has_wallet) && <form onSubmit={submit}>
-      {mode !== "login" && <h3>{mode === "create" ? "新建钱包" : mode === "import" ? "导入加密钱包" : "导出加密备份"}</h3>}
+      {mode !== "login" && <h3>{mode === "create" ? "新建钱包" : mode === "import" ? "导入钱包" : "导出备份"}</h3>}
       {["create", "import"].includes(mode) && <label className="field">钱包名称
-        <input aria-label="钱包名称" value={title} maxLength={40} onChange={event => setTitle(event.target.value)} placeholder="例如：日常钱包、测试钱包" />
+        <input aria-label="钱包名称" value={title} maxLength={40} onChange={event => setTitle(event.target.value)} placeholder="输入名称" />
       </label>}
-      {mode === "import" && <label className="field">加密钱包备份
+      {mode === "import" && <label className="field">备份文件
         <input aria-label="加密钱包备份文件" type="file" accept=".json,application/json" disabled={busy} onChange={async event => {
           const input = event.currentTarget;
           const ticket = ++readTicket.current;
@@ -74,7 +74,7 @@ export function WalletPanel({ status: s, busy, action, onNickname }: Props) {
           const file = input.files?.[0]; setBackup(null); setFileName(""); setError("");
           if (!file) return;
           try {
-            if (file.size > 65536) throw Error("钱包备份文件过大。");
+            if (file.size > 65536) throw Error("备份文件过大");
             const text = await file.text();
             if (!current()) return;
             setBackup(ReadWalletBackup(text)); setFileName(file.name);
@@ -93,9 +93,9 @@ export function WalletPanel({ status: s, busy, action, onNickname }: Props) {
       <button className="button primary full" disabled={busy || !password || bytes(password) > 256 ||
         (["create", "backup"].includes(mode) && (!passwordValid || password !== confirm)) ||
         (["create", "import"].includes(mode) && (!title.trim() || bytes(title.trim()) > 160)) || (mode === "import" && !backup)}>
-        {mode === "create" ? "创建并登录" : mode === "import" ? "导入并登录" : mode === "backup" ? "下载加密备份" : "登录钱包"}
+        {mode === "create" ? "创建并登录" : mode === "import" ? "导入并登录" : mode === "backup" ? "导出" : "登录"}
       </button>
-      {mode !== "login" && <button type="button" className="text-button" disabled={busy} onClick={() => changeMode("login")}>返回钱包登录</button>}
+      {mode !== "login" && <button type="button" className="text-button" disabled={busy} onClick={() => changeMode("login")}>返回</button>}
     </form>}
   </div>;
 }

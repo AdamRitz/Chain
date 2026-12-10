@@ -19,7 +19,7 @@ export function NetworkPanel({
   const invoke = async (name: string, values: Row = {}) => {
     setRequesting(true);
     try {
-      await action(name, values, "正在请求网络工具");
+      await action(name, values, "检测中");
     } catch {
     } finally {
       setRequesting(false);
@@ -38,7 +38,6 @@ export function NetworkPanel({
           <ShieldCheck size={18} />
           连接设置
         </h3>
-        <span className="pill">Windows · IPv4 / IPv6</span>
       </div>
       <div className="diagnostic">
         <span>本机节点</span>
@@ -83,7 +82,7 @@ export function NetworkPanel({
             }
           >
             <ShieldCheck size={16} />
-            允许所有人连接
+            允许连接
           </button>
           <button
             className="button secondary"
@@ -97,12 +96,12 @@ export function NetworkPanel({
             disabled={pending || !firewall?.rules?.length}
             onClick={() => void invoke("network_remove")}
           >
-            撤销本应用规则
+            移除连接规则
           </button>
         </div>
       </>
       <details>
-        <summary>防火墙规则与本机地址</summary>
+        <summary>规则与地址</summary>
         <p className="small mono">节点程序：{firewall?.node || "尚未读取"}</p>
         {(firewall?.profiles || []).map((p: Row, i: number) => (
           <p className="small" key={i}>{p.interface} · {p.category} · IPv4 {p.ipv4} / IPv6 {p.ipv6}</p>
@@ -131,7 +130,7 @@ export function NetworkPanel({
             value={endpoint}
             maxLength={300}
             onChange={(e) => setEndpoint(e.target.value)}
-            placeholder="192.168.1.20:端口 或 [IPv6地址]:端口"
+            placeholder="IPv4:端口 或 [IPv6]:端口"
           />
         </label>
         <button

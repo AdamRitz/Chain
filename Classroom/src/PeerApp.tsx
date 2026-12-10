@@ -6,18 +6,18 @@ import {
   ArrowUpRight,
   Box,
   CheckCircle2,
-  ChevronRight,
   Copy,
   Download,
   Globe2,
-  Hash,
   Layers3,
   LoaderCircle,
   LogOut,
   MessageCircle,
+  MoreHorizontal,
   Network,
   Play,
   Plus,
+  Search,
   Send,
   Square,
   Users,
@@ -38,27 +38,27 @@ import "./style.css";
 const views = [
   {
     id: "chat",
-    title: "聊天室",
+    title: "消息",
     icon: MessageCircle,
   },
   {
     id: "wallet",
-    title: "我的账户",
+    title: "钱包",
     icon: Wallet,
   },
   {
     id: "blocks",
-    title: "链上记录",
+    title: "区块",
     icon: Layers3,
   },
   {
     id: "network",
-    title: "节点与连接",
+    title: "网络",
     icon: Network,
   },
   {
     id: "home",
-    title: "链状态",
+    title: "状态",
     icon: Activity,
   },
 ] as const;
@@ -68,7 +68,7 @@ function TxText(tx: Row) {
   return tx.state === "included"
     ? "已上链"
     : tx.state === "reorganized"
-      ? "退出主链，等待重新入块"
+      ? "重新确认中"
       : "等待入块";
 }
 
@@ -215,8 +215,17 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
   const [height, setHeight] = useChainField(drafts, chainId, "height");
   const [history, setHistory] = useState<Row[]>([]);
   const [offset, setOffset] = useState(50);
+  const [roomSearch, setRoomSearch] = useState("");
   const actionTicket = useRef(0);
   const chatEnd = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!modal || busy) return;
+    const close = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setModal("");
+    };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [modal, busy]);
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(""), 4500);
@@ -253,7 +262,7 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
     void navigator.clipboard
       .writeText(text)
       .then(() => setNotice("已复制"))
-      .catch(() => setError("复制失败，请手动选择文字复制。"));
+      .catch(() => setError("复制失败"));
   const network = s.network;
   const networks: Row[] = s.networks?.length ? s.networks : network ? [network] : [];
   const wallet = (s.wallets || []).find(
@@ -267,9 +276,11 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
   );
   const rooms: Row[] = s.rooms || [];
   const currentRoom = rooms.find((item) => item.id === room);
-  const messages = MergeMessages(history, s.messages || []).filter(
-    (item) => item.room === room,
-  );
+  const allMessages = MergeMessages(history, s.messages || []);
+  const messages = allMessages.filter((item) => item.room === room);
+  const roomMessages = new Map<number, Row>();
+  for (const message of allMessages) roomMessages.set(message.room, message);
+  const visibleRooms = rooms.filter(item => String(item.name).toLocaleLowerCase().includes(roomSearch.trim().toLocaleLowerCase()));
   const pending = (s.outbox || []).filter(
     (item: Row) =>
       item.body &&
@@ -299,8 +310,8 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
     const submittedInvite = invite;
     let scope = apiView.Capture();
     try {
-      if (joining && !CanJoinPreview(joinPreview, joinPreview?.id || "")) throw Error("正在连接节点并获取链配置，请稍候。");
-      if (!joining && !validWorkParameters) throw Error("请检查 Work 参数，抽查总数最多 256 个周期。");
+      if (joining && !CanJoinPreview(joinPreview, joinPreview?.id || "")) throw Error("正在连接节点");
+      if (!joining && !validWorkParameters) throw Error("Work 参数无效，抽查总数最多 256 个周期");
       if (!s.unlocked)
         await request(
           s.has_wallet ? "unlock" : "wallet_create",
@@ -312,7 +323,7 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
         await request("nickname", { nickname: nickname.trim() });
       if (!apiView.Current(scope)) throw new StaleViewError();
       if (joining && drafts.Read(chainId).invite !== submittedInvite)
-        throw Error("加入地址已更改，请重新检查后连接。");
+        throw Error("地址已更改，请重新连接");
       await request(
         joining ? "join" : "create",
         joining ? { preview_id: joinPreview!.id } : { title, work_iterations: workIterations, work_groups: workGroups, work_group_size: workGroupSize },
@@ -331,9 +342,8 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
   };
   const send = async (text = body, target = room) => {
     try {
-      await action("message", { room: target, body: text }, "正在签名发送");
+      await action("message", { room: target, body: text }, "发送中");
       setBody(drafts.Sent(chainId, text));
-      setNotice("消息已提交");
     } catch {}
   };
   const openBlock = async (at: number, start = 0) => {
@@ -361,79 +371,61 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
     void api("invite_received", { id: value.id }).catch(() => {});
   }, [s.incoming_invitation?.id, busy, modal]);
   const currentView = views.find((item) => item.id === view)!;
+  const chatting = !!network && view === "chat";
   return (
     <div className="shell">
       <aside className="sidebar">
-        <div className="brand">
-          <span className="brand-mark">
-            <Layers3 size={25} />
-          </span>
-          <div>
-            NornV2<span>学术聊天室</span>
-          </div>
-        </div>
-        <nav>
+        <button className="profile-avatar" title={s.nickname || "我的资料"} aria-label="钱包与登录" onClick={() => setModal("wallets")}>
+          {s.unlocked ? (s.nickname || "我").slice(0, 1) : <Wallet size={22} />}
+          <i className={s.unlocked ? "online" : ""} />
+        </button>
+        <nav aria-label="主导航">
           {views.map((item) => (
             <button
               key={item.id}
               className={view === item.id ? "nav active" : "nav"}
               aria-label={item.title}
+              aria-current={view === item.id ? "page" : undefined}
               title={item.title}
               onClick={() => setView(item.id)}
             >
-              <item.icon size={19} />
+              <item.icon size={22} />
               <span>{item.title}</span>
             </button>
           ))}
         </nav>
-        <div className="sidebar-foot">
-          <span className="tiny-dot" />
-          NornV2 {version}
-        </div>
+        <div className="sidebar-foot" title={`NornV2 ${version}`}>N</div>
       </aside>
       <main>
-        <header>
-          <div className="breadcrumb">
-            NornV2 <ChevronRight size={14} />
-            <span>{currentView.title}</span>
+        <header className="app-header">
+          <div className="header-chain">
+            {networks.length ? <select aria-label="选择链" value={network?.id || ""} disabled={!!busy} onChange={event => switchNetwork(event.target.value)}>
+              {!network && <option value="">选择链</option>}
+              {networks.map(entry => <option key={entry.id} value={entry.id}>{ChainLabel(entry)}</option>)}
+            </select> : <strong>NornV2</strong>}
           </div>
           <div className="header-right">
-            <button className="button secondary compact" aria-label="创建链" disabled={!!busy || s.has_wallet === undefined} onClick={() => { setError(""); setModal("create"); }}><Plus size={15} />创建链</button>
-            <button className="button secondary compact" aria-label="加入链" disabled={!!busy || s.has_wallet === undefined} onClick={openJoin}><Globe2 size={15} />加入链</button>
-            {network && <button className="button primary compact" disabled={!!busy} onClick={() => setModal("share")}><Users size={15} />邀请朋友</button>}
             <span className={"connection " + (s.running ? "connected" : "")} aria-label="链同步状态" role="status">
               <i />
               {s.connection_error
-                ? "本机服务连接中断"
+                ? "连接中断"
                 : s.running
                   ? ConnectionText(s)
-                  : "节点未运行"}
+                  : "未连接"}
             </span>
-            <button
-              className="avatar"
-              title="钱包与登录"
-              aria-label="钱包与登录"
-              onClick={() => setModal("wallets")}
-            >
-              <Wallet size={18} />
-            </button>
+            <details className="header-menu">
+              <summary className="icon-button" aria-label="链菜单" title="链菜单"><MoreHorizontal size={21} /></summary>
+              <div className="menu-items" onClick={event => event.currentTarget.closest("details")?.removeAttribute("open")}>
+                <button disabled={!!busy || s.has_wallet === undefined} onClick={() => { setError(""); setModal("create"); }}><Plus size={16} />创建链</button>
+                <button disabled={!!busy || s.has_wallet === undefined} onClick={openJoin}><Globe2 size={16} />加入链</button>
+                {network && <button disabled={!!busy} onClick={() => setModal("share")}><Users size={16} />邀请朋友</button>}
+                {network && <button disabled={!network.genesis_root} onClick={() => copy(network.genesis_root)}><Copy size={16} />复制链标识</button>}
+              </div>
+            </details>
           </div>
         </header>
-        <div className="content">
-          {!!networks.length && <section className="chain-switcher" aria-label="链选择与指纹">
-            <label className="field">当前链
-              <select aria-label="选择链" value={network?.id || ""} disabled={!!busy} onChange={event => switchNetwork(event.target.value)}>
-                {!network && <option value="">选择已保存的链</option>}
-                {networks.map(entry => <option key={entry.id} value={entry.id}>{ChainLabel(entry)} · {entry.running ? "运行中" : "已停止"}</option>)}
-              </select>
-            </label>
-            {network && <label className="field chain-fingerprint">链指纹
-              <span><code className="mono" aria-label="当前链指纹" title={network.genesis_root || ""}>{short(network.genesis_root || "", 10)}</code>
-                <button className="icon-button" aria-label="复制链指纹" title="复制完整链指纹" disabled={!network.genesis_root} onClick={() => copy(network.genesis_root)}><Copy size={16} /></button>
-              </span>
-            </label>}
-          </section>}
-          <div className="page-title">
+        <div className={chatting ? "content chat-content" : "content"}>
+          {network && !chatting && <div className="page-title">
             <div>
               <h1>{currentView.title}</h1>
             </div>
@@ -445,19 +437,11 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
                   onClick={() => run(s.running ? "stop" : "start")}
                 >
                   {s.running ? <Square size={15} /> : <Play size={15} />}
-                  {s.running ? "停止节点" : "恢复节点"}
-                </button>
-                <button
-                  className="button secondary"
-                  disabled={!!busy}
-                  onClick={openJoin}
-                >
-                  <Globe2 size={16} />
-                  加入聊天室
+                  {s.running ? "停止节点" : "启动节点"}
                 </button>
               </div>
             )}
-          </div>
+          </div>}
           {(error || externalError) && !modal && (
             <div className="alert error" role="alert">
               <span>{error || externalError}</span>
@@ -467,29 +451,24 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
             </div>
           )}
           {s.last_error && (
-            <div className="alert warning">连接提示：{s.last_error}</div>
+            <div className="alert warning">{s.last_error}</div>
           )}
           {!network && (
             <section className="welcome">
-              <div className="welcome-illustration">
-                <div className="orb a">
-                  <MessageCircle />
-                </div>
-              </div>
-              <span className="pill teal">NornV2</span>
-              <h2>加入或创建聊天室</h2>
+              <div className="welcome-mark"><MessageCircle size={38} /></div>
+              <h2>NornV2</h2>
               <div className="welcome-options peer-options">
                 <button onClick={() => setModal("create")}>
                   <span className="option-icon">
                     <Globe2 />
                   </span>
-                  <b>创建聊天室 <ArrowRight size={17} /></b>
+                  <b>创建链 <ArrowRight size={17} /></b>
                 </button>
                 <button onClick={openJoin}>
                   <span className="option-icon blue">
                     <Users />
                   </span>
-                  <b>加入聊天室 <ArrowRight size={17} /></b>
+                  <b>加入链 <ArrowRight size={17} /></b>
                 </button>
               </div>
             </section>
@@ -498,59 +477,35 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
             <div className="chat-layout peer-chat-layout">
               <aside className="room-panel">
                 <div className="room-heading">
-                  <h3>讨论分组</h3>
-                  <span className="pill">{rooms.length}</span>
+                  <h2>消息</h2>
+                  {network.chat_version >= 2 && <button className="icon-button" aria-label="新建群聊" title="新建群聊" disabled={!!busy} onClick={() => setModal("room")}><Plus size={20} /></button>}
                 </div>
-                {rooms.map((item) => (
+                <label className="room-search"><Search size={15} /><input aria-label="搜索群聊" value={roomSearch} onChange={event => setRoomSearch(event.target.value)} placeholder="搜索群聊" />
+                  {roomSearch && <button className="icon-button" aria-label="清除搜索" onClick={() => setRoomSearch("")}><X size={13} /></button>}
+                </label>
+                <div className="room-list" aria-label="群聊列表">
+                {visibleRooms.map((item) => (
                   <button
                     className={room === item.id ? "room active" : "room"}
                     key={item.id}
+                    aria-pressed={room === item.id}
                     onClick={() => {
                       setRoom(item.id);
                       setSelected(null);
                     }}
                   >
-                    <Hash size={16} />
-                    <span>{item.name}</span>
+                    <span className={`room-avatar tone-${Number(item.id) % 4}`}><Users size={21} /></span>
+                    <span className="room-preview"><strong>{item.name}</strong><span>{roomMessages.get(item.id)?.body || "暂无消息"}</span></span>
                   </button>
                 ))}
-                {network.chat_version >= 2 && (
-                  <div className="peer-room-create">
-                    <input
-                      aria-label="讨论分组名称"
-                      value={roomName}
-                      onChange={(event) => setRoomName(event.target.value)}
-                      placeholder="讨论分组名称"
-                    />
-                    <button
-                      className="button secondary full"
-                      disabled={
-                        !s.unlocked ||
-                        !s.running ||
-                        fundingPending ||
-                        !!busy ||
-                        !roomName.trim() ||
-                        bytes(roomName) > 96
-                      }
-                      onClick={async () => {
-                        try {
-                          await action("room", { name: roomName.trim() });
-                          setRoomName("");
-                        } catch {}
-                      }}
-                    >
-                      <Plus size={15} />
-                      创建分组
-                    </button>
-                  </div>
-                )}
+                {!visibleRooms.length && <div className="list-empty">{roomSearch ? "没有找到群聊" : "同步中…"}</div>}
+                </div>
               </aside>
               <section className="chat-main">
                 <div className="chat-top">
                   <div>
                     <h3>
-                      <Hash size={19} />
-                      {currentRoom?.name || "正在同步讨论分组"}
+                      {currentRoom?.name || "同步中…"}
                     </h3>
                   </div>
                   <button
@@ -558,11 +513,11 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
                     onClick={() => setModal("share")}
                   >
                     <Users size={16} />
-                    邀请朋友
+                    邀请
                   </button>
                 </div>
                 <div className="chat-scroll">
-                  <button
+                  {!!messages.length && <button
                     className="history-button"
                     disabled={!!busy}
                     onClick={async () => {
@@ -573,12 +528,13 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
                         });
                         setHistory((old) => [...rows, ...old]);
                         setOffset((old) => old + rows.length);
-                        if (!rows.length) setNotice("没有更早的消息。");
+                        if (!rows.length) setNotice("没有更多消息");
                       } catch {}
                     }}
                   >
-                    加载更早消息
-                  </button>
+                    查看更多消息
+                  </button>}
+                  {!messages.length && !pending.length && <div className="chat-empty"><MessageCircle size={32} /><span>{s.contract_ready ? "暂无消息" : "同步中…"}</span></div>}
                   {messages.map((message) => (
                     <div
                       className={
@@ -590,13 +546,13 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
                       <span className="message-avatar">
                         {(message.nickname || "成员").slice(0, 1)}
                       </span>
-                      <div>
+                      <div className="message-content">
                         <div className="message-author">
-                          <b>{message.nickname}</b>
-                          <code>{short(message.sender, 6)}</code>
+                          <b title={message.sender}>{message.nickname || "成员"}</b>
                         </div>
                         <button
                           className="bubble"
+                          title="查看消息记录"
                           onClick={() => {
                             setSelected(message);
                             setModal("message");
@@ -605,15 +561,14 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
                           {message.body}
                         </button>
                         <div className="message-status">
-                          <CheckCircle2 size={12} />
-                          已上链 · 区块 #{message.height}
                           <button
+                            title={`区块 #${message.height}`}
                             onClick={() => {
                               setSelected(message);
                               setModal("message");
                             }}
                           >
-                            查看记录
+                            {message.sender === wallet?.evm_address ? <><CheckCircle2 size={11} />已上链</> : "详情"}
                           </button>
                         </div>
                       </div>
@@ -622,7 +577,7 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
                   {pending.map((item: Row) => (
                     <div className="chat-message own" key={item.hash}>
                       <span className="message-avatar">我</span>
-                      <div>
+                      <div className="message-content">
                         <button
                           className="bubble pending"
                           onClick={() => {
@@ -638,7 +593,7 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
                             <button
                               onClick={() => run("retry", { hash: item.hash })}
                             >
-                              重试原交易
+                              重试
                             </button>
                           ) : item.execution_status &&
                             item.sender === wallet?.public_key ? (
@@ -660,20 +615,20 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
                       className="button secondary"
                       onClick={() => setModal("wallet")}
                     >
-                      登录钱包
+                      登录
                     </button>
                   ) : null}
                   {!!s.unlocked && fundingText && <div className="composer-funding" role={fundingFailed ? "alert" : "status"}>
                     {fundingPending && <LoaderCircle size={14} className="spin" />}{fundingText}
                     {fundingFailed && <button className="text-button" disabled={!!busy || !s.running || !s.contract_ready}
-                      onClick={() => run("funding_claim", {}, "正在重新领取入群代币")}>重试领取</button>}
+                      onClick={() => run("funding_claim", {}, "领取中")}>重试</button>}
                   </div>}
                   <textarea
                     aria-label="聊天消息"
                     value={body}
                     onChange={(event) => setBody(event.target.value)}
                     placeholder={
-                      !s.contract_ready ? "正在同步聊天室…" : "输入消息…"
+                      !s.contract_ready ? "同步中…" : "输入消息"
                     }
                     onKeyDown={(event) => {
                       if (
@@ -688,15 +643,16 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
                   />
                   <div className="composer-actions">
                     <span className="composer-hint">
-                      {bytes(body)} / 512 字节 · Enter 发送
+                      {bytes(body) > 400 ? `${bytes(body)} / 512 字节` : ""}
                     </span>
                     <button
                       className="button primary"
                       disabled={!canSend}
+                      title="Enter 发送 · Shift+Enter 换行"
                       onClick={() => void send()}
                     >
                       <Send size={15} />
-                      发送消息
+                      发送
                     </button>
                   </div>
                 </div>
@@ -707,7 +663,7 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
             <>
               <div className="two-columns">
                 <section className="wallet-card">
-                  <span>我的本机账户</span>
+                  <span>我的钱包</span>
                   <div className="wallet-card-top">
                     {(s.wallets || []).length > 1 ? (
                       <select
@@ -726,15 +682,15 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
                         ))}
                       </select>
                     ) : (
-                      <h2>{s.nickname || "我的账户"}</h2>
+                      <h2>{s.nickname || "我的钱包"}</h2>
                     )}
                     <Wallet size={30} />
                   </div>
                   <div className="balance">
                     {s.unlocked ? number(balance) : "待登录"}
-                    <span>链上余额</span>
+                    <span>余额</span>
                   </div>
-                  <label>收款地址 · Ed25519 公钥</label>
+                  <label>收款地址</label>
                   <button
                     className="key-copy mono"
                     disabled={!wallet}
@@ -744,6 +700,7 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
                     <span>{wallet?.public_key || "登录后显示"}</span>
                     <Copy size={15} />
                   </button>
+                  <details className="wallet-address-details"><summary>账户信息</summary>
                   <label>EVM 地址</label>
                   <button
                     className="key-copy mono"
@@ -755,28 +712,29 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
                     <Copy size={15} />
                   </button>
                   <div className="wallet-bottom">
-                    <span>已确认序号 {wallet?.nonce || "0"}</span>
+                    <span>账户序号 {wallet?.nonce || "0"}</span>
                   </div>
+                  </details>
                   <div className="wallet-manager-actions">
-                    <button className="button secondary compact" aria-label="管理钱包" disabled={!!busy} onClick={() => setModal("wallets")}><Wallet size={15} />{s.unlocked ? "管理与切换钱包" : "登录或切换钱包"}</button>
+                    <button className="button secondary compact" aria-label="管理钱包" disabled={!!busy} onClick={() => setModal("wallets")}><Wallet size={15} />{s.unlocked ? "管理钱包" : "登录钱包"}</button>
                     {s.unlocked && <button className="button compact wallet-logout" aria-label="退出登录" disabled={!!busy} onClick={() => run("logout", {}, "正在退出钱包")}><LogOut size={15} />退出登录</button>}
                   </div>
                 </section>
                 <section className="panel padded">
-                  <PanelTitle icon={Send} title="普通转账" />
+                  <PanelTitle icon={Send} title="转账" />
                   <label className="field">
-                    收款人公钥
+                    收款地址
                     <input
                       aria-label="收款人公钥"
                       value={receiver}
                       onChange={(event) =>
                         setReceiver(event.target.value.trim())
                       }
-                      placeholder="64 位十六进制公钥"
+                      placeholder="输入收款地址"
                     />
                   </label>
                   <label className="field">
-                    金额（最小单位）
+                    金额
                     <input
                       aria-label="转账金额"
                       value={amount}
@@ -795,16 +753,16 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
                       BigInt(amount || "0") === 0n
                     }
                     onClick={() =>
-                      run("transfer", { receiver, amount }, "正在签名转账")
+                      run("transfer", { receiver, amount }, "转账中")
                     }
                   >
                     <Send size={16} />
-                    签名并转账
+                    转账
                   </button>
                 </section>
               </div>
               <section className="panel">
-                <PanelTitle icon={ArrowUpRight} title="本机发送记录" />
+                <PanelTitle icon={ArrowUpRight} title="交易记录" />
                 <Outbox
                   rows={s.outbox || []}
                   onSelect={(item) => {
@@ -927,8 +885,8 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
           )}
           {network && view === "network" && (
             <>
-              <section className="panel padded">
-                <PanelTitle icon={Layers3} title="出块状态" />
+              <details className="panel padded consensus-panel">
+                <summary>出块参数</summary>
                 <dl className="consensus-status">
                   <div><dt>出块方式</dt><dd>{s.vdf?.enabled === undefined ? "—" : s.vdf.enabled ? s.vdf.work_election ? "历史 Work 选举" : s.vdf.producer_rotation ? "VDF 轮流出块" : "VDF 竞争出块" : "竞争出块"}</dd></div>
                   {s.vdf?.enabled && <>
@@ -949,12 +907,12 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
                 </dl>
                 {s.vdf?.work_election && s.vdf.work_proof_version === 2 &&
                   <WorkComputeSettings key={network.id} status={s} action={action} />}
-              </section>
+              </details>
               <NetworkPanel key={network.id} status={s} action={action} />
-              <section className="panel">
-                <PanelTitle icon={Network} title="本机节点" />
+              <details className="panel topology-panel">
+                <summary>连接拓扑</summary>
                 <Topology nodes={nodes} />
-              </section>
+              </details>
               {nodes.map((node) => (
                 <section className="panel padded" key={node.id}>
                   <PanelTitle
@@ -1005,7 +963,7 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
                 }}
               >
                 <Download size={16} />
-                导出诊断
+                导出日志
               </button>
             </>
           )}
@@ -1034,7 +992,7 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
             className="modal"
             role="dialog"
             aria-modal="true"
-            aria-label={modal === "create" ? "创建链" : modal === "join" ? "加入链" : ["wallet", "wallets"].includes(modal) ? "钱包与登录" : "操作对话框"}
+            aria-label={modal === "create" ? "创建链" : modal === "join" ? "加入链" : modal === "room" ? "新建群聊" : ["wallet", "wallets"].includes(modal) ? "钱包与登录" : "操作对话框"}
             onClick={(event) => event.stopPropagation()}
           >
             <button
@@ -1052,6 +1010,22 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
             )}
             {modal === "share" && network && <InviteShare key={network.id} status={s} action={action} />}
             {["wallet", "wallets"].includes(modal) && <WalletPanel status={s} busy={!!busy} action={action} onNickname={() => setModal("account")} />}
+            {modal === "room" && network && <>
+              <span className="modal-icon"><Users size={24} /></span>
+              <h2>新建群聊</h2>
+              <form onSubmit={async event => {
+                event.preventDefault();
+                if (!s.unlocked || !s.running || fundingPending || busy || !roomName.trim() || bytes(roomName) > 96) return;
+                try {
+                  await action("room", { name: roomName.trim() }, "创建中");
+                  setRoomName(""); setModal("");
+                } catch {}
+              }}>
+                <label className="field">群聊名称<input autoFocus aria-label="群聊名称" value={roomName} onChange={event => setRoomName(event.target.value)} placeholder="输入名称" /></label>
+                {!s.unlocked && <button type="button" className="text-button" onClick={() => setModal("wallets")}>登录钱包</button>}
+                <button className="button primary full" disabled={!s.unlocked || !s.running || fundingPending || !!busy || !roomName.trim() || bytes(roomName) > 96}>创建</button>
+              </form>
+            </>}
             {(modal === "create" || modal === "join") && (
               <>
                 <span className="modal-icon">
@@ -1081,7 +1055,7 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
                   <div>合计 {Number.isInteger(workGroups * workGroupSize) ? workGroups * workGroupSize : "—"} 个周期</div>
                 </details>}
                 <label className="field">
-                  显示昵称
+                  昵称
                   <input
                     aria-label="显示昵称"
                     value={nickname}
@@ -1091,7 +1065,7 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
                 </label>
                 {!s.unlocked && (
                   <label className="field">
-                    {s.has_wallet ? "本机账户密码" : "设置本机账户密码"}
+                    {s.has_wallet ? "钱包密码" : "设置密码"}
                     <input
                       aria-label="账户密码"
                       type="password"
@@ -1101,7 +1075,7 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
                       value={password}
                       onChange={(event) => setPassword(event.target.value)}
                       placeholder={
-                        s.has_wallet ? "输入账户密码" : "至少 8 个字节"
+                        s.has_wallet ? "输入密码" : "至少 8 个字节"
                       }
                     />
                   </label>
@@ -1117,15 +1091,15 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
                   }
                   onClick={() => void enter(modal === "join")}
                 >
-                  {modal === "join" ? "连接并加入" : "创建链"}
+                  {modal === "join" ? "加入" : "创建"}
                   <ArrowRight size={16} />
                 </button>
-                {modal === "join" && !invite.trim() && <button className="text-button" onClick={() => setModal("create")}>创建自己的聊天室</button>}
+                {modal === "join" && !invite.trim() && <button className="text-button" onClick={() => setModal("create")}>创建链</button>}
               </>
             )}
             {modal === "account" && (
               <>
-                <h2>显示昵称</h2>
+                <h2>修改昵称</h2>
                 <label className="field">
                   昵称
                   <input
@@ -1149,13 +1123,13 @@ function ChainView({ s, request, drafts, transition, externalError, clearExterna
                     } catch {}
                   }}
                 >
-                  保存昵称
+                  保存
                 </button>
               </>
             )}
             {modal === "message" && inspected && (
               <>
-                <h2>消息的链上记录</h2>
+                <h2>消息记录</h2>
                 <p>{inspected.body}</p>
                 <dl className="details">
                   <dt>发送者</dt>
