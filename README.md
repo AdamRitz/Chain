@@ -6,7 +6,9 @@ C++20 区块链原型，使用 Boost.Asio、libsodium、默克尔树、RocksDB �
 
 新增 [Windows 学术聊天室](Classroom/README.md)：创建链、加入链、分享邀请、普通账户转账和 Solidity 链上聊天。可保存多条命名链，使用创世指纹区分同名链，任一时刻只运行选中链的一个节点；切换时保留各链账本和聊天记录。所有成员可聊天、创建讨论分组和邀请加入，支持 IPv4/IPv6。桌面应用采用独立网关与桌面壳，节点继续沿用无学习模型基线。
 
-下载 [NornV2 0.4.4 Windows x64 完整桌面包](https://github.com/AdamRitz/Chain/releases/tag/v0.4.4)。支持钱包退出登录、独立钱包的新建/导入/切换及加密备份，每链保存使用的钱包；支持已保存链的选择与恢复。新建 v3 聊天室将大额储备存入普通合约，新成员通过持钥证明自动申请启动金，再由本人签名一次领取，无需人工分币。已有链保留原合约、余额及资助规则；旧版发布继续保留。
+下载 [NornV2 V1.0 Windows x64 完整桌面包](https://github.com/AdamRitz/Chain/releases/tag/v1.0.0)。蓝白聊天界面支持群聊搜索、消息记录、创建链、加入链和分享邀请；支持钱包退出登录、新建、导入、切换及加密备份，每链保存使用的钱包与账本。新建 v3 聊天室将大额储备存入普通合约，新成员通过持钥证明自动申请启动金，再由本人签名一次领取，无需人工分币。
+
+V1.0 将当前源码保存为 `v1.0.0` 标签。Windows 安装包使用最新聊天界面，桌面启动器、节点、网关、网络助手、合约和运行库沿用 [v0.4.4](https://github.com/AdamRitz/Chain/releases/tag/v0.4.4) 的已发布组件；这些运行组件的源码对应 `v0.4.4`。文件校验值见 Release 附件 `runtime-manifest-1.0.0.json`。既有钱包、链数据与历史 Release 继续保留。
 
 修改前阅读 [MODULE_GUIDE.md](MODULE_GUIDE.md)。合约操作与分叉规则见 [EVM_GUIDE.md](EVM_GUIDE.md)，最新性能测试见 [十节点吞吐量复测](reports/2026-10-14-ten-node/REPORT.md)，前次优化见 [传播、同步与执行优化](reports/2026-10-13-throughput/REPORT.md)，合约接入测试见 [分叉与 EVM 报告](reports/2026-09-16-fork-evm/REPORT.md)。
 
