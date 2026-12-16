@@ -64,6 +64,25 @@ COMMON=(--root "$ROOT" --inventory "$INVENTORY" --connection "$CONNECTION")
 
 修复保留原 CA 私钥、Subject、序列号和 SKI，验证全部叶证书后更新 CA 副本。已分发的配置包按摘要固定；改变证书后使用新的实验根目录。身份恢复也可单独运行 `recover_generated.py --root "$ROOT" --inventory "$INVENTORY" --openssl /usr/bin/openssl`。
 
+## 100 节点 10 分钟测试
+
+使用独立的 `rpbft5-32` 配置，100 个候选节点，每届 5 人，每 32 块轮换 1 人。旧的 `rpbft5` 保留 1,000 块间隔。给新实验设置独立的 `ROOT`，按上文准备工具链和 `COMMON`。控制机独自运行时可先完成前两步：
+
+```bash
+"$PY" "$TOOLS/deploy.py" prepare "${COMMON[@]}" --profile rpbft5-32 --openssl /usr/bin/openssl
+"$PY" "$TOOLS/deploy.py" stage "${COMMON[@]}" --profile rpbft5-32 --dry-run
+```
+
+全体机器就绪后执行一次实际分发，再复用下文的启动、停止、收集和清理流程，设置 `PROFILE=rpbft5-32`，每次运行使用新名字。启动后用以下命令测量：
+
+```bash
+"$PY" "$TOOLS/benchmark.py" --root "$ROOT" --hosts "$ROOT/hosts.json" \
+  --profile rpbft5-32 --output "$ROOT/results/$RUN/benchmark" \
+  --rate 4000 --warmup 2 --seconds 600 --drain 5 --setup-timeout 900
+```
+
+4,000 TPS 加 2 秒预热需要 2,408,000 笔交易。Java 发送器每 65,536 条记录映射一段签名文件，允许文件超过 2 GiB。创世配置 `chain.block_limit=5000`，签名有效高度设为准备阶段的当前高度加 4,000。原生验签和高度检查保留。4,000 是首档输入速率。该入口只为 600 秒交易测试准备，1 小时连续发压需要在运行中刷新签名有效高度。
+
 ## 运行 30 秒测试
 
 每轮使用新的运行名。基准输出放在 `results/RUN/benchmark`，与部署记录分开。

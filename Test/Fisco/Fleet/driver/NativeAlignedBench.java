@@ -89,8 +89,21 @@ public class NativeAlignedBench {
     static double Percentile(long[] data,double q) {
         return data.length==0 ? 0 : data[(int)Math.min(data.length-1,Math.ceil(q*data.length)-1)]/1e6;
     }
-    static String ReadPrepared(ByteBuffer data,long[] offsets,int index) {
-        ByteBuffer view=data.duplicate();view.position(Math.toIntExact(offsets[index]));
+    // Map at record boundaries. Even 65536 maximum-size signed records fit in one ByteBuffer.
+    static final int RECORDS_PER_PAGE = 65536;
+    static ByteBuffer[] MapPrepared(FileChannel channel,long[] offsets,long length) throws IOException {
+        ByteBuffer[] pages = new ByteBuffer[1+(offsets.length-1)/RECORDS_PER_PAGE];
+        for (int page=0;page<pages.length;page++) {
+            int start=page*RECORDS_PER_PAGE;
+            long end=page+1==pages.length?length:offsets[start+RECORDS_PER_PAGE];
+            pages[page]=channel.map(FileChannel.MapMode.READ_ONLY,offsets[start],end-offsets[start]);
+        }
+        return pages;
+    }
+    static String ReadPrepared(ByteBuffer[] pages,long[] offsets,int index) {
+        int page=index/RECORDS_PER_PAGE;
+        ByteBuffer view=pages[page].duplicate();
+        view.position(Math.toIntExact(offsets[index]-offsets[page*RECORDS_PER_PAGE]));
         int size=view.getInt();if(size<=0||size>16384)throw new IllegalStateException("Invalid prepared record");
         byte[] encoded=new byte[size];view.get(encoded);return new String(encoded,StandardCharsets.US_ASCII);
     }
@@ -196,10 +209,9 @@ public class NativeAlignedBench {
                     }
                 }
             }
-            if(preparedBytes>Integer.MAX_VALUE)throw new IllegalStateException("Prepared mmap exceeds bounded size");
-            final ByteBuffer prepared;
+            final ByteBuffer[] prepared;
             try(FileChannel channel=FileChannel.open(preparedPath,StandardOpenOption.READ)) {
-                prepared=channel.map(FileChannel.MapMode.READ_ONLY,0,preparedBytes).asReadOnlyBuffer();
+                prepared=MapPrepared(channel,offsets,preparedBytes);
             }
             result.put("prepared_file_bytes",preparedBytes);
             result.put("routing","ring: global_i=local_i*shards+shard,from=global_i%"+USERS+",to=(from+1)%"+USERS+",amount=1");

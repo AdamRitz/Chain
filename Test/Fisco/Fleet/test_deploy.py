@@ -117,6 +117,29 @@ class DeploymentTests(unittest.TestCase):
             self.assertNotIn('node/data', names)
             self.assertIn('node/conf/node.pem', names)
 
+    def test_long_run_has_distinct_packages_and_preserves_old_genesis(self):
+        self.generated()
+        for cfg in (self.root/'generated').glob('*/node0/config.genesis'):
+            content = cfg.read_text().replace('    node.0=', 'node.0=')
+            cfg.write_text('[chain]\n    chain_id=chain0\n' + content)
+        with contextlib.redirect_stdout(io.StringIO()):
+            deploy.prepare(self.args)
+            old = self.root/'profiles/rpbft5/node001/node/config.genesis'
+            previous = old.read_bytes()
+            self.args.profile = 'rpbft5-32'
+            deploy.prepare(self.args)
+        self.assertEqual(old.read_bytes(), previous)
+        manifest = deploy.read(self.root/'profiles/rpbft5-32/manifest.json')
+        self.assertEqual((manifest['committee'], manifest['epoch_block_num']), (5, 32))
+        self.assertEqual((manifest['block_limit'], manifest['sign_limit_offset']), (5000, 4000))
+        self.assertEqual(len(manifest['nodes']), 100)
+        for node in manifest['nodes'].values():
+            with tarfile.open(node['archive']) as f:
+                genesis = f.extractfile('node/config.genesis').read().decode()
+            self.assertIn('consensus_type=rpbft', genesis)
+            self.assertIn('epoch_block_num=32\n', genesis)
+            self.assertIn('block_limit=5000\n', genesis)
+
     def test_remote_stage_rejects_escaping_tar_and_is_retryable(self):
         profile = self.root/'profiles/pbft100'
         profile.mkdir(parents=True)

@@ -228,6 +228,15 @@ def run(args):
     environment = os.environ.copy()
     environment.update(FISCO_BENCH_SHARDS="1", FISCO_BENCH_SHARD="0", FISCO_BENCH_SAMPLE_HZ=str(args.sample_hz),
                        FISCO_BENCH_PREFIX="bench-" + output.name)
+    if args.profile:
+        profile = load(root / "profiles" / args.profile / "manifest.json")
+        if (profile["profile"] != args.profile or profile["hosts"] != hosts or
+                profile["committee"] != 5 or profile["epoch_block_num"] != 32 or
+                profile["block_limit"] != 5000 or profile["sign_limit_offset"] != 4000):
+            raise ValueError("Expected 5-member rPBFT with 32-block rotation and a 5000-block limit")
+        if args.warmup + args.seconds + args.drain >= 4000 * profile["min_seal_time"] / 1000:
+            raise ValueError("Duration exceeds the pre-signed transaction horizon")
+        environment["FISCO_BENCH_BLOCK_LIMIT_OFFSET"] = str(profile["sign_limit_offset"])
     summary = {"status": "failed", "ok": False, "nodes": len(hosts), "ingress_peers": peers,
                "target_tps": args.rate, "warmup_seconds": args.warmup, "requested_measurement_seconds": args.seconds,
                "drain_seconds": args.drain, "users": args.users, "amount": 1, "routing": "ring",
@@ -266,6 +275,13 @@ def run(args):
                     raise TimeoutError("Funding has not reached all nodes")
                 time.sleep(.2)
             save(output / "setup.json", setup)
+            if args.profile:
+                prepared = load(output / "prepared.json")
+                if prepared["block_limit_offset"] != profile["sign_limit_offset"]:
+                    raise ValueError("Signing horizon was not applied")
+                save(output / "consensus-profile.json",
+                     {k: profile[k] for k in ("profile", "committee", "epoch_block_num",
+                      "block_limit", "sign_limit_offset", "genesis_sha256")})
             sample_plan = load(str(gate) + ".samples.json")
             save(output / "sample-plan.json", sample_plan)
             gate_epoch = round((time.time() + 2) * 1000) / 1000
@@ -434,6 +450,8 @@ def main():
     parser.add_argument("--hosts", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--rate", required=True, type=int)
+    parser.add_argument("--profile", choices=["rpbft5-32"],
+                        help="Use the 32-block rotation profile and its pre-signing horizon")
     parser.add_argument("--warmup", type=int, default=2)
     parser.add_argument("--seconds", type=int, default=30)
     parser.add_argument("--drain", type=int, default=5)

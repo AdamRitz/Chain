@@ -22,7 +22,9 @@ OWNER = 'fisco100-20261126-v1'
 RUN_ROOT = Path('/var/tmp/fisco-experiments')
 DEFAULT_ROOT = '/opt/fisco-fleet'
 DEFAULT_FLEET = '/opt/chain-fleet'
-PROFILES = ('pbft100', 'rpbft5')
+LEGACY_PROFILES = ('pbft100', 'rpbft5')
+LONG_PROFILE = 'rpbft5-32'
+PROFILES = (*LEGACY_PROFILES, LONG_PROFILE)
 SOURCE = 'https://raw.githubusercontent.com/FISCO-BCOS/FISCO-BCOS/v3.7.3/tools/BcosAirBuilder/build_chain.sh'
 UNUSED_ADMIN = '0x0000000000000000000000000000000000000000'
 
@@ -172,7 +174,10 @@ def prepare(args):
     if getattr(args, 'repair_ca', False):
         repair_generated(root, hosts, openssl)
     save(root/'certificate-validation.json', verify_generated(root, hosts, openssl))
-    for profile in PROFILES:
+    profiles = (LONG_PROFILE,) if args.profile == LONG_PROFILE else LEGACY_PROFILES
+    for profile in profiles:
+        rotating = profile != 'pbft100'
+        epoch_blocks = 32 if profile == LONG_PROFILE else 1000
         directory = root/'profiles'/profile
         directory.mkdir(parents=True, exist_ok=True)
         genesis_hashes = set()
@@ -193,14 +198,18 @@ def prepare(args):
                     ('sync','send_txs_by_tree','true'), ('sync','sync_block_by_tree','true'), ('txpool','limit',200000)]:
                 ini_set(config, section, key, value)
             for section, key, value in [('consensus','block_tx_count_limit',6000), ('consensus','leader_period',1),
-                    ('consensus','consensus_type','rpbft' if profile=='rpbft5' else 'pbft'),
+                    ('consensus','consensus_type','rpbft' if rotating else 'pbft'),
                     ('version','compatibility_version','3.7.3'), ('executor','is_serial_execute','false')]:
                 ini_set(genesis, section, key, value)
-            if profile == 'rpbft5':
+            if rotating:
                 ini_set(genesis, 'consensus', 'epoch_sealer_num', 5)
-                ini_set(genesis, 'consensus', 'epoch_block_num', 1000)
+                ini_set(genesis, 'consensus', 'epoch_block_num', epoch_blocks)
+            if profile == LONG_PROFILE:
+                ini_set(genesis, 'chain', 'block_limit', 5000)
             parsed = configparser.ConfigParser()
-            parsed.read(genesis)
+            # Official build_chain.sh indents the node list unevenly. INI
+            # continuation rules would merge all the keys into node.0.
+            parsed.read_string('\n'.join(line.strip() for line in genesis.read_text().splitlines()))
             if len([key for key in parsed['consensus'] if re.fullmatch(r'node\.\d+', key)]) != 100:
                 raise ValueError('Genesis does not contain all 100 consensus identities')
             genesis_hashes.add(sha(genesis))
@@ -217,9 +226,10 @@ def prepare(args):
               'min_seal_time': 200, 'block_tx_count_limit': 6000, 'leader_period': 1,
               'txpool_limit': 200000, 'send_txs_by_tree': True, 'sync_block_by_tree': True,
               'executor_dag': True, 'is_serial_execute': False, 'verify_worker_num': 'official default: CPU cores',
-              'committee': 5 if profile=='rpbft5' else 100, 'epoch_block_num': 1000,
+              'committee': 5 if rotating else 100, 'epoch_block_num': epoch_blocks,
+              **({'block_limit': 5000, 'sign_limit_offset': 4000} if profile == LONG_PROFILE else {}),
               'source': SOURCE})
-    print(json.dumps({'prepared': True, 'hosts': len(hosts), 'profiles': PROFILES, 'sdk': str(generated/hosts[0]/'sdk')}))
+    print(json.dumps({'prepared': True, 'hosts': len(hosts), 'profiles': profiles, 'sdk': str(generated/hosts[0]/'sdk')}))
 
 def active_processes(directory):
     result = []
